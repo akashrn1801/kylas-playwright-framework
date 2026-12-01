@@ -1,9 +1,14 @@
-import { test } from '../../../src/fixtures/index';
+import { Page } from '@playwright/test';
+import { test, expect } from '../../../src/fixtures/index';
 import { ShortcutsPage, ChordModifier } from '../../../src/modules/shortcuts/ShortcutsPage';
 import { decideShortcutsRun, detectShortcutsFeature } from '../../../src/modules/shortcuts/shortcutsFeature';
 import { AuthManager } from '../../../src/auth/authManager';
 import { config, shortcutsMode } from '../../../config/config';
 import { logger } from '../../../src/utils/logger';
+import { shortcutsToken, withShortcutsLeads, ShortcutsLead } from '../../../src/modules/shortcuts/ShortcutsLeads';
+import { ShortcutsApi } from '../../../src/modules/shortcuts/ShortcutsApi';
+import { LeadApi } from '../../../src/utils/leadApi';
+import { waitForRecordSearchable } from '../../../src/utils/waitForRecordSearchable';
 
 // Keyboard shortcuts (the Ctrl K command palette and the header search hint) — admin, UI.
 // Source of truth: ~/shortcuts-explore/REPORT.md (QA, 2026-12-01). Nothing here creates or saves a record, but the feature
@@ -311,4 +316,238 @@ test.describe('Keyboard shortcuts (admin)', () => {
       logger.success(`${id} passed`);
     });
   }
+
+  // ── Piece 3: Records, details-page keys, recent searches ──────────────────────────────────────────────────────────────────
+  // Tests with a lead of their own: created by API with a run-token name (src/modules/shortcuts/ShortcutsLeads.ts), deleted in
+  // `finally`. The palette's own search request is polled until it returns the lead BEFORE any Records search (KI-43).
+  const waitSearchableByGlobalSearch = async (api: ShortcutsApi, id: number, query: string): Promise<void> => {
+    await waitForRecordSearchable({
+      entity: 'lead',
+      id,
+      request: `POST /v1/search/global-search (query "${query}")`,
+      search: () => api.globalSearchLeadIds(query),
+    });
+  };
+
+  // ── KS3a ──────────────────────────────────────────────────
+  // WHAT: "/" pressed with focus on the body opens the palette in Records mode (the "Records" pill, the "Search records" box).
+  // WHY: report G4: 3 of 3 for both users.
+  test('@regression KS3a admin: "/" from the body opens the palette in Records mode', async ({ adminPage }) => {
+    const shortcuts = new ShortcutsPage(adminPage);
+    await shortcuts.open();
+    await shortcuts.pressSlash();
+    await shortcuts.expectRecordsModeOpen();
+    logger.success('KS3a passed');
+  });
+
+  // ── KS3b ──────────────────────────────────────────────────
+  // WHAT: a leading "/" typed into the open palette switches to Records mode and is not kept in the box.
+  // WHY: report G5.
+  test('@regression KS3b admin: a leading "/" typed in the palette switches to Records mode', async ({ adminPage }) => {
+    const shortcuts = new ShortcutsPage(adminPage);
+    await shortcuts.open();
+    await shortcuts.pressPaletteKey('Control+k');
+    await shortcuts.expectPaletteOpen();
+    await shortcuts.typeLeadingSlashInPalette();
+    await shortcuts.expectRecordsModeOpen();
+    await shortcuts.expectPaletteInputEmpty();
+    logger.success('KS3b passed');
+  });
+
+  // ── KS3c ──────────────────────────────────────────────────
+  // WHAT: the last row of a text search ("Search records for “lea”") switches the palette to Records mode.
+  // WHY: report H1 (the fallback row) and Q4. Only the mode is asserted: what the box holds after the switch was not recorded.
+  test('@regression KS3c admin: the last row "Search records for…" switches to Records mode', async ({ adminPage }) => {
+    const shortcuts = new ShortcutsPage(adminPage);
+    await shortcuts.open();
+    await shortcuts.pressPaletteKey('Control+k');
+    await shortcuts.expectPaletteOpen();
+    await shortcuts.typeInPalette('lea');
+    await shortcuts.expectLastOptionIsRecordSearch('lea');
+    await shortcuts.activateLastOption();
+    await shortcuts.expectRecordsModeOpen();
+    logger.success('KS3c passed');
+  });
+
+  // ── KS3d ──────────────────────────────────────────────────
+  // WHAT: in Records mode, under 3 characters shows "Type at least 3 characters" and makes no POST /v1/search/global-search.
+  // WHY: report H5. Not vacuous: a third character then DOES make the call, so the recorder is proven to see it.
+  test('@regression KS3d admin: under 3 characters shows the hint and makes no global search call', async ({ adminPage }) => {
+    const shortcuts = new ShortcutsPage(adminPage);
+    await shortcuts.open();
+    const recorder = shortcuts.recordGlobalSearchCalls();
+    try {
+      await shortcuts.pressSlash();
+      await shortcuts.expectRecordsModeOpen();
+      await shortcuts.typeInPalette('pl');
+      await shortcuts.expectTooShortHint();
+      shortcuts.expectNoGlobalSearchCalls(recorder);
+      await shortcuts.typeInPalette('plx');
+      await shortcuts.expectGlobalSearchCalled(recorder);
+    } finally {
+      recorder.stop();
+    }
+    logger.success('KS3d passed');
+  });
+
+  // ── KS3e ──────────────────────────────────────────────────
+  // WHAT: searching in Records mode for our own lead's unique first name shows the lead grouped under "Leads", and the
+  //   global search POST was made.
+  // WHY: report I1, I4. The lead is ours (run-token name), so the match cannot be another test's record.
+  test('@regression KS3e admin: a Records search shows our own lead under Leads and calls the global search', async ({ adminPage }) => {
+    test.setTimeout(480000);
+    const shortcuts = new ShortcutsPage(adminPage);
+    await shortcuts.open();
+    const token = shortcutsToken();
+    await withShortcutsLeads(adminPage, [{ firstName: `ksf${token}`, lastName: `ksl${token}` }], async ([lead], api) => {
+      await waitSearchableByGlobalSearch(api, lead.id, lead.firstName);
+      const recorder = shortcuts.recordGlobalSearchCalls();
+      try {
+        await shortcuts.pressSlash();
+        await shortcuts.expectRecordsModeOpen();
+        await shortcuts.typeInPalette(lead.firstName);
+        await shortcuts.expectRecordRowIn('lead', lead.firstName);
+        await shortcuts.expectGlobalSearchCalled(recorder);
+      } finally {
+        recorder.stop();
+      }
+    });
+    logger.success('KS3e passed');
+  });
+
+  // ── KS3f ──────────────────────────────────────────────────
+  // WHAT: Enter on the first Records row "See all results" closes the palette; the header search box holds the term with
+  //   aria-expanded=true, #search-results is filled, and the URL path is unchanged.
+  // WHY: report Y1 to Y6: "See all results" continues the search in the header global search, it does not navigate.
+  test('@regression KS3f admin: Enter on "See all results" hands the term to the header search', async ({ adminPage }) => {
+    test.setTimeout(480000);
+    const shortcuts = new ShortcutsPage(adminPage);
+    await shortcuts.open();
+    const token = shortcutsToken();
+    await withShortcutsLeads(adminPage, [{ firstName: `ksf${token}`, lastName: `ksl${token}` }], async ([lead], api) => {
+      await waitSearchableByGlobalSearch(api, lead.id, lead.firstName);
+      const pathBefore = shortcuts.currentPathname();
+      await shortcuts.pressSlash();
+      await shortcuts.expectRecordsModeOpen();
+      await shortcuts.typeInPalette(lead.firstName);
+      await shortcuts.expectRecordRowIn('lead', lead.firstName);
+      await shortcuts.expectActiveOptionContains('See all results');
+      await shortcuts.pressEnter();
+      await shortcuts.expectHeaderSearchTookOver(lead.firstName, pathBefore);
+    });
+    logger.success('KS3f passed');
+  });
+
+  // ── KS9 ───────────────────────────────────────────────────
+  // WHAT: "e" on a lead's details page opens the "Edit Lead" modal.
+  // WHY: report N3, X3. The gate is the lead's own GET /v1/leads/<id> (armed before opening) plus the heading showing the name.
+  // HOW: the details page is opened by its DIRECT URL: report X3.4 proved `e` works after a full page load once that gate has
+  //   passed (3 of 3 for both users), so the lead does not have to be opened from the list. (`j` and `k` do need the list: KS13.)
+  test('@regression KS9 admin: "e" on a lead details page opens Edit Lead', async ({ adminPage }) => {
+    test.setTimeout(480000);
+    const shortcuts = new ShortcutsPage(adminPage);
+    await shortcuts.open();
+    const token = shortcutsToken();
+    await withShortcutsLeads(adminPage, [{ firstName: `ksf${token}`, lastName: `ksl${token}` }], async ([lead]) => {
+      await shortcuts.openLeadDetailsByUrl(lead.id, lead.firstName);
+      await shortcuts.pressSingleKey('e');
+      await shortcuts.expectEditLeadModal();
+    });
+    logger.success('KS9 passed');
+  });
+
+  // ── KS13a, KS13b ──────────────────────────────────────────
+  // WHAT: two leads share one unique token in their names. The Leads list is searched by the token, one lead is opened from the
+  //   list row, the gate passes (its GET and the heading), then (a) "j" moves to a DIFFERENT lead id (the heading changes) and
+  //   (b) "k" after that returns to the original id.
+  // WHY: report N1, X1: j and k follow the list the user came from. The next lead is NOT asserted to be our second lead: other
+  //   tests create leads on QA, so the neighbour in the list order can be any lead.
+  // HOW the list context is kept: not in browser storage (the sessionStorage and localStorage key names are the same on the list and
+  //   on the details page, QA run 2026-12-01); the details URL carries only the id and a reload loses it (report N1, X2).
+  const openFromListWithTwoLeads = async (
+    shortcuts: ShortcutsPage,
+    adminPage: Page,
+    run: (opened: ShortcutsLead) => Promise<void>
+  ): Promise<void> => {
+    await shortcuts.open('/sales/leads/list');
+    const token = shortcutsToken();
+    const firstName = `ksf${token}`;
+    await withShortcutsLeads(
+      adminPage,
+      [
+        { firstName, lastName: `ksa${token}` },
+        { firstName, lastName: `ksb${token}` },
+      ],
+      async (leads, api) => {
+        for (const lead of leads) {
+          await waitForRecordSearchable({
+            entity: 'lead',
+            id: lead.id,
+            request: 'POST /v1/search/lead (firstName contains the shared token)',
+            search: async () => (await api.searchLeads(LeadApi.rule('firstName', 'contains', firstName), { fields: ['id'], size: 20 })).content.map((l) => l.id),
+          });
+        }
+        const originalId = await shortcuts.openLeadFromListSearch(firstName, leads.map((l) => l.id));
+        const opened = leads.find((lead) => lead.id === originalId);
+        if (!opened) throw new Error(`The opened lead ${originalId} is not one of the leads this test created`);
+        await run(opened);
+      }
+    );
+  };
+
+  test('@regression KS13a admin: j on a lead opened from the list moves to a different lead', async ({ adminPage }) => {
+    test.setTimeout(480000);
+    const shortcuts = new ShortcutsPage(adminPage);
+    await openFromListWithTwoLeads(shortcuts, adminPage, async (opened) => {
+      const nextId = await shortcuts.pressNavKeyToOtherLead('j', opened.id);
+      expect(nextId, 'j must open a different lead').not.toBe(opened.id);
+      // the heading no longer holds the name only the original lead has
+      await shortcuts.expectLeadHeadingLacks(opened.lastName);
+    });
+    logger.success('KS13a passed');
+  });
+
+  test('@regression KS13b admin: k after j returns to the original lead', async ({ adminPage }) => {
+    test.setTimeout(480000);
+    const shortcuts = new ShortcutsPage(adminPage);
+    await openFromListWithTwoLeads(shortcuts, adminPage, async (opened) => {
+      const nextId = await shortcuts.pressNavKeyToOtherLead('j', opened.id);
+      expect(nextId, 'j must open a different lead').not.toBe(opened.id);
+      // k returns to the ORIGINAL lead: by id (the lead's own GET and the URL), then the heading holds the name the fixture gave it
+      await shortcuts.pressNavKeyToLead('k', opened.id);
+      await shortcuts.expectLeadHeadingHasName(opened.firstName, opened.lastName);
+    });
+    logger.success('KS13b passed');
+  });
+
+  // ── KS14 ──────────────────────────────────────────────────
+  // WHAT: a Records search that finds records is added to Recent searches: two searches (the lead's first name, then its last name,
+  //   3+ characters each); reopening the palette in pages mode lists both under Recent searches, newest first.
+  // WHY: report S (corrected 2026-12-01): the app saves a recent search when the palette's own search ANSWERS with results, a few ms
+  //   later, not on Enter; the header search writes nothing. Each term is waited for in the index first (KI-43).
+  // HOW: real key presses only. locator.clear() / fill() on the palette box made the app write an empty list, which wiped the first
+  //   term (QA probe 2026-12-01), so the second search starts from a freshly opened, empty Records box (Esc, then "/").
+  test('@regression KS14 admin: a Records search that finds records is added to Recent searches, newest first', async ({ adminPage }) => {
+    test.setTimeout(480000);
+    const shortcuts = new ShortcutsPage(adminPage);
+    await shortcuts.open();
+    const token = shortcutsToken();
+    await withShortcutsLeads(adminPage, [{ firstName: `ksf${token}`, lastName: `ksl${token}` }], async ([lead], api) => {
+      const terms = [lead.firstName, lead.lastName];
+      for (const term of terms) await waitSearchableByGlobalSearch(api, lead.id, term);
+      for (const term of terms) {
+        await shortcuts.pressSlash();
+        await shortcuts.expectRecordsModeOpen();
+        await shortcuts.typeKeysAndWaitForSearchAnswer(term);
+        await shortcuts.expectRecordRowIn('lead', term);
+        await shortcuts.pressEscape();
+        await shortcuts.expectPaletteClosed();
+      }
+      await shortcuts.pressPaletteKey('Control+k');
+      await shortcuts.expectPaletteOpen();
+      await shortcuts.expectPagesMode();
+      await shortcuts.expectRecentSearches([...terms].reverse());
+    });
+    logger.success('KS14 passed');
+  });
 });

@@ -1,7 +1,7 @@
 {
   "_comment": "Generated from a real \"npx playwright test --project=chromium --list --reporter=json\" run — never hand-edited. Regenerate via: npx ts-node scripts/generate-expected-test-counts.ts",
-  "generatedAt": "2026-12-01T10:42:29.751Z",
-  "total": 997,
+  "generatedAt": "2026-12-01T12:41:00.334Z",
+  "total": 1007,
   "fileCount": 38,
   "perFile": {
     "rbac/billing/billing.rbac.spec.ts": 2,
@@ -40,7 +40,7 @@
     "ui/productsAndServices/productsAndServices.spec.ts": 9,
     "ui/quotations/quotations.spec.ts": 24,
     "ui/reports/reports.spec.ts": 38,
-    "ui/shortcuts/shortcuts.spec.ts": 32,
+    "ui/shortcuts/shortcuts.spec.ts": 42,
     "ui/tasks/tasks.spec.ts": 18
   }
 }

@@ -1,7 +1,8 @@
-import { Page, Locator, Request, Frame, expect } from '@playwright/test';
+import { Page, Locator, Request, Frame, Response, expect } from '@playwright/test';
 import { BasePage } from '../../core/BasePage';
 import { config } from '../../../config/config';
 import { logger } from '../../utils/logger';
+import { LeadsPage } from '../leads/LeadsPage';
 
 // WHY this module exists (2026-12-01, Keyboard shortcuts exploration on QA, ~/shortcuts-explore/REPORT.md): Kylas added a
 // command palette (Ctrl+K / Meta+K), a "?" shortcut sheet with settings, and g/c chords. Everything here is read from
@@ -62,6 +63,16 @@ export class ShortcutsPage extends BasePage {
       .locator('.modal.show')
       .filter({ has: this.page.locator('.modal-title, h2').filter({ hasText: new RegExp(`^\\s*${escapeRegExp(title)}\\s*$`) }) });
   private readonly quickTaskForm = (): Locator => this.page.locator('.quick-task-create-form.global-task-add');
+
+  private readonly headerSearchResults = (): Locator => this.page.locator('#search-results');
+  private readonly activeOption = (): Locator => this.palette().locator('[role="option"][aria-selected="true"]');
+  private readonly emptyTitle = (): Locator => this.palette().locator('.command-palette__empty-title');
+  // Records results: one section per entity, `command-palette-group-records-<lead|deal|contact|company|task>` (report I4)
+  private readonly recordRows = (entity: string): Locator =>
+    this.palette().locator(`[role="group"][aria-labelledby="command-palette-group-records-${entity}"] .command-palette__option--record`);
+  private readonly recentSearchLabels = (): Locator =>
+    this.palette().locator('[role="group"][aria-labelledby="command-palette-group-recent-searches"] .command-palette__label');
+  private readonly leadHeading = (): Locator => this.page.locator('h1.h1').first();
 
   private readonly sheet = (): Locator => this.page.locator('.shortcut-sheet[role="dialog"]');
   private readonly sheetSection = (name: string): Locator =>
@@ -253,6 +264,113 @@ export class ShortcutsPage extends BasePage {
     logger.info('Keyboard shortcuts are off in this browser context');
   }
 
+  /** "/" from the body: opens the palette straight in Records mode (report G4). */
+  async pressSlash(): Promise<void> {
+    await this.focusBody();
+    logger.info('Pressing "/" with focus on the body');
+    await this.page.keyboard.press('/');
+  }
+
+  /**
+   * Types `term` into the palette box with REAL key presses (never clear() or fill(): on an empty box those make the app write an empty
+   * recent-searches list, QA probe 2026-12-01) and waits for the palette's own `POST /v1/search/global-search` answer for that term.
+   * The wait is armed before the typing. The app saves a recent search when this answer arrives with results (a few ms later), not on Enter.
+   */
+  async typeKeysAndWaitForSearchAnswer(term: string): Promise<void> {
+    const answer = this.armResponseWaitWithRecovery(
+      (res) => {
+        if (res.request().method() !== 'POST' || !/\/v1\/search\/global-search\/?$/.test(new URL(res.url()).pathname)) return false;
+        try {
+          return (JSON.parse(res.request().postData() ?? '{}') as { query?: string }).query === term;
+        } catch {
+          return false;
+        }
+      },
+      `the palette's POST /v1/search/global-search for "${term}"`,
+      config.timeouts.navigation
+    );
+    await this.typeKeysInPalette(term);
+    const response = await answer;
+    expect(response.status(), `the palette search for "${term}" must answer`).toBe(200);
+  }
+
+  async pressEnter(): Promise<void> {
+    logger.info('Pressing Enter');
+    await this.page.keyboard.press('Enter');
+  }
+
+  /** A single key with focus on the body (e on a lead's details page, j and k in the lead list context). */
+  async pressSingleKey(key: 'e' | 'j' | 'k'): Promise<void> {
+    await this.focusBody();
+    logger.info(`Pressing ${key} with focus on the body`);
+    await this.page.keyboard.press(key);
+  }
+
+  /** Clicks the last palette row (the fallback "Search records for “<text>”" row of a pages-mode text search). */
+  async activateLastOption(): Promise<void> {
+    await this.click(this.paletteOptions().last(), 'last palette row');
+  }
+
+  /**
+   * Arms the wait for `GET /v1/leads/<id>` (the details page's own record, the gate for `e`, `j` and `k`, report X1/X3) BEFORE the
+   * action that triggers it. `accept` decides which lead ids count.
+   */
+  private armLeadResponse(accept: (id: number) => boolean, description: string): Promise<Response> {
+    return this.armResponseWaitWithRecovery(
+      (res) => {
+        const match = new URL(res.url()).pathname.match(/^\/v1\/leads\/(\d+)$/);
+        return !!match && accept(Number(match[1])) && res.request().method() === 'GET';
+      },
+      description,
+      config.timeouts.navigation
+    );
+  }
+
+  private idFromLeadResponse(response: Response): number {
+    return Number(new URL(response.url()).pathname.split('/').pop());
+  }
+
+  /**
+   * Opens a lead's details page by its URL (a full page load, no list context) and waits for the gate: the lead's own GET answered
+   * and the heading shows the lead's name. Piece 0 proved `e` works after exactly this (report X3.4); `j` and `k` do not (X2).
+   */
+  async openLeadDetailsByUrl(id: number, firstName: string): Promise<void> {
+    const gate = this.armLeadResponse((leadId) => leadId === id, `GET /v1/leads/${id} (direct details URL)`);
+    await this.navigateTo(`${config.appUrl}/sales/leads/details/${id}`);
+    await gate;
+    await this.waitReady();
+    await this.expectLeadHeadingContains(firstName);
+  }
+
+  /**
+   * Opens one of our leads FROM THE LIST: the existing LeadsPage search (list search box, then a click on the row), which is what
+   * gives `j` and `k` their list context. The gate is armed first, for either of our lead ids; returns the id that was opened.
+   */
+  async openLeadFromListSearch(firstName: string, leadIds: number[]): Promise<number> {
+    const gate = this.armLeadResponse((leadId) => leadIds.includes(leadId), 'GET /v1/leads/<id> of the lead opened from the list');
+    await new LeadsPage(this.page).searchAndOpenLead(firstName);
+    const id = this.idFromLeadResponse(await gate);
+    await this.expectLeadHeadingContains(firstName);
+    return id;
+  }
+
+  /** Presses j or k and waits for the gate of a lead whose id is NOT `currentId`; returns the new id (also checked in the URL). */
+  async pressNavKeyToOtherLead(key: 'j' | 'k', currentId: number): Promise<number> {
+    const gate = this.armLeadResponse((leadId) => leadId !== currentId, `GET /v1/leads/<id> after ${key} (another lead than ${currentId})`);
+    await this.pressSingleKey(key);
+    const id = this.idFromLeadResponse(await gate);
+    await this.expectLeadUrlId(id);
+    return id;
+  }
+
+  /** Presses j or k and waits for the gate of exactly lead `expectedId` (k going back to the lead we came from). */
+  async pressNavKeyToLead(key: 'j' | 'k', expectedId: number): Promise<void> {
+    const gate = this.armLeadResponse((leadId) => leadId === expectedId, `GET /v1/leads/${expectedId} after ${key}`);
+    await this.pressSingleKey(key);
+    await gate;
+    await this.expectLeadUrlId(expectedId);
+  }
+
   // ───────────────────────────────────────────────────────
   // Assertions
   // ───────────────────────────────────────────────────────
@@ -401,5 +519,93 @@ export class ShortcutsPage extends BasePage {
     await this.withSessionExpiryRecovery(() =>
       expect(this.sheetRows().filter({ hasNotText: pattern }), `rows that do not match "${text}"`).toHaveCount(0, { timeout: config.timeouts.expect })
     );
+  }
+
+  async expectEditLeadModal(): Promise<void> {
+    await this.expectAddModal('Edit Lead');
+  }
+
+  async expectLeadHeadingContains(text: string): Promise<void> {
+    await this.withSessionExpiryRecovery(() => expect(this.leadHeading()).toContainText(text, { timeout: config.timeouts.navigation }));
+  }
+
+  /**
+   * The lead heading holds the lead's KNOWN name (first and last name from the fixture), ignoring case and whitespace. The heading's
+   * raw text has other elements around the name (a leading "0" shows up late), so the whole text is never compared.
+   */
+  async expectLeadHeadingHasName(firstName: string, lastName: string): Promise<void> {
+    const name = new RegExp(`${escapeRegExp(firstName)}\\s*${escapeRegExp(lastName)}`, 'i');
+    await this.withSessionExpiryRecovery(() => expect(this.leadHeading()).toContainText(name, { timeout: config.timeouts.expect }));
+  }
+
+  /** The heading does NOT hold `text` (case-insensitive): used with a name that only the original lead has. */
+  async expectLeadHeadingLacks(text: string): Promise<void> {
+    await this.withSessionExpiryRecovery(() =>
+      expect(this.leadHeading()).not.toContainText(new RegExp(escapeRegExp(text), 'i'), { timeout: config.timeouts.expect })
+    );
+  }
+
+  async expectLeadUrlId(id: number): Promise<void> {
+    await this.expectPathname(`/sales/leads/details/${id}`);
+  }
+
+  /** The palette is open in Records mode (the "/" routes), without asserting where the focus is (report G4 only proved the mode). */
+  async expectRecordsModeOpen(): Promise<void> {
+    await this.withSessionExpiryRecovery(() => expect(this.palette()).toBeVisible({ timeout: config.timeouts.expect }));
+    await this.expectRecordsMode();
+  }
+
+  async expectPaletteInputEmpty(): Promise<void> {
+    await this.expectPaletteInputValue('');
+  }
+
+  /** Under 3 characters: the "Type at least 3 characters" hint (report H5). */
+  async expectTooShortHint(): Promise<void> {
+    await this.withSessionExpiryRecovery(() => expect(this.emptyTitle()).toContainText('Type at least 3 characters', { timeout: config.timeouts.expect }));
+  }
+
+  /** A record row in the Records group of `entity` (lead, deal, ...) shows `text` (report I4: grouped under its entity). */
+  async expectRecordRowIn(entity: string, text: string): Promise<void> {
+    const row = this.recordRows(entity).filter({ hasText: text }).first();
+    await this.withSessionExpiryRecovery(() => expect(row).toBeVisible({ timeout: config.timeouts.navigation }));
+  }
+
+  async expectActiveOptionContains(text: string): Promise<void> {
+    await this.withSessionExpiryRecovery(() => expect(this.activeOption()).toContainText(text, { timeout: config.timeouts.expect }));
+  }
+
+  /** At least one global search call was recorded (proves the recorder works, so "no call" elsewhere is not vacuous). */
+  async expectGlobalSearchCalled(recorder: GlobalSearchRecorder): Promise<void> {
+    await this.withSessionExpiryRecovery(() =>
+      expect.poll(() => recorder.calls().length, { timeout: config.timeouts.expect, message: 'POST /v1/search/global-search calls' }).toBeGreaterThan(0)
+    );
+  }
+
+  /**
+   * "See all results" hands the term to the header search (report Y): the palette is closed, the header box holds the term and is
+   * expanded, `#search-results` is filled with the term, and the URL path did not change.
+   */
+  async expectHeaderSearchTookOver(term: string, pathBefore: string): Promise<void> {
+    await this.expectPaletteClosed();
+    await this.expectHeaderSearchBoxValue(term);
+    await this.withSessionExpiryRecovery(() => expect(this.headerSearchBox()).toHaveAttribute('aria-expanded', 'true', { timeout: config.timeouts.expect }));
+    await this.withSessionExpiryRecovery(() => expect(this.headerSearchResults()).toContainText(term, { timeout: config.timeouts.navigation }));
+    this.expectPathnameUnchanged(pathBefore);
+  }
+
+  /** The recent searches of the pages-mode palette, newest first (report S1, S7). */
+  async expectRecentSearches(newestFirst: string[]): Promise<void> {
+    try {
+      await this.withSessionExpiryRecovery(() => expect(this.recentSearchLabels()).toHaveText(newestFirst, { timeout: config.timeouts.expect }));
+    } catch (error) {
+      // what the app stored (the search terms of this test only): tells a lost entry apart from a list that was never rendered
+      const stored = await this.page.evaluate(() => window.localStorage.getItem('globalSearch')).catch(() => '(unreadable)');
+      const original = error instanceof Error ? error.message : String(error);
+      throw new Error(`${original}\n\nlocalStorage globalSearch when the recent searches did not match: ${stored}`, { cause: error });
+    }
+  }
+
+  currentPathname(): string {
+    return new URL(this.page.url()).pathname;
   }
 }
