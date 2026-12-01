@@ -1,5 +1,5 @@
 import { test } from '../../../src/fixtures/index';
-import { ShortcutsPage } from '../../../src/modules/shortcuts/ShortcutsPage';
+import { ShortcutsPage, ChordModifier } from '../../../src/modules/shortcuts/ShortcutsPage';
 import { shortcutsSkipReason } from '../../../config/config';
 import { logger } from '../../../src/utils/logger';
 
@@ -10,6 +10,36 @@ import { logger } from '../../../src/utils/logger';
 // The whole describe skips with a reason where the feature is off (config.shortcuts.enabled: qa only for now).
 
 const skipReason = shortcutsSkipReason();
+
+// KS5: the `c` chords (report K1 to K8). Nothing is saved: the form is only opened (an Add modal is not closed by Esc, so
+// the tests do not close it; the browser context is discarded with the test).
+const CREATE_CHORDS: Array<{ id: string; letter: string; opens: { modal: string } | { quickTask: true } | { path: string } }> = [
+  { id: 'KS5a', letter: 'l', opens: { modal: 'Add Lead' } },
+  { id: 'KS5b', letter: 'c', opens: { modal: 'Add Contact' } },
+  { id: 'KS5c', letter: 'o', opens: { modal: 'Add Company' } },
+  { id: 'KS5d', letter: 'd', opens: { modal: 'Add Deal' } },
+  { id: 'KS5e', letter: 'q', opens: { modal: 'Add Quotation' } },
+  { id: 'KS5f', letter: 'm', opens: { modal: 'Add Meeting' } },
+  { id: 'KS5g', letter: 't', opens: { quickTask: true } },
+  { id: 'KS5h', letter: 'r', opens: { path: '/sales/reports/create' } },
+];
+
+// KS6: the `g` chords (report J1 to J9), asserted by URL. The start page differs from the destination, so a chord that
+// did nothing cannot pass.
+const GO_TO_CHORDS: Array<{ id: string; letter: string; path: string }> = [
+  { id: 'KS6a', letter: 'h', path: '/sales/home' },
+  { id: 'KS6b', letter: 'l', path: '/sales/leads/list' },
+  { id: 'KS6c', letter: 'd', path: '/sales/deals/list' },
+  { id: 'KS6d', letter: 'c', path: '/sales/contacts/list' },
+  { id: 'KS6e', letter: 'o', path: '/sales/companies/list' },
+  { id: 'KS6f', letter: 't', path: '/sales/tasks/list' },
+  { id: 'KS6g', letter: 'm', path: '/sales/meetings/list' },
+  { id: 'KS6h', letter: 'r', path: '/sales/reports/list' },
+  { id: 'KS6i', letter: 's', path: '/setup' },
+];
+const LEADS_LIST = '/sales/leads/list';
+const DEALS_LIST = '/sales/deals/list';
+const CONTACTS_LIST = '/sales/contacts/list';
 
 test.describe('Keyboard shortcuts (admin)', () => {
   test.skip(skipReason !== null, skipReason ?? 'Keyboard shortcuts are enabled');
@@ -118,4 +148,154 @@ test.describe('Keyboard shortcuts (admin)', () => {
     await shortcuts.expectPaletteOpen();
     logger.success('KS12b passed');
   });
+
+  // ── KS5 ───────────────────────────────────────────────────
+  // WHAT: c then a letter opens the create form (c+l/c/o/d/q/m an "Add <Entity>" modal, c+t the quick-task panel) or, for c+r,
+  //   goes to /sales/reports/create. One test per chord.
+  // WHY: the create chords are the feature's main shortcut set (report K1 to K8: 3 of 3 for both users).
+  for (const { id, letter, opens } of CREATE_CHORDS) {
+    test(`@regression ${id} admin: c then ${letter} opens the create form`, async ({ adminPage }) => {
+      const shortcuts = new ShortcutsPage(adminPage);
+      await shortcuts.open(LEADS_LIST);
+      await shortcuts.pressChord('c', letter);
+      if ('modal' in opens) await shortcuts.expectAddModal(opens.modal);
+      else if ('quickTask' in opens) await shortcuts.expectQuickTaskForm();
+      else await shortcuts.expectPathname(opens.path);
+      logger.success(`${id} passed`);
+    });
+  }
+
+  // ── KS5y ──────────────────────────────────────────────────
+  // WHAT: the letters c and l typed into the palette box stay search text (value "cl") and open no form.
+  // WHY: a chord must not fire while a text box has focus (report M12).
+  // HOW: not vacuous: after the typing, Esc closes the palette and a real chord (c then d) opens Add Deal; by then an
+  //   Add Lead modal would have appeared too, and it must not exist.
+  test('@regression KS5y admin: c and l typed in the palette box stay search text and open no form', async ({ adminPage }) => {
+    const shortcuts = new ShortcutsPage(adminPage);
+    await shortcuts.open(LEADS_LIST);
+    await shortcuts.pressPaletteKey('Control+k');
+    await shortcuts.expectPaletteOpen();
+    await shortcuts.typeKeysInPalette('cl');
+    await shortcuts.expectPaletteInputValue('cl');
+    await shortcuts.pressEscape();
+    await shortcuts.expectPaletteClosed();
+    await shortcuts.pressChord('c', 'd');
+    await shortcuts.expectAddModal('Add Deal');
+    await shortcuts.expectNoAddModal('Add Lead');
+    logger.success('KS5y passed');
+  });
+
+  // ── KS6 ───────────────────────────────────────────────────
+  // WHAT: g then a letter goes to the page (h home, l leads, d deals, c contacts, o companies, t tasks, m meetings, r reports,
+  //   s settings), asserted by the URL path. One test per chord.
+  // WHY: report J1 to J9: 3 of 3 for both users.
+  for (const { id, letter, path } of GO_TO_CHORDS) {
+    test(`@regression ${id} admin: g then ${letter} goes to ${path}`, async ({ adminPage }) => {
+      const shortcuts = new ShortcutsPage(adminPage);
+      await shortcuts.open(path === LEADS_LIST ? DEALS_LIST : LEADS_LIST);
+      await shortcuts.pressChord('g', letter);
+      await shortcuts.expectPathname(path);
+      logger.success(`${id} passed`);
+    });
+  }
+
+  // ── KS7a ──────────────────────────────────────────────────
+  // WHAT: the literal "?" key opens the shortcut sheet (a dialog) with the sections General (4 rows), Create new (8),
+  //   Go to (9) and On a record (3); Esc closes it.
+  // WHY: report D1 to D3 and T3. The "?" is pressed literally: Playwright's Shift+/ is read as "/" and opens Records mode.
+  test('@regression KS7a admin: "?" opens the shortcut sheet with its sections and Esc closes it', async ({ adminPage }) => {
+    const shortcuts = new ShortcutsPage(adminPage);
+    await shortcuts.open(LEADS_LIST);
+    await shortcuts.pressQuestionMark();
+    await shortcuts.expectSheetOpen();
+    await shortcuts.expectSheetSections([
+      { name: 'General', rows: 4 },
+      { name: 'Create new', rows: 8 },
+      { name: 'Go to', rows: 9 },
+      { name: 'On a record', rows: 3 },
+    ]);
+    await shortcuts.pressEscape();
+    await shortcuts.expectSheetClosed();
+    logger.success('KS7a passed');
+  });
+
+  // ── KS7b ──────────────────────────────────────────────────
+  // WHAT: typing a word in the sheet's filter narrows the rows to those whose label holds it.
+  // WHY: report T1 (the filter matches labels only). The row counts are read live, not hardcoded.
+  test('@regression KS7b admin: the sheet filter narrows the rows by label', async ({ adminPage }) => {
+    const shortcuts = new ShortcutsPage(adminPage);
+    await shortcuts.open(LEADS_LIST);
+    await shortcuts.pressQuestionMark();
+    await shortcuts.expectSheetOpen();
+    const before = await shortcuts.countSheetRows();
+    await shortcuts.filterSheet('deal');
+    await shortcuts.expectSheetFilteredTo('deal', before);
+    logger.success('KS7b passed');
+  });
+
+  // ── KS8a to KS8e ──────────────────────────────────────────
+  // WHAT: the single-key chord (g then l, to the Leads list) is blocked (a) while typing in a text box, (b) while the sheet is
+  //   open, and with (c) Ctrl, (d) Alt or (e) Meta held on g.
+  // WHY: report M6, M9, M10.
+  // HOW: absence must not pass vacuously. The navigations of the main frame are recorded from the start; the blocked
+  //   sequence is pressed from the Deals list (so a chord that did fire would navigate); then a REAL chord (g then c) goes to
+  //   the Contacts list, and the recorded history must hold exactly that one destination. The real chord arriving proves the
+  //   app was listening; the Leads list in the history would mean the blocked sequence fired.
+  const expectBlockedThenRealChord = async (
+    shortcuts: ShortcutsPage,
+    blocked: () => Promise<void>,
+    beforeRealChord: () => Promise<void> = async () => undefined
+  ): Promise<void> => {
+    await shortcuts.open(DEALS_LIST);
+    const recorder = shortcuts.recordNavigations();
+    try {
+      await blocked();
+      await beforeRealChord();
+      await shortcuts.pressChord('g', 'c');
+      await shortcuts.expectNavigationsToEqual(recorder, [CONTACTS_LIST]);
+    } finally {
+      recorder.stop();
+    }
+  };
+
+  test('@regression KS8a admin: g then l typed in a text box is text, not a chord', async ({ adminPage }) => {
+    const shortcuts = new ShortcutsPage(adminPage);
+    await expectBlockedThenRealChord(shortcuts, async () => {
+      await shortcuts.typeInHeaderSearchBox('gl');
+      await shortcuts.expectHeaderSearchBoxValue('gl');
+      shortcuts.expectPathnameUnchanged(DEALS_LIST);
+    });
+    logger.success('KS8a passed');
+  });
+
+  test('@regression KS8b admin: g then l is blocked while the sheet is open', async ({ adminPage }) => {
+    const shortcuts = new ShortcutsPage(adminPage);
+    await expectBlockedThenRealChord(
+      shortcuts,
+      async () => {
+        await shortcuts.pressQuestionMark();
+        await shortcuts.expectSheetOpen();
+        await shortcuts.pressChord('g', 'l');
+        await shortcuts.expectSheetOpen();
+      },
+      async () => {
+        await shortcuts.pressEscape();
+        await shortcuts.expectSheetClosed();
+      }
+    );
+    logger.success('KS8b passed');
+  });
+
+  const heldModifiers: Array<{ id: string; modifier: ChordModifier }> = [
+    { id: 'KS8c', modifier: 'Control' },
+    { id: 'KS8d', modifier: 'Alt' },
+    { id: 'KS8e', modifier: 'Meta' },
+  ];
+  for (const { id, modifier } of heldModifiers) {
+    test(`@regression ${id} admin: ${modifier}+g then l is not a chord`, async ({ adminPage }) => {
+      const shortcuts = new ShortcutsPage(adminPage);
+      await expectBlockedThenRealChord(shortcuts, () => shortcuts.pressChordWithModifier(modifier));
+      logger.success(`${id} passed`);
+    });
+  }
 });

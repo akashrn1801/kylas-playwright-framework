@@ -1,4 +1,4 @@
-import { Page, Locator, Request, expect } from '@playwright/test';
+import { Page, Locator, Request, Frame, expect } from '@playwright/test';
 import { BasePage } from '../../core/BasePage';
 import { config } from '../../../config/config';
 import { logger } from '../../utils/logger';
@@ -17,6 +17,21 @@ import { logger } from '../../utils/logger';
 
 export type PaletteKey = 'Control+k' | 'Meta+k';
 export type ChordKey = 'g' | 'c';
+export type ChordModifier = 'Control' | 'Alt' | 'Meta';
+
+export interface NavigationRecorder {
+  /** The pathnames the main frame moved through since the recording started (full loads and in-app route changes), consecutive repeats dropped. */
+  paths: () => string[];
+  stop: () => void;
+}
+
+/** The shortcut sheet's sections and their row counts (report D3: General 4, Create new 8, Go to 9, On a record 3). */
+export interface SheetSectionExpectation {
+  name: string;
+  rows: number;
+}
+
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 export interface GlobalSearchRecorder {
   /** The `POST /v1/search/global-search` calls seen since the recording started. */
@@ -39,7 +54,22 @@ export class ShortcutsPage extends BasePage {
   private readonly goToOptions = (): Locator =>
     this.palette().locator('[role="group"][aria-labelledby="command-palette-group-go-to"] [role="option"]');
 
+  private readonly headerSearchBox = (): Locator => this.page.getByTestId('global-search-box');
+
+  // an Add form from the c chords: a Bootstrap modal whose title is "Add <Entity>" (report K1 to K7); the title is display text, matched exactly
+  private readonly addModal = (title: string): Locator =>
+    this.page
+      .locator('.modal.show')
+      .filter({ has: this.page.locator('.modal-title, h2').filter({ hasText: new RegExp(`^\\s*${escapeRegExp(title)}\\s*$`) }) });
+  private readonly quickTaskForm = (): Locator => this.page.locator('.quick-task-create-form.global-task-add');
+
   private readonly sheet = (): Locator => this.page.locator('.shortcut-sheet[role="dialog"]');
+  private readonly sheetSection = (name: string): Locator =>
+    this.sheet()
+      .locator('section.shortcut-sheet__section')
+      .filter({ has: this.page.locator('h3').filter({ hasText: new RegExp(`^\\s*${escapeRegExp(name)}\\s*$`) }) });
+  private readonly sheetRows = (): Locator => this.sheet().locator('.shortcut-sheet__row');
+  private readonly sheetFilterInput = (): Locator => this.sheet().locator('.shortcut-sheet__filter input');
   private readonly sheetSettingsLink = (): Locator => this.sheet().locator('button.shortcut-sheet__link');
   private readonly sheetClose = (): Locator => this.sheet().locator('button.shortcut-sheet__close');
   // the settings card's own switches carry an aria-label; "Enable keyboard shortcuts" is the master switch (report E1)
@@ -64,6 +94,27 @@ export class ShortcutsPage extends BasePage {
       const active = document.activeElement;
       if (active instanceof HTMLElement && active !== document.body) active.blur();
     });
+  }
+
+  /** What holds the focus right now, whether the document has it, and whether the Zoho Desk ASAP help widget is on the page. Never throws. */
+  private async describeFocusState(): Promise<string> {
+    try {
+      const state = await this.page.evaluate(() => {
+        const active = document.activeElement;
+        const className = active && typeof active.className === 'string' ? active.className.trim() : '';
+        return {
+          activeElement: active ? { tag: active.tagName.toLowerCase(), id: active.id, class: className } : null,
+          documentHasFocus: document.hasFocus(),
+          visibility: document.visibilityState,
+          zohoNodes: document.querySelectorAll('[id*="zoho" i], [class*="zoho" i], link[href*="zoho" i], script[src*="zoho" i]').length,
+          zohoIframes: document.querySelectorAll('iframe[src*="zoho" i], iframe[id*="zoho" i]').length,
+          iframes: document.querySelectorAll('iframe').length,
+        };
+      });
+      return JSON.stringify(state);
+    } catch (error) {
+      return `(could not be read: ${String(error).slice(0, 120)})`;
+    }
   }
 
   // ───────────────────────────────────────────────────────
@@ -129,6 +180,48 @@ export class ShortcutsPage extends BasePage {
     await this.page.keyboard.press('Backspace');
   }
 
+  /** Real key presses in the palette box (not fill()): a chord handler would see them if it were listening. */
+  async typeKeysInPalette(text: string): Promise<void> {
+    logger.info(`Typing the keys "${text}" in the palette box`);
+    await this.paletteInput().pressSequentially(text);
+  }
+
+  /** Clicks into the app's header search box and types real key presses (the single-key shortcuts must stay out of a text box). */
+  async typeInHeaderSearchBox(text: string): Promise<void> {
+    await this.click(this.headerSearchBox(), 'header search box');
+    logger.info(`Typing the keys "${text}" in the header search box`);
+    await this.headerSearchBox().pressSequentially(text);
+  }
+
+  /** `g` with a modifier held, then `l`: the blocked sequence of KS8c to KS8e (the modifier is released even if a press throws). */
+  async pressChordWithModifier(modifier: ChordModifier): Promise<void> {
+    await this.focusBody();
+    logger.info(`Pressing ${modifier}+g, then l`);
+    await this.page.keyboard.down(modifier);
+    try {
+      await this.page.keyboard.press('g');
+    } finally {
+      await this.page.keyboard.up(modifier);
+    }
+    await this.page.keyboard.press('l');
+  }
+
+  /** Records every navigation of the main frame from now on, so "nothing happened" can be proven against what did happen. */
+  recordNavigations(): NavigationRecorder {
+    const paths: string[] = [];
+    const onNavigated = (frame: Frame): void => {
+      if (frame !== this.page.mainFrame()) return;
+      const path = new URL(frame.url()).pathname;
+      if (paths[paths.length - 1] !== path) paths.push(path);
+    };
+    this.page.on('framenavigated', onNavigated);
+    return { paths: () => [...paths], stop: () => this.page.off('framenavigated', onNavigated) };
+  }
+
+  async filterSheet(text: string): Promise<void> {
+    await this.fill(this.sheetFilterInput(), text, 'shortcut sheet filter');
+  }
+
   async openPaletteFromHeaderButton(): Promise<void> {
     await this.click(this.headerPaletteButton(), 'header palette-key button');
   }
@@ -166,8 +259,14 @@ export class ShortcutsPage extends BasePage {
 
   async expectPaletteOpen(): Promise<void> {
     await this.withSessionExpiryRecovery(() => expect(this.palette()).toBeVisible({ timeout: config.timeouts.expect }));
-    // the input takes focus as the palette opens (report G1)
-    await this.withSessionExpiryRecovery(() => expect(this.paletteInput()).toBeFocused({ timeout: config.timeouts.expect }));
+    // the input takes focus as the palette opens (report G1). Unchanged wait; when it fails the error carries what held the
+    // focus instead (KS2b failed once on QA, 2026-12-01, and could not be reproduced: that run had no recorder).
+    try {
+      await this.withSessionExpiryRecovery(() => expect(this.paletteInput()).toBeFocused({ timeout: config.timeouts.expect }));
+    } catch (error) {
+      const original = error instanceof Error ? error.message : String(error);
+      throw new Error(`${original}\n\nFocus diagnostics when the palette input did not get focus: ${await this.describeFocusState()}`, { cause: error });
+    }
   }
 
   async expectPaletteClosed(): Promise<void> {
@@ -224,5 +323,83 @@ export class ShortcutsPage extends BasePage {
 
   async expectHeaderPaletteButtonVisible(): Promise<void> {
     await this.withSessionExpiryRecovery(() => expect(this.headerPaletteButton()).toBeVisible({ timeout: config.timeouts.expect }));
+  }
+
+  /** An Add form opened by a `c` chord: a visible `.modal.show` titled "Add <Entity>". */
+  async expectAddModal(title: string): Promise<void> {
+    await this.withSessionExpiryRecovery(() => expect(this.addModal(title)).toBeVisible({ timeout: config.timeouts.navigation }));
+  }
+
+  async expectNoAddModal(title: string): Promise<void> {
+    await this.withSessionExpiryRecovery(() => expect(this.addModal(title)).toHaveCount(0, { timeout: config.timeouts.expect }));
+  }
+
+  /** `c t` opens the quick-create task panel, which is not a modal (report K6). */
+  async expectQuickTaskForm(): Promise<void> {
+    await this.withSessionExpiryRecovery(() => expect(this.quickTaskForm()).toBeVisible({ timeout: config.timeouts.navigation }));
+  }
+
+  /** By URL (pathname), never by a label on the page. */
+  async expectPathname(path: string): Promise<void> {
+    await this.withSessionExpiryRecovery(() =>
+      expect.poll(() => new URL(this.page.url()).pathname, { timeout: config.timeouts.navigation, message: `the URL path should become ${path}` }).toBe(path)
+    );
+  }
+
+  expectPathnameUnchanged(path: string): void {
+    expect(new URL(this.page.url()).pathname, 'the URL path must not change').toBe(path);
+  }
+
+  async expectPaletteInputValue(value: string): Promise<void> {
+    await this.withSessionExpiryRecovery(() => expect(this.paletteInput()).toHaveValue(value, { timeout: config.timeouts.expect }));
+  }
+
+  async expectHeaderSearchBoxValue(value: string): Promise<void> {
+    await this.withSessionExpiryRecovery(() => expect(this.headerSearchBox()).toHaveValue(value, { timeout: config.timeouts.expect }));
+  }
+
+  /**
+   * The recorded navigations equal exactly `expected`. Used after a blocked key sequence AND a real chord: the real chord's
+   * destination arriving proves the app was listening, so a blocked sequence that did nothing cannot pass vacuously.
+   */
+  async expectNavigationsToEqual(recorder: NavigationRecorder, expected: string[]): Promise<void> {
+    await this.withSessionExpiryRecovery(() =>
+      expect.poll(() => recorder.paths(), { timeout: config.timeouts.navigation, message: 'the recorded navigations' }).toEqual(expected)
+    );
+  }
+
+  async expectSheetOpen(): Promise<void> {
+    await this.withSessionExpiryRecovery(() => expect(this.sheet()).toBeVisible({ timeout: config.timeouts.expect }));
+  }
+
+  async expectSheetClosed(): Promise<void> {
+    await this.withSessionExpiryRecovery(() => expect(this.sheet()).toBeHidden({ timeout: config.timeouts.expect }));
+  }
+
+  async expectSheetSections(sections: SheetSectionExpectation[]): Promise<void> {
+    for (const { name, rows } of sections) {
+      await this.withSessionExpiryRecovery(() => expect(this.sheetSection(name)).toHaveCount(1, { timeout: config.timeouts.expect }));
+      await this.withSessionExpiryRecovery(() =>
+        expect(this.sheetSection(name).locator('.shortcut-sheet__row'), `rows in the sheet section "${name}"`).toHaveCount(rows, { timeout: config.timeouts.expect })
+      );
+    }
+  }
+
+  /** Counts the sheet's rows as they are now (read live, never hardcoded). */
+  async countSheetRows(): Promise<number> {
+    await this.withSessionExpiryRecovery(() => expect(this.sheetRows().first()).toBeVisible({ timeout: config.timeouts.expect }));
+    return this.sheetRows().count();
+  }
+
+  /** After a filter: fewer rows than `before`, at least one, and every remaining row's label holds the text. */
+  async expectSheetFilteredTo(text: string, before: number): Promise<void> {
+    const pattern = new RegExp(escapeRegExp(text), 'i');
+    await this.withSessionExpiryRecovery(() =>
+      expect.poll(() => this.sheetRows().count(), { timeout: config.timeouts.expect, message: 'the sheet rows after the filter' }).toBeLessThan(before)
+    );
+    await this.withSessionExpiryRecovery(() => expect(this.sheetRows().first()).toBeVisible({ timeout: config.timeouts.expect }));
+    await this.withSessionExpiryRecovery(() =>
+      expect(this.sheetRows().filter({ hasNotText: pattern }), `rows that do not match "${text}"`).toHaveCount(0, { timeout: config.timeouts.expect })
+    );
   }
 }
