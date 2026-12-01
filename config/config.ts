@@ -77,6 +77,16 @@ export const config = {
       prod: process.env.PROD_EXPECTED_PLAN || 'Elevate',
     },
   },
+  // Keyboard shortcuts (the Ctrl K command palette, the "?" sheet, g/c chords): on QA only for now. The tests of the
+  // feature skip with a reason on an environment where it is off (shortcutsSkipReason below), never fail. Staging and prod
+  // switch to true here once the feature is live there (probed on QA only, 2026-12-01).
+  shortcuts: {
+    enabled: {
+      qa: true,
+      staging: false,
+      prod: false,
+    },
+  },
   browser: {
     name: process.env.BROWSER || 'chromium',
     headless: process.env.HEADLESS === 'true',
@@ -164,4 +174,11 @@ export function buildApiUrl(path: string): string {
   }
   const suffix = path.startsWith('/') ? path : `/${path}`;
   return `${base}/v1${suffix}`;
+}
+
+/** Why the Keyboard shortcuts tests are skipped on this environment, or null when the feature is on (config.shortcuts.enabled). */
+export function shortcutsSkipReason(): string | null {
+  return config.shortcuts.enabled[config.env]
+    ? null
+    : `Keyboard shortcuts are not enabled on ${config.env} (config.shortcuts.enabled); set it to true there once the feature is live`;
 }

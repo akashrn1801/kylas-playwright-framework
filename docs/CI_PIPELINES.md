@@ -10,11 +10,11 @@ All figures in tables below are generated (`npm run docs:refresh`), never hand-t
 ## 1. Suite size right now
 
 <!-- GEN:suite-totals:START -->
-**965 tests** in **37 spec files** (UI 531 · RBAC 434)
+**972 tests** in **38 spec files** (UI 538 · RBAC 434)
 <!-- GEN:suite-totals:END -->
 
 <!-- GEN:tag-counts:START -->
-`@smoke` 53 · `@regression` 931 · `@prodSafe` 62
+`@smoke` 54 · `@regression` 938 · `@prodSafe` 62
 <!-- GEN:tag-counts:END -->
 
 ## 2. Pipeline matrix (generated from the workflow / Jenkinsfile text)
@@ -102,8 +102,8 @@ Replaces Playwright's blind count-based `--shard=N/M`. It runs `playwright test 
 <!-- GEN:shard-plan:START -->
 | Scope | Core shards (file-atomic) | Tests per core shard | formFields shards (fixed, one per entity) |
 |---|---:|---|---:|
-| `--grep @regression` (qa, escalated sandbox) | 5 | 124 / 125 / 124 / 123 / 36 | 6 |
-| full suite (stage, main) | 5 | 125 / 125 / 125 / 124 / 49 | 6 |
+| `--grep @regression` (qa, escalated sandbox) | 5 | 124 / 125 / 124 / 123 / 43 | 6 |
+| full suite (stage, main) | 5 | 125 / 125 / 125 / 124 / 56 | 6 |
 <!-- GEN:shard-plan:END -->
 
 Run it locally with `npx ts-node scripts/plan-shards.ts --grep @regression` (read-only). Decision record: [ADR 0003](./adr/0003-file-atomic-shard-planner.md).
