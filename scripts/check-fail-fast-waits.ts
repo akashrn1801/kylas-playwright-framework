@@ -12,6 +12,8 @@
 import * as http from 'http';
 import { chromium, Locator } from '@playwright/test';
 import { BasePage } from '../src/core/BasePage';
+import { config, shortcutsMode, shortcutsOverride } from '../config/config';
+import { SHORTCUTS_NOT_DEPLOYED_REASON, decideShortcutsRun, detectShortcutsFeature } from '../src/modules/shortcuts/shortcutsFeature';
 import { dismissCtrlKAnnouncement, ensureIntroSeen, installIntroPopupGuard, introSeenProblem, releaseIntroPopupGuard } from '../src/utils/announcementPopup';
 
 class Probe extends BasePage {
@@ -41,6 +43,10 @@ const ROUTES: Record<string, string> = {
   '/ctrlk': ctrlK('Do almost anything in Kylas with Ctrl K'),
   '/ctrlk-late': ctrlK('Do almost anything in Kylas with Ctrl K', 1500),
   '/ctrlk-other': ctrlK('Something else entirely'),
+  // piece 1b: the run-time probe for the Keyboard shortcuts feature (src/modules/shortcuts/shortcutsFeature.ts)
+  '/sc-present': page('<input data-testid="global-search-box"><div id="h"></div>', "setTimeout(function(){document.getElementById('h').innerHTML='<button class=\"global-search__palette\">k</button>'},300)"),
+  '/sc-absent': page('<input data-testid="global-search-box">'),
+  '/sc-broken': page('<p>Something is broken here</p>'),
   '/ok': page('<input name="x">'),
   '/slow': page('<div id="m"></div>', "setTimeout(function(){document.getElementById('m').innerHTML='<input name=x>'},7000)"),
   '/broken': page('<div class="app-error something-is-broken">Something is broken here</div>'),
@@ -204,6 +210,77 @@ async function main(): Promise<void> {
   await pg.evaluate(() => window.localStorage.setItem('userId', '7'));
   await ensureIntroSeen(pg, 'check', 3000);
   check((await popupGone()) && (await seenValue()) === '{"seen":[7]}' && !(await wasTried(pg)), 'a pop-up that is there is dismissed ("Maybe later") and the user ends up in seen');
+
+  // Piece 1b: the feature is detected at run time. The absent branch cannot be proven live without a staging login, so it is
+  // proven here: absent skips with the reason, a page that did not load FAILS, the override is respected.
+  await pg.goto(base + '/sc-present');
+  t0 = Date.now();
+  const detectedPresent = await detectShortcutsFeature(pg, { appLoadedMs: 2000, hintMs: 2000 });
+  check(detectedPresent === true && Date.now() - t0 >= 250, 'feature present: the header hint that shows up after 300 ms is waited for and detected', `${detectedPresent} ${Date.now() - t0} ms`);
+
+  await pg.goto(base + '/sc-absent');
+  t0 = Date.now();
+  const detectedAbsent = await detectShortcutsFeature(pg, { appLoadedMs: 2000, hintMs: 600 });
+  check(detectedAbsent === false && Date.now() - t0 >= 500 && Date.now() - t0 < 3000, 'feature absent: the search box is there, the hint never comes, detection answers "no" after the one bounded wait', `${detectedAbsent} ${Date.now() - t0} ms`);
+
+  await pg.goto(base + '/sc-broken');
+  t0 = Date.now();
+  const notLoaded = await detectShortcutsFeature(pg, { appLoadedMs: 700, hintMs: 600 }).then(() => null, (error: unknown) => String(error));
+  check(!!notLoaded && /did not load/.test(notLoaded) && /not an environment without the feature/.test(notLoaded) && Date.now() - t0 < 3000, 'app not loaded (no header search box): detection THROWS naming a broken page, it never answers "absent"', `${notLoaded ?? 'no error'}`);
+
+  const closedForProbe = await browser.newPage();
+  await closedForProbe.goto(base + '/sc-absent');
+  await closedForProbe.close();
+  const closedResult = await detectShortcutsFeature(closedForProbe, { appLoadedMs: 700, hintMs: 600 }).then(() => 'answered', () => 'threw');
+  check(closedResult === 'threw', 'a page that closes under the probe throws; only a timeout of the hint wait counts as absent');
+
+  let probeCalls = 0;
+  const probeTrue = async (): Promise<boolean> => {
+    probeCalls += 1;
+    return true;
+  };
+  const probeFalse = async (): Promise<boolean> => {
+    probeCalls += 1;
+    return false;
+  };
+  const onDecision = await decideShortcutsRun('on', probeFalse);
+  const offDecision = await decideShortcutsRun('off', probeTrue);
+  check(onDecision.run && onDecision.how === 'forced' && !offDecision.run && offDecision.how === 'forced' && !!offDecision.reason && probeCalls === 0, 'override on runs and override off skips with a reason, neither probes the app', `${JSON.stringify({ onDecision, offDecision, probeCalls })}`);
+  const autoYes = await decideShortcutsRun('auto', probeTrue);
+  const autoNo = await decideShortcutsRun('auto', probeFalse);
+  check(autoYes.run && autoYes.reason === null && !autoNo.run && autoNo.reason === SHORTCUTS_NOT_DEPLOYED_REASON && SHORTCUTS_NOT_DEPLOYED_REASON === 'Keyboard shortcuts not deployed on this environment', 'auto: detected runs; not detected skips with the reason "Keyboard shortcuts not deployed on this environment"', `${JSON.stringify({ autoYes, autoNo })}`);
+  const probeThrows = await decideShortcutsRun('auto', async () => {
+    throw new Error('the page is broken');
+  }).then(() => 'decided', (error: unknown) => String(error));
+  check(/the page is broken/.test(probeThrows), 'auto: a probe that throws (broken page) propagates, so the run fails instead of skipping', probeThrows);
+
+  const savedOverride = process.env.SHORTCUTS_FEATURE;
+  try {
+    delete process.env.SHORTCUTS_FEATURE;
+    const unset = shortcutsOverride();
+    process.env.SHORTCUTS_FEATURE = ' ON ';
+    const asOn = shortcutsOverride();
+    process.env.SHORTCUTS_FEATURE = 'off';
+    const asOff = shortcutsOverride();
+    const modeOff = shortcutsMode();
+    process.env.SHORTCUTS_FEATURE = '';
+    const empty = shortcutsOverride();
+    process.env.SHORTCUTS_FEATURE = 'maybe';
+    const invalid = (() => {
+      try {
+        shortcutsOverride();
+        return 'accepted';
+      } catch (error) {
+        return String(error);
+      }
+    })();
+    check(unset === null && empty === null && asOn === 'on' && asOff === 'off' && modeOff === 'off' && /must be "on" or "off"/.test(invalid), 'SHORTCUTS_FEATURE: unset or empty = no override, on/off (any case, trimmed) respected and decides the mode, anything else throws', `${JSON.stringify({ unset, empty, asOn, asOff, modeOff, invalid })}`);
+    delete process.env.SHORTCUTS_FEATURE;
+    check(shortcutsMode() === 'auto' && config.shortcuts.mode.qa === 'auto' && config.shortcuts.mode.staging === 'auto' && config.shortcuts.mode.prod === 'auto', 'config.shortcuts is "auto" on qa, staging and prod (no hard-coded true/false)');
+  } finally {
+    if (savedOverride === undefined) delete process.env.SHORTCUTS_FEATURE;
+    else process.env.SHORTCUTS_FEATURE = savedOverride;
+  }
 
   const closed = await browser.newPage();
   await closed.close();

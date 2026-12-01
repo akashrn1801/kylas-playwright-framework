@@ -1,15 +1,16 @@
 import { test } from '../../../src/fixtures/index';
 import { ShortcutsPage, ChordModifier } from '../../../src/modules/shortcuts/ShortcutsPage';
-import { shortcutsSkipReason } from '../../../config/config';
+import { decideShortcutsRun, detectShortcutsFeature } from '../../../src/modules/shortcuts/shortcutsFeature';
+import { AuthManager } from '../../../src/auth/authManager';
+import { config, shortcutsMode } from '../../../config/config';
 import { logger } from '../../../src/utils/logger';
 
 // Keyboard shortcuts (the Ctrl K command palette and the header search hint) — admin, UI.
 // Source of truth: ~/shortcuts-explore/REPORT.md (QA, 2026-12-01). Nothing here creates or saves a record, but the feature
 // is not read-only content of the account either, so none of these is @prodSafe. Every key is pressed with focus on the
 // body, after the header palette-key hint is visible (keys pressed earlier on a full page load are dropped).
-// The whole describe skips with a reason where the feature is off (config.shortcuts.enabled: qa only for now).
-
-const skipReason = shortcutsSkipReason();
+// The describe's beforeAll probes the app once per worker (admin state) and skips every test with a reason where the feature is
+// not deployed; a page that does not load FAILS instead (src/modules/shortcuts/shortcutsFeature.ts, config.shortcuts: 'auto').
 
 // KS5: the `c` chords (report K1 to K8). Nothing is saved: the form is only opened (an Add modal is not closed by Esc, so
 // the tests do not close it; the browser context is discarded with the test).
@@ -42,7 +43,19 @@ const DEALS_LIST = '/sales/deals/list';
 const CONTACTS_LIST = '/sales/contacts/list';
 
 test.describe('Keyboard shortcuts (admin)', () => {
-  test.skip(skipReason !== null, skipReason ?? 'Keyboard shortcuts are enabled');
+  test.beforeAll(async ({ browser }) => {
+    const decision = await decideShortcutsRun(shortcutsMode(), async () => {
+      const context = await new AuthManager(browser).getContextWithUsableSession('admin');
+      try {
+        const page = await context.newPage();
+        await page.goto(`${config.appUrl}/sales/home`, { waitUntil: 'domcontentloaded' });
+        return await detectShortcutsFeature(page);
+      } finally {
+        await context.close();
+      }
+    });
+    test.skip(!decision.run, decision.reason ?? 'Keyboard shortcuts not run');
+  });
 
   // ── KS1a ──────────────────────────────────────────────────
   // WHAT: Ctrl+K opens the command palette (pages mode, input focused) and Esc closes it.

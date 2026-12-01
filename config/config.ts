@@ -2,6 +2,7 @@ import * as dotenv from 'dotenv';
 dotenv.config();
 
 type Environment = 'qa' | 'staging' | 'prod';
+export type ShortcutsMode = 'auto' | 'on' | 'off';
 const ENV = (process.env.ENV || 'qa') as Environment;
 
 function requireEnv(key: string): string {
@@ -77,15 +78,15 @@ export const config = {
       prod: process.env.PROD_EXPECTED_PLAN || 'Elevate',
     },
   },
-  // Keyboard shortcuts (the Ctrl K command palette, the "?" sheet, g/c chords): on QA only for now. The tests of the
-  // feature skip with a reason on an environment where it is off (shortcutsSkipReason below), never fail. Staging and prod
-  // switch to true here once the feature is live there (probed on QA only, 2026-12-01).
+  // Keyboard shortcuts (the Ctrl K command palette, the "?" sheet, g/c chords). 'auto' on every environment: the tests probe the
+  // app once per worker (src/modules/shortcuts/shortcutsFeature.ts) and skip with a reason where the feature is not deployed.
+  // 'on' / 'off' would pin an environment; the normal way to force is SHORTCUTS_FEATURE=on|off (shortcutsOverride below).
   shortcuts: {
-    enabled: {
-      qa: true,
-      staging: false,
-      prod: false,
-    },
+    mode: {
+      qa: 'auto',
+      staging: 'auto',
+      prod: 'auto',
+    } as Record<Environment, ShortcutsMode>,
   },
   browser: {
     name: process.env.BROWSER || 'chromium',
@@ -176,9 +177,18 @@ export function buildApiUrl(path: string): string {
   return `${base}/v1${suffix}`;
 }
 
-/** Why the Keyboard shortcuts tests are skipped on this environment, or null when the feature is on (config.shortcuts.enabled). */
-export function shortcutsSkipReason(): string | null {
-  return config.shortcuts.enabled[config.env]
-    ? null
-    : `Keyboard shortcuts are not enabled on ${config.env} (config.shortcuts.enabled); set it to true there once the feature is live`;
+/**
+ * SHORTCUTS_FEATURE=on|off: forces the Keyboard shortcuts tests on (no probe) or off (skipped), for forcing only. Unset or empty:
+ * null, the mode in config.shortcuts decides. Any other value throws: a misspelt override must not silently mean "auto".
+ */
+export function shortcutsOverride(): 'on' | 'off' | null {
+  const raw = (process.env.SHORTCUTS_FEATURE ?? '').trim().toLowerCase();
+  if (raw === '') return null;
+  if (raw === 'on' || raw === 'off') return raw;
+  throw new Error(`SHORTCUTS_FEATURE must be "on" or "off" (or unset), got "${process.env.SHORTCUTS_FEATURE}"`);
+}
+
+/** The mode the Keyboard shortcuts tests run under: the override when set, else the environment's mode ('auto' everywhere). */
+export function shortcutsMode(): ShortcutsMode {
+  return shortcutsOverride() ?? config.shortcuts.mode[config.env];
 }
