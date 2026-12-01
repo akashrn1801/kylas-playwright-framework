@@ -12,7 +12,7 @@
 import * as http from 'http';
 import { chromium, Locator } from '@playwright/test';
 import { BasePage } from '../src/core/BasePage';
-import { dismissCtrlKAnnouncement } from '../src/utils/announcementPopup';
+import { dismissCtrlKAnnouncement, ensureIntroSeen, installIntroPopupGuard, introSeenProblem, releaseIntroPopupGuard } from '../src/utils/announcementPopup';
 
 class Probe extends BasePage {
   rendered(locator: Locator, description: string, timeout?: number): Promise<void> {
@@ -140,6 +140,70 @@ async function main(): Promise<void> {
   await pg.goto(base + '/plan');
   dismissed = await dismissCtrlKAnnouncement(pg);
   check(!dismissed && (await pg.locator('#plan-upgrade-modal').count()) === 1, 'red sample: the plan-upgrade modal is not touched by the guard');
+
+  // KI-78 (qa run 46019807812): the context safety net is a locator handler on every page of the context, so a RAW
+  // locator.click (what the page objects use) is covered too; a different overlay is not touched; the opt-out removes it.
+  const wasPressed = (p: typeof pg): Promise<boolean> => p.evaluate(() => (window as unknown as { pressed?: boolean }).pressed === true);
+  const wasTried = (p: typeof pg): Promise<boolean> => p.evaluate(() => (window as unknown as { tried?: boolean }).tried === true);
+  const guarded = await browser.newContext();
+  installIntroPopupGuard(guarded);
+  const g1 = await guarded.newPage();
+  await g1.goto(base + '/ctrlk');
+  await g1.locator('#b').click({ timeout: 5000 });
+  check((await g1.locator('.shortcuts-intro').count()) === 0 && (await wasPressed(g1)) && !(await wasTried(g1)), 'context safety net: a raw locator.click behind the Ctrl K pop-up dismisses it ("Maybe later", never "Try it now") and clicks');
+  const g2 = await guarded.newPage();
+  await g2.goto(base + '/ctrlk-late');
+  // a page-level condition, not locator.waitFor: the handler also intercepts locator waits and would dismiss the pop-up first
+  await g2.waitForFunction(() => !!document.querySelector('.shortcuts-intro'), undefined, { timeout: 5000 });
+  await g2.locator('#b').click({ timeout: 5000 });
+  check((await g2.locator('.shortcuts-intro').count()) === 0 && (await wasPressed(g2)), 'context safety net: a page opened later (context.newPage) is covered, also for a pop-up that shows after the load');
+  const g3 = await guarded.newPage();
+  await g3.goto(base + '/ctrlk-other');
+  const blocked = await g3.locator('#b').click({ timeout: 1500 }).then(() => false, () => true);
+  check(blocked && (await g3.locator('.shortcuts-intro').count()) === 1, 'red sample: the context safety net does not touch a pop-up with another title');
+  await releaseIntroPopupGuard(guarded);
+  const g4 = await guarded.newPage();
+  await g4.goto(base + '/ctrlk');
+  const releasedBlocked = await g4.locator('#b').click({ timeout: 1500 }).then(() => false, () => true);
+  check(releasedBlocked && (await g4.locator('.shortcuts-intro').count()) === 1, 'opt-out: after releaseIntroPopupGuard the pop-up stays on the page');
+  check((await g1.locator('.shortcuts-intro').count()) === 0 && !(await g1.locator('#b').click({ timeout: 1500 }).then(() => false, () => true)), 'opt-out: a page that existed before the release is unguarded but unaffected when no pop-up is there');
+  await guarded.close();
+
+  // a state may be saved only when the user is in `seen`; an environment without the feature is skipped, never failed
+  check(!!introSeenProblem({ featurePresent: true, userId: '7', seen: false }) && /user 7/.test(introSeenProblem({ featurePresent: true, userId: '7', seen: false }) ?? ''), 'the state check refuses a page where the feature is present and the user is not in seen, naming the user');
+  check(introSeenProblem({ featurePresent: true, userId: '7', seen: true }) === null && introSeenProblem({ featurePresent: false, userId: '7', seen: false }) === null, 'the state check passes when the user is in seen, and skips an environment without the feature');
+
+  // ADR 0020: when the pop-up does not show within the wait, the login path writes the user into `seen` itself (the app's
+  // value shape: numeric id, other keys kept); it throws only when the userId is unknown.
+  const seenValue = (): Promise<string | null> => pg.evaluate(() => window.localStorage.getItem('kylas.keyboardShortcuts'));
+  await pg.goto(base + '/ok');
+  await pg.evaluate(() => {
+    window.localStorage.clear();
+    window.localStorage.setItem('userId', '7');
+  });
+  t0 = Date.now();
+  await ensureIntroSeen(pg, 'check', 600);
+  check((await seenValue()) === '{"seen":[7]}' && Date.now() - t0 >= 500 && Date.now() - t0 < 4000, 'no pop-up within the wait: the user is written into seen in the value shape the app writes ({"seen":[7]})', `${Date.now() - t0} ms ${await seenValue()}`);
+
+  await pg.evaluate(() => window.localStorage.setItem('kylas.keyboardShortcuts', '{"7":{"preferences":{"enabled":true,"paletteKey":"k","singleKey":true,"defaultScope":"ALL"}},"seen":[3]}'));
+  await ensureIntroSeen(pg, 'check', 300);
+  check((await seenValue()) === '{"7":{"preferences":{"enabled":true,"paletteKey":"k","singleKey":true,"defaultScope":"ALL"}},"seen":[3,7]}', 'the write keeps the user\'s preferences and the other users in seen', `${await seenValue()}`);
+
+  const before = await seenValue();
+  t0 = Date.now();
+  await ensureIntroSeen(pg, 'check', 5000);
+  check((await seenValue()) === before && Date.now() - t0 < 1500, 'a user already in seen is left as is and nothing is waited for', `${Date.now() - t0} ms`);
+
+  await pg.evaluate(() => {
+    window.localStorage.clear();
+  });
+  const noUser = await ensureIntroSeen(pg, 'check', 300).then(() => null, (error: unknown) => String(error));
+  check(!!noUser && /no userId/.test(noUser) && (await seenValue()) === null, 'without a userId it throws, naming the cause, and writes nothing', `${noUser}`);
+
+  await pg.goto(base + '/ctrlk');
+  await pg.evaluate(() => window.localStorage.setItem('userId', '7'));
+  await ensureIntroSeen(pg, 'check', 3000);
+  check((await popupGone()) && (await seenValue()) === '{"seen":[7]}' && !(await wasTried(pg)), 'a pop-up that is there is dismissed ("Maybe later") and the user ends up in seen');
 
   const closed = await browser.newPage();
   await closed.close();

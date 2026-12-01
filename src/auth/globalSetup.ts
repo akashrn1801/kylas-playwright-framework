@@ -24,6 +24,7 @@ import { capacityDir, runCapacityGate, selectionIsReadOnly } from '../modules/bi
 import { readLiveCounts } from '../modules/billing/liveCounts';
 import { redactTokens } from '../utils/apiClient';
 import { missingKeysInStateFile, saveGuardedStorageStateOrThrow } from './stateGuard';
+import { ensureIntroSeen } from '../utils/announcementPopup';
 import { readAccessTokenFromStateFile, tokenAcceptedByApi } from './sessionCheck';
 import {
   generateProductFixtureDefinitions,
@@ -738,6 +739,12 @@ async function establishRole(role: Role, browser: PwBrowser, forceLogin: boolean
         // No popup — continue
       }
 
+      // KI-78 (qa run 46019807812: this login never dismissed the Ctrl K intro, so every state it saved lacked
+      // `kylas.keyboardShortcuts.seen` and 48 of 66 failures were the pop-up covering raw clicks). Dismissed here like
+      // AuthManager._doLogin does (up to 8 s, it shows a few seconds after load); when it did not show in time the user is
+      // written into `seen` directly, so the saved state always carries it (ADR 0020). Throws only without a userId.
+      await ensureIntroSeen(page, `globalSetup ${role}`, 8000);
+
       // B6 (G6): the 2026-09-28 failure was a saved state whose `token` could not be decoded
       // ("Could not extract an access token ... restricted", 4 s after storageState()). The old answer was a loop that
       // slept 2 s and re-saved up to 3 times. The real condition is "the token in localStorage decodes to a JWT with
@@ -767,7 +774,7 @@ async function establishRole(role: Role, browser: PwBrowser, forceLogin: boolean
           `[globalSetup] The token in localStorage never decoded for ${role}; previous state file kept: ${String(error)}`
         );
       }
-      await saveGuardedStorageStateOrThrow(page, stateFile, `globalSetup ${role}`, 15000);
+      await saveGuardedStorageStateOrThrow(page, stateFile, `globalSetup ${role}`, 15000, { requireIntroSeen: true });
       await getAccessTokenForRole(role);
       if (!(await sessionAcceptedByApi(role))) {
         throw new Error(

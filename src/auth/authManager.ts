@@ -1,4 +1,4 @@
-import { dismissCtrlKAnnouncement } from '../utils/announcementPopup';
+import { dismissCtrlKAnnouncement, ensureIntroSeen, installIntroPopupGuard, readIntroSeen } from '../utils/announcementPopup';
 import { Browser, BrowserContext, Page } from '@playwright/test';
 import { config, buildApiUrl } from '../../config/config';
 import { logger } from '../utils/logger';
@@ -350,8 +350,8 @@ export class AuthManager {
       logger.info(`Login successful for role: ${role}`);
 
       await this.dismissPopupIfPresent(page);
-      // 2026-11-27: Kylas's Ctrl K announcement shows a few seconds after login in every environment; dismissed before the state is saved so it carries it.
-      await dismissCtrlKAnnouncement(page, 8000);
+      // 2026-11-27: Kylas's Ctrl K announcement shows a few seconds after login in every environment; dismissed before the state is saved so it carries it; when it did not show in time, ensureIntroSeen() writes the user into `seen` itself (ADR 0020).
+      await ensureIntroSeen(page, `login ${role}`, 8000);
 
       const stateFile = this.getStorageStateFile(role);
 
@@ -361,7 +361,7 @@ export class AuthManager {
       // is atomic on POSIX filesystems since both paths share the same directory.
       // ADR 0017 (2026-11-16): the guard writes the same temp-then-rename, and only for a page that is signed in
       // and holds the app's user keys; otherwise it throws by name and the old file stays.
-      await saveGuardedStorageStateOrThrow(page, stateFile, `login ${role}`, 15000);
+      await saveGuardedStorageStateOrThrow(page, stateFile, `login ${role}`, 15000, { requireIntroSeen: true });
 
       logger.info(`Storage state saved: ${stateFile}`);
     } catch (error) {
@@ -386,7 +386,7 @@ export class AuthManager {
     }
   }
 
-  async getContextForRole(role: UserRole): Promise<BrowserContext> {
+  async getContextForRole(role: UserRole, options: { introPopupGuard?: boolean } = {}): Promise<BrowserContext> {
     this.validateAppUrl();
 
     const stateFile = this.getStorageStateFile(role);
@@ -407,13 +407,16 @@ export class AuthManager {
 
     logger.info(`Creating authenticated browser context for role: ${role}`);
 
-    return await this.browser.newContext({
+    const context = await this.browser.newContext({
       storageState: stateFile,
       viewport: {
         width: 1920,
         height: 1080,
       },
     });
+    // KI-78: safety net for every page of this context; the tests of the pop-up itself opt out (introPopupGuard: false).
+    if (options.introPopupGuard !== false) installIntroPopupGuard(context);
+    return context;
   }
 
   /**
@@ -421,7 +424,7 @@ export class AuthManager {
    * file is missing (another worker or a recovery cleared it) or the token is close to expiry. For worker-scoped
    * hooks (afterAll cleanup) that used to read the state file by path and failed with ENOENT.
    */
-  async getContextWithUsableSession(role: UserRole): Promise<BrowserContext> {
+  async getContextWithUsableSession(role: UserRole, options: { introPopupGuard?: boolean } = {}): Promise<BrowserContext> {
     this.validateAppUrl();
     const stateFile = this.getStorageStateFile(role);
     if (storedSessionNeedsRefresh(stateFile)) {
@@ -429,7 +432,9 @@ export class AuthManager {
       await this.loginAndSaveState(role);
       AuthManager.lastValidated.set(role, Date.now());
     }
-    return await this.browser.newContext({ storageState: stateFile, viewport: { width: 1920, height: 1080 } });
+    const context = await this.browser.newContext({ storageState: stateFile, viewport: { width: 1920, height: 1080 } });
+    if (options.introPopupGuard !== false) installIntroPopupGuard(context);
+    return context;
   }
 
   // ADR 0017 (B5): the shared state file is cleared only when the BACKEND rejects the stored token. A single 401
@@ -519,6 +524,8 @@ export class AuthManager {
     return buildApiUrl('/users/login');
   }
 
+  // KI-78: this login is API-only (`page.request`), so no page is shown and the Ctrl K intro cannot appear here; the
+  // dismissal and the `seen` check for the state it feeds are in reauthenticatePage(), right before the save.
   private async loginHeadless(role: UserRole, page: Page): Promise<string> {
     const credentials = this.getCredentials(role);
     if (!credentials.email || !credentials.password) {
@@ -630,7 +637,12 @@ export class AuthManager {
       const token = await this.loginHeadless(role, page);
       await putSessionIntoPage(page, token, this.getStorageStateFile(role), `re-auth ${role}`);
 
-      const saved = await saveGuardedStorageState(page, this.getStorageStateFile(role), `re-auth ${role}`, 0);
+      // KI-78: the saved state must keep the user in `kylas.keyboardShortcuts.seen`. A page already marked seen needs no
+      // wait; an unmarked app page gets the 8 s dismissal AuthManager's UI login uses; a page on /signIn cannot show the
+      // pop-up. A page that is still unmarked is refused by the save below (the old file, which has it, stays).
+      const intro = await readIntroSeen(page).catch(() => null);
+      if (!intro?.seen) await dismissCtrlKAnnouncement(page, isSignInUrl(page.url()) ? 0 : 8000);
+      const saved = await saveGuardedStorageState(page, this.getStorageStateFile(role), `re-auth ${role}`, 0, { requireIntroSeen: true });
       if (saved.saved) {
         logger.info(`Headless re-authentication complete for role: ${role}`);
       } else {
@@ -736,11 +748,11 @@ export class AuthManager {
       await page.waitForURL(/sales\//, { timeout: 90000, waitUntil: 'domcontentloaded' });
       await this.dismissPopupIfPresent(page);
       // 2026-11-27: Kylas's Ctrl K announcement shows a few seconds after login in every environment; dismissed before the state is saved so it carries it.
-      await dismissCtrlKAnnouncement(page, 8000);
+      await ensureIntroSeen(page, `UI re-auth ${role}`, 8000);
     });
 
     await this.withFileLock(role, async () => {
-      await saveGuardedStorageStateOrThrow(page, this.getStorageStateFile(role), `UI re-auth ${role}`, 15000);
+      await saveGuardedStorageStateOrThrow(page, this.getStorageStateFile(role), `UI re-auth ${role}`, 15000, { requireIntroSeen: true });
     });
     AuthManager.lastValidated.set(role, Date.now());
 
