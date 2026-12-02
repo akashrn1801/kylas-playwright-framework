@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test';
 import * as fs from 'fs';
+import { introSeenProblem, readIntroSeen } from '../utils/announcementPopup';
 
 // ADR 0017 (2026-11-16): a saved session is only worth saving when it is a whole one. reauthenticatePage() used to
 // set just `token` in a live page and save the context; when that page was signed out the file lost the app's user
@@ -26,12 +27,15 @@ async function readSessionKeys(page: Page): Promise<SessionKeyReadout> {
  * signed out and holds every key in REQUIRED_SESSION_KEYS. Otherwise nothing is written (the old file stays) and
  * the result names what is missing. `waitMs` bounds how long the app may take to write its keys after the
  * redirect (a real condition wait, not a pause); 0 checks once.
+ * `requireIntroSeen` (KI-78): also refuses a page whose localStorage does not hold the user in `kylas.keyboardShortcuts.seen`
+ * while the Keyboard shortcuts feature is on the page, so no saved state can start a context with the Ctrl K pop-up pending.
  */
 export async function saveGuardedStorageState(
   page: Page,
   stateFile: string,
   label: string,
-  waitMs: number
+  waitMs: number,
+  options: { requireIntroSeen?: boolean } = {}
 ): Promise<{ saved: true } | { saved: false; reason: string }> {
   let readout: SessionKeyReadout;
   try {
@@ -56,6 +60,14 @@ export async function saveGuardedStorageState(
     ].filter(Boolean);
     return { saved: false, reason: `${parts.join('; ')} (${label})` };
   }
+  if (options.requireIntroSeen) {
+    try {
+      const problem = introSeenProblem(await readIntroSeen(page));
+      if (problem) return { saved: false, reason: `${problem} (${label})` };
+    } catch (error) {
+      return { saved: false, reason: `the intro state could not be read (${String(error).slice(0, 120)}) (${label})` };
+    }
+  }
   const tmpStateFile = `${stateFile}.tmp.${process.pid}`;
   await page.context().storageState({ path: tmpStateFile });
   fs.renameSync(tmpStateFile, stateFile);
@@ -67,9 +79,10 @@ export async function saveGuardedStorageStateOrThrow(
   page: Page,
   stateFile: string,
   label: string,
-  waitMs: number
+  waitMs: number,
+  options: { requireIntroSeen?: boolean } = {}
 ): Promise<void> {
-  const result = await saveGuardedStorageState(page, stateFile, label, waitMs);
+  const result = await saveGuardedStorageState(page, stateFile, label, waitMs, options);
   if (!result.saved) {
     throw new Error(`[auth] Not saving the session state for ${label}: ${result.reason}. The previous state file was kept.`);
   }

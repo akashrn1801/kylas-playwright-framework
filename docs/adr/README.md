@@ -28,6 +28,8 @@ One page per decision, max about 3.5k chars. Never edit an accepted ADR's decisi
 | [0017](0017-check-before-retry-no-double-submit.md) | Check before retry, never double-submit (B4) | Accepted |
 | [0018](0018-outcome-donut-png.md) | The outcome donut is a PNG made in-process, no dependency | Accepted |
 | [0019](0019-capacity-gate-before-any-test.md) | Capacity gate: read the limits once before any test, stop at 0 records left | Accepted |
+| [0020](0020-intro-popup-at-source-and-context-handler.md) | Ctrl K intro pop-up: `seen` in every saved state plus a context-level locator handler | Accepted |
+| [0021](0021-keyboard-shortcuts-module.md) | Keyboard shortcuts module: auto-detection, clean-state contexts, absence proofs, a lead per test | Accepted |
 
 ## Template
 ```

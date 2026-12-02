@@ -10,7 +10,7 @@ End-to-end tests for **Kylas Sales CRM**, built on Playwright and TypeScript (st
 Current suite size (generated; do not edit by hand):
 
 <!-- GEN:suite-totals:START -->
-**965 tests** in **37 spec files** (UI 531 · RBAC 434)
+**1022 tests** in **39 spec files** (UI 585 · RBAC 437)
 <!-- GEN:suite-totals:END -->
 
 <!-- GEN:module-table:START -->
@@ -32,15 +32,16 @@ Current suite size (generated; do not edit by hand):
 | ProductsAndServices — Field Limits | 39 | 31 | 70 |
 | Quotations | 24 | 17 | 41 |
 | Reports | 38 | 27 | 65 |
+| Shortcuts | 54 | 3 | 57 |
 | Tasks | 18 | 16 | 34 |
 | Tasks — Field Limits | 39 | 31 | 70 |
-| **Total** | **531** | **434** | **965** |
+| **Total** | **585** | **437** | **1022** |
 <!-- GEN:module-table:END -->
 
 Tag counts:
 
 <!-- GEN:tag-counts:START -->
-`@smoke` 53 · `@regression` 931 · `@prodSafe` 62
+`@smoke` 54 · `@regression` 1004 · `@prodSafe` 62
 <!-- GEN:tag-counts:END -->
 
 Module names in the table come from `deriveModuleFromFile()` (the same labels the notification email uses). Login's spec lives in `tests/ui/dashboard/` and is counted under Dashboard.
@@ -65,7 +66,7 @@ Create `.env` in the repo root. `.env.example` exists locally but is **gitignore
 | `<PREFIX>_RESTRICTED_EMAIL`, `<PREFIX>_RESTRICTED_PASSWORD` | yes | limited-access "User 1", used by every RBAC test |
 | `<PREFIX>_API_BASE_URL` | effectively yes | not enforced at startup, but login and API calls need it |
 
-Optional: `WORKERS`, `RETRY_COUNT`, `HEADLESS`, `BROWSER`, `NAVIGATION_TIMEOUT`, `EXPECT_TIMEOUT`, `DEFAULT_TIMEOUT`, SMTP settings for `notify`, `NOTIFY_ENABLED=false` to disable `notify`. Never commit `.env`; never paste credentials into logs or docs.
+Optional: `WORKERS`, `RETRY_COUNT`, `HEADLESS`, `BROWSER`, `NAVIGATION_TIMEOUT`, `EXPECT_TIMEOUT`, `DEFAULT_TIMEOUT`, SMTP settings for `notify`, `NOTIFY_ENABLED=false` to disable `notify`, `SHORTCUTS_FEATURE=on|off` to force the Keyboard shortcuts tests on or off instead of the run-time detection (ADR 0021). Never commit `.env`; never paste credentials into logs or docs.
 
 First run to confirm setup: `ENV=qa npm run test:meetings` (writes `src/auth/storageStates/<env>/`, gitignored). Sessions expire; if auth looks stale, `rm -rf src/auth/storageStates/qa/`.
 
@@ -95,7 +96,7 @@ ENV=staging npx playwright test --grep "@smoke" --project=chromium --workers=2
 npx playwright test --project=chromium --list           # discovery only, no app access
 ```
 
-**Test data is kept.** Tests never delete anything as set-up or tidy-up (as always; only the tests of a delete feature delete); every record a Leads test creates is logged as `CREATED <type> <id> — <url>` and shown as a `created …` annotation in the report. To delete the registered records after each test, set `CLEANUP_TEST_DATA=1` (only IDs a test registered; Leads fixtures `leadCleanup`/`shareRuleCleanup`, ADR 0013), e.g. `CLEANUP_TEST_DATA=1 ENV=qa npx playwright test tests/ui/leads/leads.spec.ts --project=chromium`.
+**Test data is kept.** Tests never delete anything as set-up or tidy-up (as always; only the tests of a delete feature delete, and the Keyboard shortcuts tests, which delete their own leads in `finally`, ADR 0021); every record a Leads test creates is logged as `CREATED <type> <id> — <url>` and shown as a `created …` annotation in the report. To delete the registered records after each test, set `CLEANUP_TEST_DATA=1` (only IDs a test registered; Leads fixtures `leadCleanup`/`shareRuleCleanup`, ADR 0013), e.g. `CLEANUP_TEST_DATA=1 ENV=qa npx playwright test tests/ui/leads/leads.spec.ts --project=chromium`.
 
 Locally four browser projects are configured; pass `--project=chromium` to pick one. CI uses chromium only. Reports: `npm run report:playwright`, `npm run report:allure`; `npm run clean` removes outputs.
 

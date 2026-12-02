@@ -10,7 +10,7 @@ Rules and do/don't mechanics live in [PATTERNS.md](./PATTERNS.md); incident hist
 ## 1. Suite at a glance
 
 <!-- GEN:suite-totals:START -->
-**965 tests** in **37 spec files** (UI 531 · RBAC 434)
+**1022 tests** in **39 spec files** (UI 585 · RBAC 437)
 <!-- GEN:suite-totals:END -->
 
 <!-- GEN:module-table:START -->
@@ -32,9 +32,10 @@ Rules and do/don't mechanics live in [PATTERNS.md](./PATTERNS.md); incident hist
 | ProductsAndServices — Field Limits | 39 | 31 | 70 |
 | Quotations | 24 | 17 | 41 |
 | Reports | 38 | 27 | 65 |
+| Shortcuts | 54 | 3 | 57 |
 | Tasks | 18 | 16 | 34 |
 | Tasks — Field Limits | 39 | 31 | 70 |
-| **Total** | **531** | **434** | **965** |
+| **Total** | **585** | **437** | **1022** |
 <!-- GEN:module-table:END -->
 
 ## 2. Repository layout
@@ -214,8 +215,8 @@ With `fullyParallel: true`, same-file tests are **not** guaranteed to share a sh
 <!-- GEN:shard-plan:START -->
 | Scope | Core shards (file-atomic) | Tests per core shard | formFields shards (fixed, one per entity) |
 |---|---:|---|---:|
-| `--grep @regression` (qa, escalated sandbox) | 5 | 124 / 125 / 124 / 123 / 36 | 6 |
-| full suite (stage, main) | 5 | 125 / 125 / 125 / 124 / 49 | 6 |
+| `--grep @regression` (qa, escalated sandbox) | 5 | 124 / 125 / 125 / 123 / 108 | 6 |
+| full suite (stage, main) | 5 | 124 / 125 / 125 / 123 / 108 | 6 |
 <!-- GEN:shard-plan:END -->
 
 ```mermaid
