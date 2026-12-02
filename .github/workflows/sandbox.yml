@@ -109,6 +109,13 @@ jobs:
       # from config/sharedConfigSuites.json. Never empty: ["none"] when the
       # track is off (the job is then skipped by run_formfields_track).
       formfields_entities_json: ${{ steps.decide.outputs.formfields_entities_json }}
+      # WHY (shortcuts stage): 'true' when the Keyboard shortcuts tests are selected (always for the escalated
+      # `--grep @regression`). They then leave the core shards (plan-shards.ts --split-stage-suites, or
+      # split-shortcuts-target.sh for a path target) and run only in run-shortcuts-tests, after the rerun and before
+      # formFields. shortcuts_target is exactly what that job passes to Playwright: the stage's directories with the
+      # escalated grep, or the selected shortcuts paths. Empty when the track is off.
+      run_shortcuts_track: ${{ steps.decide.outputs.run_shortcuts_track }}
+      shortcuts_target: ${{ steps.decide.outputs.shortcuts_target }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -240,9 +247,21 @@ jobs:
           # tests; that is deliberately unchanged (small, read-only, see
           # docs/known-issues/sharding-and-locks.md 2026-10-07 entry).
           RUN_SCOPED_TESTS=true
+          RUN_SHORTCUTS_TRACK=false
+          SHORTCUTS_TARGET=""
           if [ "$TARGET" = "--grep @regression" ]; then
             RUN_FORMFIELDS_TRACK=true
             FF_ENTITIES_JSON=$DETECT_FF_ENTITIES_JSON
+            # WHY the shortcuts stage (Keyboard shortcuts, ADR 0021): the planner packs as always, then
+            # --split-stage-suites removes the shortcuts files from their bins (config/stageSuites.json), so every other
+            # test keeps its shard. They run in run-shortcuts-tests with the same grep.
+            RUN_SHORTCUTS_TRACK=true
+            SHORTCUTS_DIRS=$(node -p "Object.values(require('./config/stageSuites.json')).flatMap((e) => [e.uiDir, e.rbacDir]).join(' ')")
+            if [ -z "$SHORTCUTS_DIRS" ]; then
+              echo "::error::config/stageSuites.json lists no shortcuts directory — cannot build the shortcuts stage target."
+              exit 1
+            fi
+            SHORTCUTS_TARGET="--grep @regression $SHORTCUTS_DIRS"
             # WHY scripts/plan-shards.ts here, not the old inline arithmetic:
             # see this workflow's own top-of-file WHY comment for the full
             # file-atomic-bin-packing rationale. The script writes its own
@@ -250,9 +269,23 @@ jobs:
             # TEST_COUNT_REST is read back from that same file immediately
             # after (a real file, safely re-readable within one step) purely
             # to drive the WORKERS decision below.
-            npx ts-node scripts/plan-shards.ts --grep @regression
+            npx ts-node scripts/plan-shards.ts --split-stage-suites --grep @regression
             TEST_COUNT_REST=$(grep '^test_count=' "$GITHUB_OUTPUT" | tail -1 | cut -d'=' -f2)
-            echo "Rest-of-suite test count (excluding formFields, carved out separately): $TEST_COUNT_REST"
+            echo "Rest-of-suite test count (excluding formFields and the shortcuts stage, carved out separately): $TEST_COUNT_REST"
+            # WHY (workers, shortcuts stage): the WORKERS decision below must stay what it was when the shortcuts tests
+            # still ran inside the core shards, i.e. sized on a count that INCLUDES them, and the stage uses that same
+            # value. The planner count above excludes them, so add them back (what the stage will run).
+            set +e
+            SC_ALL_LIST=$(npx playwright test --project=chromium --list $SHORTCUTS_TARGET 2>&1)
+            SC_ALL_EXIT=$?
+            set -e
+            if [ "$SC_ALL_EXIT" -ne 0 ]; then
+              echo "::error::npx playwright test --list failed (exit $SC_ALL_EXIT) for the shortcuts stage '$SHORTCUTS_TARGET'. Full output:"
+              echo "$SC_ALL_LIST"
+              exit 1
+            fi
+            SC_ALL_COUNT=$(echo "$SC_ALL_LIST" | grep -c "chromium" || true)
+            TEST_COUNT_WORKERS=$((TEST_COUNT_REST + SC_ALL_COUNT))
           else
             SPLIT=$(bash .github/scripts/split-formfields-target.sh "$TARGET")
             FF_SELECTED=$(echo "$SPLIT" | grep '^formfields_selected=' | cut -d'=' -f2-)
@@ -305,6 +338,52 @@ jobs:
             else
               TEST_COUNT_REST=$TEST_COUNT
             fi
+            # The count the WORKERS decision below is sized on: what is left after formFields and BEFORE the shortcuts
+            # split, exactly what it was before the shortcuts stage existed (see the escalated branch for why).
+            TEST_COUNT_WORKERS=$TEST_COUNT_REST
+            # WHY (shortcuts stage): split the shortcuts paths off what is left (after formFields), with the same
+            # never-twice / never-dropped guard, now three-way: formFields + shortcuts + scoped == original. The
+            # shortcuts paths run in run-shortcuts-tests. config/stageSuites.json, never sharedConfigSuites.json.
+            SC_SPLIT=$(bash .github/scripts/split-shortcuts-target.sh "$TARGET")
+            SC_SELECTED=$(echo "$SC_SPLIT" | grep '^shortcuts_selected=' | cut -d'=' -f2-)
+            SC_TARGET=$(echo "$SC_SPLIT" | grep '^shortcuts_target=' | cut -d'=' -f2-)
+            SC_REST_TARGET=$(echo "$SC_SPLIT" | grep '^rest_target=' | cut -d'=' -f2-)
+            echo "shortcuts selected: $SC_SELECTED | shortcuts paths: '$SC_TARGET' | scoped paths: '$SC_REST_TARGET'"
+            if [ "$SC_SELECTED" = "true" ]; then
+              set +e
+              SC_LIST=$(npx playwright test --project=chromium --list $SC_TARGET 2>&1)
+              SC_EXIT=$?
+              set -e
+              if [ "$SC_EXIT" -ne 0 ]; then
+                echo "::error::npx playwright test --list failed (exit $SC_EXIT) for shortcuts paths '$SC_TARGET'. Full output:"
+                echo "$SC_LIST"
+                exit 1
+              fi
+              SC_COUNT=$(echo "$SC_LIST" | grep -c "chromium" || true)
+              if [ -n "$SC_REST_TARGET" ]; then
+                set +e
+                SC_REST_LIST=$(npx playwright test --project=chromium --list $SC_REST_TARGET 2>&1)
+                SC_REST_EXIT=$?
+                set -e
+                if [ "$SC_REST_EXIT" -ne 0 ]; then
+                  echo "::error::npx playwright test --list failed (exit $SC_REST_EXIT) for scoped paths '$SC_REST_TARGET'. Full output:"
+                  echo "$SC_REST_LIST"
+                  exit 1
+                fi
+                SC_REST_COUNT=$(echo "$SC_REST_LIST" | grep -c "chromium" || true)
+              else
+                SC_REST_COUNT=0
+              fi
+              if [ $((${FF_COUNT:-0} + SC_COUNT + SC_REST_COUNT)) -ne "$TEST_COUNT" ]; then
+                echo "::error::shortcuts split lost or duplicated tests: formFields ${FF_COUNT:-0} + shortcuts $SC_COUNT + scoped $SC_REST_COUNT != original $TEST_COUNT (target '$TARGET')."
+                exit 1
+              fi
+              echo "shortcuts tests moved to the shortcuts stage: $SC_COUNT | scoped tests left for run-tests: $SC_REST_COUNT"
+              RUN_SHORTCUTS_TRACK=true
+              SHORTCUTS_TARGET=$SC_TARGET
+              TARGET=$SC_REST_TARGET
+              TEST_COUNT_REST=$SC_REST_COUNT
+            fi
             if [ -z "$TARGET" ]; then
               # formFields-only change: nothing left for run-tests. It is
               # skipped via its own `if`; shard_total=0 keeps merge-and-report's
@@ -332,7 +411,10 @@ jobs:
           # (2026-09-29): WORKERS now governs only run-tests' own invocation
           # of $TARGET below — formFields' own dedicated track always
           # uses a fixed workers=2, independent of this decision.
-          if [ "$TEST_COUNT_REST" -gt 50 ]; then
+          # Since the shortcuts stage: sized on TEST_COUNT_WORKERS (the same count PLUS the shortcuts tests), so the value
+          # is unchanged for the core run and is the value the shortcuts tests always had; run-shortcuts-tests passes it
+          # too (needs.detect.outputs.workers).
+          if [ "$TEST_COUNT_WORKERS" -gt 50 ]; then
             WORKERS=2
           else
             WORKERS=1
@@ -351,6 +433,9 @@ jobs:
           echo "formfields_entities_json=$FF_ENTITIES_JSON" >> "$GITHUB_OUTPUT"
           echo "formFields matrix: track=$RUN_FORMFIELDS_TRACK entities=$FF_ENTITIES_JSON"
           echo "run_scoped_tests=$RUN_SCOPED_TESTS" >> "$GITHUB_OUTPUT"
+          echo "run_shortcuts_track=$RUN_SHORTCUTS_TRACK" >> "$GITHUB_OUTPUT"
+          echo "shortcuts_target=$SHORTCUTS_TARGET" >> "$GITHUB_OUTPUT"
+          echo "shortcuts stage: track=$RUN_SHORTCUTS_TRACK target='$SHORTCUTS_TARGET'"
 
   # WHY ONE job here (ADR 0017, amended 2026-11-20): run 44664301850 (same code as green build #227) failed 4 of 5 shards
   # near a session end, the app's token-refresh cascade. A login inside a live session returns the SAME token, so only a
@@ -769,6 +854,162 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # WHY this job (Keyboard shortcuts stage, ADR 0021): the shortcuts tests (tests/ui/shortcuts, tests/rbac/shortcuts) are
+  # keyboard-driven and run alone, after the core shards and their rerun and before formFields, instead of inside a core
+  # shard. Order: detect -> core shards -> rerun -> THIS -> formFields -> reset -> merge. The core plan is unchanged for every
+  # other test (plan-shards.ts --split-stage-suites packs as before, then removes these files; for a path target
+  # split-shortcuts-target.sh). One job, no matrix. NO rerun for this stage (decision 2026-12-02): its artifacts are named
+  # blob-report-sandbox-shortcuts etc., which the rerun shard's numeric pattern blob-report-sandbox-[0-9]* never selects, and
+  # it runs after the rerun anyway. The `!cancelled()` gate is the same hard requirement as formFields': a failed, flaky or
+  # skipped core shard or rerun must never suppress this stage. Where the feature is not deployed the tests skip themselves
+  # (run-time detection, ADR 0021), so the job still runs and reports skipped tests. It has the same attempt gate as the
+  # formFields jobs (ADR 0015, see the gate step below): re-running one core shard in the Actions UI re-runs this stage too
+  # (it `needs` run-tests and rerun-failed), and a stage that already passed skips itself in seconds.
+  run-shortcuts-tests:
+    name: playwright-shortcuts
+    needs: [detect, renew-session, run-tests, rerun-failed]
+    if: ${{ !cancelled() && needs.renew-session.result == 'success' && needs.detect.outputs.run_shortcuts_track == 'true' }}
+    runs-on: ${{ vars.RUNNER_IMAGE || 'ubuntu-24.04' }}
+    # PLAYWRIGHT_IMAGE (repository variable, empty = off): same container expression as the other sandbox test jobs; see
+    # run-tests above and docs/CI_PIPELINES.md.
+    container: ${{ vars.PLAYWRIGHT_IMAGE && fromJSON(format('{{"image":"{0}","options":"--ipc=host"}}', vars.PLAYWRIGHT_IMAGE)) || null }}
+    # Same shell as the other containerized jobs (bash -e {0}); see run-tests above.
+    defaults:
+      run:
+        shell: bash -e {0}
+    timeout-minutes: 180
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.PIPELINE_TOKEN }}
+
+      - name: Trust the workspace for git (container jobs)
+        if: ${{ job.container.id != '' }}
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      # WHY this gate (ADR 0015), the same one the formFields jobs use: re-running one failed core shard ("Re-run failed
+      # jobs" / "Re-run job") also re-runs this job, because it `needs` run-tests and rerun-failed. If this job (same name)
+      # passed its tests in an earlier attempt of this run, skip everything below in seconds: that attempt's
+      # blob-report-sandbox-shortcuts / misc-errors artifacts stay in the run and merge-and-report reads them. A job that
+      # failed or did not run earlier runs normally. The script never skips on doubt and never fails the job
+      # (.github/scripts/formfields-attempt-gate.sh). Nothing below uploads when skipped (the capacity upload only finds no
+      # files), so the earlier artifacts are neither overwritten nor duplicated. The name in JOB_NAME must equal this job's
+      # `name:` above. The gate finds the test step by the name prefix "Run formFields tests for " (hardcoded in
+      # formfields-attempt-gate.js, shared with the formFields jobs), so the test step below keeps that prefix although
+      # these are not formFields tests; with any other step name the gate would never skip (checked against the script's
+      # own decide()). actions: read (job permissions) is for its GitHub API calls.
+      - name: Skip if the shortcuts stage already passed in an earlier attempt
+        id: gate
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.PIPELINE_TOKEN || github.token }}
+          JOB_NAME: playwright-shortcuts
+          ARTIFACT_NAME: blob-report-sandbox-shortcuts
+          LABEL: shortcuts
+        run: bash .github/scripts/formfields-attempt-gate.sh ff
+
+      - uses: actions/setup-node@v5
+        if: steps.gate.outputs.skip != 'true'
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        if: steps.gate.outputs.skip != 'true'
+        run: npm ci
+
+      - name: Install Playwright browsers
+        if: ${{ !vars.PLAYWRIGHT_IMAGE && (steps.gate.outputs.skip != 'true') }}
+        timeout-minutes: 10
+        run: bash .github/scripts/install-playwright-browsers.sh --with-deps
+
+      # Same fixed login offset as the formFields jobs (ADR 0017, S3): the name maps to a 0-7 slot, 20 s apart. For this
+      # name the slot is 0 (cksum), so no wait; it runs alone anyway.
+      - name: Stagger login start (shortcuts)
+        if: steps.gate.outputs.skip != 'true'
+        env:
+          ENTITY: shortcuts
+        run: |
+          SLOT=$(( $(printf '%s' "$ENTITY" | cksum | cut -d' ' -f1) % 8 ))
+          DELAY=$(( SLOT * 20 ))
+          echo "Waiting ${DELAY}s so parallel jobs do not log in at the same moment"
+          sleep "$DELAY"
+
+      - name: Run formFields tests for shortcuts (the shortcuts stage, name kept for the attempt gate)
+        if: steps.gate.outputs.skip != 'true'
+        env:
+          ENV: staging
+          CI: true
+          NAVIGATION_TIMEOUT: 120000
+          STAGING_APP_URL: ${{ secrets.STAGING_APP_URL }}
+          STAGING_API_BASE_URL: ${{ secrets.STAGING_API_BASE_URL }}
+          STAGING_ADMIN_EMAIL: ${{ secrets.STAGING_ADMIN_EMAIL }}
+          STAGING_ADMIN_PASSWORD: ${{ secrets.STAGING_ADMIN_PASSWORD }}
+          STAGING_RESTRICTED_EMAIL: ${{ secrets.STAGING_RESTRICTED_EMAIL }}
+          STAGING_RESTRICTED_PASSWORD: ${{ secrets.STAGING_RESTRICTED_PASSWORD }}
+          PIPELINE_TOKEN: ${{ secrets.PIPELINE_TOKEN }}
+        run: |
+          TARGET="${{ needs.detect.outputs.shortcuts_target }}"
+          WORKERS="${{ needs.detect.outputs.workers }}"
+          START_TIME=$(date +%s)
+          echo "⏱️  Started at: $(date '+%H:%M:%S')"
+          # Same flags as the core run-tests step had for these tests: the detect job's workers value (the WORKERS
+          # decision, 2 above 50 tests, sized on a count that includes the shortcuts tests), no --timeout, no --retries
+          # (the config's CI timeout and retry default, same env), the same reporters. No --shard: the core step's
+          # --shard=1/1 on a selective run selects every test, so it changes nothing. This job's own selection IS the plan
+          # (what detect removed from the core shards).
+          echo "Running: npx playwright test --project=chromium --workers=$WORKERS $TARGET"
+          npx playwright test --project=chromium --workers=$WORKERS $TARGET \
+            --reporter=blob,list,./src/reporters/MiscErrorReporter.ts
+          EXIT_CODE=$?
+          END_TIME=$(date +%s)
+          ELAPSED=$((END_TIME - START_TIME))
+          MINUTES=$((ELAPSED / 60))
+          SECONDS=$((ELAPSED % 60))
+          echo "✅ shortcuts total time: ${MINUTES}m ${SECONDS}s"
+          exit $EXIT_CODE
+
+      - uses: actions/upload-artifact@v6
+        if: always() && steps.gate.outputs.skip != 'true'
+        with:
+          name: blob-report-sandbox-shortcuts
+          overwrite: true
+          path: blob-report/
+          retention-days: 3
+          if-no-files-found: warn
+
+      - uses: actions/upload-artifact@v6
+        if: always() && steps.gate.outputs.skip != 'true'
+        with:
+          name: misc-errors-sandbox-shortcuts
+          overwrite: true
+          path: reports/staging/misc-errors.json
+          retention-days: 3
+          if-no-files-found: warn
+
+      - uses: actions/upload-artifact@v6
+        if: always() && steps.gate.outputs.skip != 'true'
+        with:
+          name: playwright-test-results-sandbox-shortcuts
+          overwrite: true
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # WHY (ADR 0019): the stage's capacity files (pre-run snapshot, post-run reading, gate error marker; a few KB) as their
+      # own tiny artifact, like every other test job.
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: capacity-sandbox-shortcuts
+          path: test-results/capacity/
+          if-no-files-found: ignore
+          retention-days: 3
+
   # WHY this job exists, separate from run-tests' own dynamic shard matrix,
   # and WHY it's conditional on run_formfields_track (2026-09-29): confirmed
   # via real sandbox run 36520337903 that formFields' per-entity cross-
@@ -807,7 +1048,9 @@ jobs:
     # formFields run.
     # rerun-failed (2026-11-03, ADR 0015) sits between the core shards and this job; it may be skipped (kill switch
     # off) or fail, and `!cancelled()` still lets formFields run.
-    needs: [detect, renew-session, run-tests, rerun-failed]
+    # The shortcuts stage (run-shortcuts-tests) runs between the rerun and this job; it may be skipped or fail, and
+    # `!cancelled()` still lets formFields run.
+    needs: [detect, renew-session, run-tests, rerun-failed, run-shortcuts-tests]
     if: ${{ !cancelled() && needs.renew-session.result == 'success' && needs.detect.outputs.run_formfields_track == 'true' }}
     runs-on: ${{ vars.RUNNER_IMAGE || 'ubuntu-24.04' }}
     # PLAYWRIGHT_IMAGE (repository variable, empty = off): when set (e.g. mcr.microsoft.com/playwright:v1.60.0-noble) the job
@@ -1098,7 +1341,7 @@ jobs:
   # Build #167 false-"PASSED" incident.
   merge-and-report:
     name: merge report + notify
-    needs: [detect, renew-session, run-tests, rerun-failed, run-formfields-tests, reset-field-config]
+    needs: [detect, renew-session, run-tests, rerun-failed, run-shortcuts-tests, run-formfields-tests, reset-field-config]
     if: always()
     runs-on: ${{ vars.RUNNER_IMAGE || 'ubuntu-24.04' }}
     timeout-minutes: 30
@@ -1149,7 +1392,8 @@ jobs:
         # merge, history, notify and reset steps still run — see the script.
         # Expected = core shards + the SELECTED formFields entities when that
         # track ran (2026-10-08: no longer a fixed 6; one blob per entity in
-        # formfields_entities_json). reset-field-config uploads
+        # formfields_entities_json), + 1 when the shortcuts stage ran (its own
+        # blob-report-sandbox-shortcuts). reset-field-config uploads
         # field-config-reset-*, which this pattern does not match, so it never
         # counts as a shard.
         env:
@@ -1161,7 +1405,11 @@ jobs:
           if [ "${{ needs.detect.outputs.run_formfields_track }}" = "true" ]; then
             FORMFIELDS_SHARDS=$(node -e 'console.log(JSON.parse(process.env.FF_ENTITIES_JSON).filter((e)=>e!=="none").length)')
           fi
-          bash .github/scripts/verify-shard-completeness.sh staging "${{ needs.detect.outputs.shard_total }}" "$FORMFIELDS_SHARDS"
+          SHORTCUTS_SHARDS=0
+          if [ "${{ needs.detect.outputs.run_shortcuts_track }}" = "true" ]; then
+            SHORTCUTS_SHARDS=1
+          fi
+          bash .github/scripts/verify-shard-completeness.sh staging "${{ needs.detect.outputs.shard_total }}" "$FORMFIELDS_SHARDS" "$SHORTCUTS_SHARDS"
 
       - name: Merge shard reports into one HTML/JSON report
         run: npx playwright merge-reports --config=merge.config.ts ./all-blob-reports
