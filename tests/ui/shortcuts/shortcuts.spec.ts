@@ -7,6 +7,7 @@ import { config, shortcutsMode } from '../../../config/config';
 import { logger } from '../../../src/utils/logger';
 import { shortcutsToken, withShortcutsLeads, ShortcutsLead } from '../../../src/modules/shortcuts/ShortcutsLeads';
 import { ShortcutsApi } from '../../../src/modules/shortcuts/ShortcutsApi';
+import { readSavedShortcutsValue } from '../../../src/modules/shortcuts/savedShortcutsState';
 import { LeadApi } from '../../../src/utils/leadApi';
 import { waitForRecordSearchable } from '../../../src/utils/waitForRecordSearchable';
 
@@ -549,5 +550,161 @@ test.describe('Keyboard shortcuts (admin)', () => {
       await shortcuts.expectRecentSearches([...terms].reverse());
     });
     logger.success('KS14 passed');
+  });
+
+  // ── Piece 4: settings (KS10a to KS10g) ──────────────────────────────────────────────────────────────────────────────────────
+  // Every setting is changed through the sheet's own UI (report D6, E). The preferences live in the TEST's browser context only:
+  // each test gets its own context from the saved state, and nothing may write them back to that file. No fixture teardown does;
+  // the one path that could is a session re-auth in the middle of a test (AuthManager.reauthenticatePage() saves the test page's
+  // whole context). This describe therefore compares `kylas.keyboardShortcuts` in the saved state file before and after its tests.
+  test.describe('Keyboard shortcuts settings (admin)', () => {
+    let savedBefore: string | null = null;
+    test.beforeAll(() => {
+      savedBefore = readSavedShortcutsValue('admin');
+    });
+    test.afterAll(() => {
+      expect(readSavedShortcutsValue('admin'), 'the saved admin state must not carry the settings tests\' preferences (no write-back)').toBe(savedBefore);
+    });
+
+    // ── KS10a ───────────────────────────────────────────────
+    // WHAT: with "Enable keyboard shortcuts" OFF, Ctrl+K and g then l do nothing; the header palette button still opens the palette
+    //   (exactly one appearance); re-enabling (through the palette's footer link, the only way in with the shortcuts off) brings the
+    //   chords back: a real g then c reaches only the Contacts list.
+    // WHY: report P2. Absence is proven, not assumed: a MutationObserver counts every appearance of the palette and the sheet, and
+    //   the main frame's navigation history is recorded. The start page is the Deals list, so a g then l that fired would show the
+    //   Leads list in the history.
+    test('@regression KS10a admin: with shortcuts off Ctrl+K and g l do nothing, the header button works, re-enabling restores the chords', async ({ adminPage }) => {
+      const shortcuts = new ShortcutsPage(adminPage);
+      await shortcuts.open(DEALS_LIST);
+      await shortcuts.openSettingsFromSheet();
+      await shortcuts.setSwitch('Enable keyboard shortcuts', false);
+      await shortcuts.closeSheet();
+      await shortcuts.startAppearanceRecorder();
+      const navigations = shortcuts.recordNavigations();
+      try {
+        await shortcuts.pressPaletteKey('Control+k');
+        await shortcuts.pressChord('g', 'l');
+        // positive control: the mouse route still opens the palette, and it is the ONLY appearance (Ctrl+K opened nothing)
+        await shortcuts.openPaletteFromHeaderButton();
+        await shortcuts.expectPaletteOpen();
+        await shortcuts.expectAppearances({ palette: 1, sheet: 0 });
+        await shortcuts.openSettingsFromPaletteFooter();
+        await shortcuts.setSwitch('Enable keyboard shortcuts', true);
+        await shortcuts.closeSheet();
+        await shortcuts.pressChord('g', 'c');
+        await shortcuts.expectNavigationsToEqual(navigations, [CONTACTS_LIST]);
+      } finally {
+        navigations.stop();
+      }
+      logger.success('KS10a passed');
+    });
+
+    // ── KS10b ───────────────────────────────────────────────
+    // WHAT: with "Single-key shortcuts" OFF, g then l, "/" and "?" do nothing (no palette, no sheet, no navigation); Ctrl+K still opens
+    //   the palette.
+    // WHY: report P3 (3 of 3): "/" and "?" count as single-key shortcuts too.
+    // HOW: same recorders as KS10a. Positive controls: Ctrl+K is the only appearance, and the palette's own navigation (typing
+    //   "contacts", Enter) is then the only entry in the navigation history, so the recorder is shown to see a navigation.
+    test('@regression KS10b admin: with single-key shortcuts off g l, "/" and "?" do nothing and Ctrl+K still opens the palette', async ({ adminPage }) => {
+      const shortcuts = new ShortcutsPage(adminPage);
+      await shortcuts.open(DEALS_LIST);
+      await shortcuts.openSettingsFromSheet();
+      await shortcuts.setSwitch('Single-key shortcuts', false);
+      await shortcuts.closeSheet();
+      await shortcuts.startAppearanceRecorder();
+      const navigations = shortcuts.recordNavigations();
+      try {
+        await shortcuts.pressChord('g', 'l');
+        await shortcuts.pressSlash();
+        await shortcuts.pressQuestionMark();
+        await shortcuts.pressPaletteKey('Control+k');
+        await shortcuts.expectPaletteOpen();
+        await shortcuts.expectAppearances({ palette: 1, sheet: 0 });
+        await shortcuts.typeKeysInPalette('contacts');
+        await shortcuts.pressEnter();
+        await shortcuts.expectNavigationsToEqual(navigations, [CONTACTS_LIST]);
+      } finally {
+        navigations.stop();
+      }
+      logger.success('KS10b passed');
+    });
+
+    // ── KS10c ───────────────────────────────────────────────
+    // WHAT: with the palette key set to Ctrl+Space, Ctrl+Space opens the palette.
+    // WHY: report Q1 (3 of 3, and after a reload).
+    test('@regression KS10c admin: palette key Ctrl+Space opens the palette', async ({ adminPage }) => {
+      const shortcuts = new ShortcutsPage(adminPage);
+      await shortcuts.open();
+      await shortcuts.openSettingsFromSheet();
+      await shortcuts.choosePaletteKey('Ctrl + Space');
+      await shortcuts.closeSheet();
+      await shortcuts.pressPaletteKey('Control+ ');
+      await shortcuts.expectPaletteOpen();
+      logger.success('KS10c passed');
+    });
+
+    // ── KS10d ───────────────────────────────────────────────
+    // WHAT: with the palette key set to Ctrl+/, Ctrl+/ opens the palette.
+    // WHY: report Q2 (3 of 3, and after a reload).
+    test('@regression KS10d admin: palette key Ctrl+/ opens the palette', async ({ adminPage }) => {
+      const shortcuts = new ShortcutsPage(adminPage);
+      await shortcuts.open();
+      await shortcuts.openSettingsFromSheet();
+      await shortcuts.choosePaletteKey('Ctrl + /');
+      await shortcuts.closeSheet();
+      await shortcuts.pressPaletteKey('Control+/');
+      await shortcuts.expectPaletteOpen();
+      logger.success('KS10d passed');
+    });
+
+    // ── KS10e ───────────────────────────────────────────────
+    // WHAT: with the default search scope set to Leads, Records mode opens with the "Leads" chip preselected.
+    // WHY: report Q4 (the chip is the active one and the search body carries only that entity).
+    test('@regression KS10e admin: default scope Leads preselects the Leads chip in Records mode', async ({ adminPage }) => {
+      const shortcuts = new ShortcutsPage(adminPage);
+      await shortcuts.open();
+      await shortcuts.openSettingsFromSheet();
+      await shortcuts.chooseDefaultScope('Leads');
+      await shortcuts.closeSheet();
+      await shortcuts.pressSlash();
+      await shortcuts.expectRecordsModeOpen();
+      await shortcuts.expectActiveScopeChip('Leads');
+      logger.success('KS10e passed');
+    });
+
+    // ── KS10f ───────────────────────────────────────────────
+    // WHAT: Settings > "Replay the intro" shows the Ctrl K intro dialog again; Esc closes it.
+    // WHY: report O7, O4. The intro is what is being tested, so the context's pop-up safety net is OFF for this test
+    //   (introPopupGuard: false, ADR 0020). Only raw page calls and expects are used after the replay: the BasePage guards would
+    //   dismiss the intro on a BasePage click.
+    test.describe('Replay the intro', () => {
+      test.use({ introPopupGuard: false });
+
+      test('@regression KS10f admin: Replay the intro shows the intro dialog again', async ({ adminPage }) => {
+        const shortcuts = new ShortcutsPage(adminPage);
+        await shortcuts.open();
+        await shortcuts.openSettingsFromSheet();
+        await shortcuts.clickReplayIntro();
+        await shortcuts.expectIntroOpen();
+        await shortcuts.pressEscape();
+        await shortcuts.expectIntroClosed();
+        logger.success('KS10f passed');
+      });
+    });
+
+    // ── KS10g ───────────────────────────────────────────────
+    // WHAT: a changed setting persists across a reload: with the palette key Ctrl+Space, Ctrl+Space still opens the palette after it.
+    // WHY: report Q1 (the preference is kept in the browser, also after a reload).
+    test('@regression KS10g admin: the palette key Ctrl+Space persists after a reload', async ({ adminPage }) => {
+      const shortcuts = new ShortcutsPage(adminPage);
+      await shortcuts.open();
+      await shortcuts.openSettingsFromSheet();
+      await shortcuts.choosePaletteKey('Ctrl + Space');
+      await shortcuts.closeSheet();
+      await shortcuts.reloadAndWaitReady();
+      await shortcuts.pressPaletteKey('Control+ ');
+      await shortcuts.expectPaletteOpen();
+      logger.success('KS10g passed');
+    });
   });
 });

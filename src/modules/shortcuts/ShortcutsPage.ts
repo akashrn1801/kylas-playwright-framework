@@ -16,7 +16,19 @@ import { LeadsPage } from '../leads/LeadsPage';
 // literal "?" key is used for the sheet (Playwright's "Shift+/" is read as "/" and opens Records mode instead).
 // Nothing here creates or saves a record; the shortcut settings live in the test's own browser context (localStorage) only.
 
-export type PaletteKey = 'Control+k' | 'Meta+k';
+/**
+ * The palette keys the settings offer (report E3). Ctrl+Space is pressed as 'Control+ ' (a space character), the form proven in the
+ * QA probes; Playwright's 'Control+Space' alias was not used there.
+ */
+export type PaletteKey = 'Control+k' | 'Meta+k' | 'Control+ ' | 'Control+/';
+export type SettingsSwitch = 'Enable keyboard shortcuts' | 'Single-key shortcuts';
+export type PaletteKeyChoice = 'Ctrl + K (recommended)' | 'Ctrl + Space' | 'Ctrl + /';
+export type ScopeChoice = 'All records' | 'Leads' | 'Deals' | 'Contacts' | 'Companies' | 'Tasks';
+
+export interface Appearances {
+  palette: number;
+  sheet: number;
+}
 export type ChordKey = 'g' | 'c';
 export type ChordModifier = 'Control' | 'Alt' | 'Meta';
 
@@ -75,6 +87,20 @@ export class ShortcutsPage extends BasePage {
   private readonly leadHeading = (): Locator => this.page.locator('h1.h1').first();
 
   private readonly sheet = (): Locator => this.page.locator('.shortcut-sheet[role="dialog"]');
+  private readonly sheetSwitch = (label: SettingsSwitch): Locator =>
+    this.sheet().locator(`button.shortcut-sheet__switch[role="switch"][aria-label="${label}"]`).first();
+  private readonly settingsView = (): Locator => this.sheet().locator('.shortcut-sheet__settings');
+  private readonly savedStatus = (): Locator => this.sheet().locator('.shortcut-sheet__saved[role="status"]');
+  private readonly replayIntroButton = (): Locator => this.sheet().locator('button.shortcut-sheet__button').filter({ hasText: 'Replay the intro' });
+  private readonly paletteFooterSettings = (): Locator => this.palette().locator('button.command-palette__footer-link').filter({ hasText: 'Settings' });
+  private readonly activeScopeChip = (): Locator => this.palette().locator('.command-palette__scope.active');
+  private readonly introDialog = (): Locator => this.page.locator('[role="dialog"].shortcuts-intro');
+  // the settings selects are react-select: the control's input carries the id, the menu is rendered as a portal (report E3, E4)
+  private readonly selectInput = (id: 'shortcut-palette-key' | 'shortcut-default-scope'): Locator => this.page.locator(`#${id}`);
+  private readonly selectShownValue = (id: 'shortcut-palette-key' | 'shortcut-default-scope'): Locator =>
+    this.selectInput(id).locator('xpath=ancestor::div[contains(@class,"-container")][1]').locator('[class$="-singleValue"]');
+  private readonly settingsSelectOption = (text: string): Locator =>
+    this.page.locator('[class$="-option"][class*="css-"]').filter({ hasText: new RegExp(`^\\s*${escapeRegExp(text)}\\s*$`) }).first();
   private readonly sheetSection = (name: string): Locator =>
     this.sheet()
       .locator('section.shortcut-sheet__section')
@@ -371,6 +397,106 @@ export class ShortcutsPage extends BasePage {
     await this.expectLeadUrlId(expectedId);
   }
 
+  /** "?" opens the sheet, then "Shortcut settings →": the settings view of the same dialog (report D6). */
+  async openSettingsFromSheet(): Promise<void> {
+    await this.pressQuestionMark();
+    await this.expectSheetOpen();
+    await this.click(this.sheetSettingsLink(), 'sheet link "Shortcut settings"');
+    await this.expectSettingsViewOpen();
+  }
+
+  /** With the palette open: its footer "Settings" link closes it and opens the sheet on the settings view (report T5). Works with the shortcuts off. */
+  async openSettingsFromPaletteFooter(): Promise<void> {
+    await this.click(this.paletteFooterSettings(), 'palette footer link "Settings"');
+    await this.expectSettingsViewOpen();
+  }
+
+  /** Sets a settings switch to `on` through the UI (a click only when it is not already so) and waits until `aria-checked` shows it. */
+  async setSwitch(label: SettingsSwitch, on: boolean): Promise<void> {
+    const current = (await this.sheetSwitch(label).getAttribute('aria-checked')) === 'true';
+    if (current !== on) await this.click(this.sheetSwitch(label), `switch "${label}"`);
+    await this.withSessionExpiryRecovery(() =>
+      expect(this.sheetSwitch(label)).toHaveAttribute('aria-checked', on ? 'true' : 'false', { timeout: config.timeouts.expect })
+    );
+  }
+
+  private async chooseFromSelect(id: 'shortcut-palette-key' | 'shortcut-default-scope', text: string): Promise<void> {
+    logger.info(`Choosing "${text}" in #${id}`);
+    await this.selectInput(id).focus({ timeout: config.timeouts.expect });
+    await this.page.keyboard.press('ArrowDown');
+    // the menu's options are attached but never reported visible by Playwright (report E3): wait for them attached, click with force, bounded
+    const option = this.settingsSelectOption(text);
+    await option.waitFor({ state: 'attached', timeout: config.timeouts.expect });
+    await option.click({ force: true, timeout: config.timeouts.expect });
+    await this.withSessionExpiryRecovery(() => expect(this.selectShownValue(id)).toContainText(text, { timeout: config.timeouts.expect }));
+  }
+
+  /** Chooses the palette key; the sheet answers "Palette now opens with <key>" (report E3). */
+  async choosePaletteKey(choice: PaletteKeyChoice): Promise<void> {
+    await this.chooseFromSelect('shortcut-palette-key', choice);
+    if (choice !== 'Ctrl + K (recommended)') {
+      await this.withSessionExpiryRecovery(() =>
+        expect(this.savedStatus()).toContainText(`Palette now opens with ${choice}`, { timeout: config.timeouts.expect })
+      );
+    }
+  }
+
+  async chooseDefaultScope(choice: ScopeChoice): Promise<void> {
+    await this.chooseFromSelect('shortcut-default-scope', choice);
+    await this.withSessionExpiryRecovery(() => expect(this.savedStatus()).toContainText('Saved', { timeout: config.timeouts.expect }));
+  }
+
+  async closeSheet(): Promise<void> {
+    await this.click(this.sheetClose(), 'sheet close button');
+    await this.expectSheetClosed();
+  }
+
+  /** Settings > Help > "Replay the intro" (report O7): closes the sheet and shows the intro dialog again. */
+  async clickReplayIntro(): Promise<void> {
+    await this.click(this.replayIntroButton(), 'button "Replay the intro"');
+  }
+
+  /**
+   * Counts how often the palette and the sheet APPEAR from now on (a rising edge of "visible", watched by a MutationObserver on the
+   * whole document), so "the key did nothing" can be proven: a palette that opened and closed again still counts.
+   */
+  async startAppearanceRecorder(): Promise<void> {
+    await this.page.evaluate(() => {
+      const w = window as unknown as { __ksAppear?: { palette: number; sheet: number; stop: () => void } };
+      w.__ksAppear?.stop();
+      const shown = (selector: string): boolean => {
+        const el = document.querySelector(selector);
+        return !!el && el.getClientRects().length > 0;
+      };
+      let paletteWas = shown('.command-palette[role="dialog"]');
+      let sheetWas = shown('.shortcut-sheet[role="dialog"]');
+      const counts = { palette: 0, sheet: 0, stop: () => observer.disconnect() };
+      const observer = new MutationObserver(() => {
+        const paletteNow = shown('.command-palette[role="dialog"]');
+        const sheetNow = shown('.shortcut-sheet[role="dialog"]');
+        if (paletteNow && !paletteWas) counts.palette += 1;
+        if (sheetNow && !sheetWas) counts.sheet += 1;
+        paletteWas = paletteNow;
+        sheetWas = sheetNow;
+      });
+      observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true });
+      w.__ksAppear = counts;
+    });
+  }
+
+  async readAppearances(): Promise<Appearances> {
+    return this.page.evaluate(() => {
+      const w = window as unknown as { __ksAppear?: { palette: number; sheet: number } };
+      return { palette: w.__ksAppear?.palette ?? -1, sheet: w.__ksAppear?.sheet ?? -1 };
+    });
+  }
+
+  async reloadAndWaitReady(): Promise<void> {
+    logger.info('Reloading the page');
+    await this.page.reload({ waitUntil: 'domcontentloaded' });
+    await this.waitReady();
+  }
+
   // ───────────────────────────────────────────────────────
   // Assertions
   // ───────────────────────────────────────────────────────
@@ -607,5 +733,29 @@ export class ShortcutsPage extends BasePage {
 
   currentPathname(): string {
     return new URL(this.page.url()).pathname;
+  }
+
+  async expectSettingsViewOpen(): Promise<void> {
+    await this.withSessionExpiryRecovery(() => expect(this.settingsView()).toBeVisible({ timeout: config.timeouts.expect }));
+  }
+
+  /** Exactly these appearance counts since startAppearanceRecorder() (-1 means the recorder was never started). */
+  async expectAppearances(expected: Appearances): Promise<void> {
+    await this.withSessionExpiryRecovery(() =>
+      expect.poll(() => this.readAppearances(), { timeout: config.timeouts.expect, message: 'palette and sheet appearances' }).toEqual(expected)
+    );
+  }
+
+  /** In Records mode the chip of this entity is the active one (report Q4: the default scope is preselected). */
+  async expectActiveScopeChip(label: ScopeChoice): Promise<void> {
+    await this.withSessionExpiryRecovery(() => expect(this.activeScopeChip()).toHaveText(label, { timeout: config.timeouts.expect }));
+  }
+
+  async expectIntroOpen(): Promise<void> {
+    await this.withSessionExpiryRecovery(() => expect(this.introDialog()).toBeVisible({ timeout: config.timeouts.expect }));
+  }
+
+  async expectIntroClosed(): Promise<void> {
+    await this.withSessionExpiryRecovery(() => expect(this.introDialog()).toBeHidden({ timeout: config.timeouts.expect }));
   }
 }
