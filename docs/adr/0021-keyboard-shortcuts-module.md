@@ -3,7 +3,7 @@
 > **Purpose:** Records how the Keyboard shortcuts tests (`tests/ui/shortcuts/`, `tests/rbac/shortcuts/`) decide to run, isolate their state, prove "nothing happened", and get their data.
 > **Read when:** Adding or changing a shortcuts test, `src/modules/shortcuts/`, or `config.shortcuts`; or wondering why a shortcuts spec shows as skipped.
 > **Size budget:** 6k chars (hard cap 60k)
-> **Last verified:** 2026-12-02 @ 5d9bf9c
+> **Last verified:** 2026-12-02 @ 92e710a
 
 ## Status
 Accepted — 2026-12-02 (owner decision, built over pieces 1 to 5). Proven on QA through piece 4 (UI spec 49 of 49); the KS11 and RBAC tests of piece 5 are listed in the CHANGELOG with their QA result.
@@ -27,4 +27,4 @@ Kylas added a command palette (Ctrl K), a "?" sheet with settings, g/c chords an
 Delete `tests/ui/shortcuts/`, `tests/rbac/shortcuts/`, `src/modules/shortcuts/`, `config.shortcuts`, and the shortcuts lines of `config/expected-test-counts.json` and `package.json`.
 
 ## Commit(s)
-Pieces 1 to 4: 1e84c94, 3065396, f586c85, 730a4ec, 5d9bf9c. Piece 5: uncommitted (2026-12-02).
+Pieces 1 to 4: 1e84c94, 3065396, f586c85, 730a4ec, 92e710a. Piece 5: uncommitted (2026-12-02).

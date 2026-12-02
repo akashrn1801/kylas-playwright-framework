@@ -3,7 +3,7 @@
 > **Purpose:** Verbatim changelog entries rotated out of `CHANGELOG.md` (Unreleased section) on 2026-12-02 to keep it under its budget after merging `origin/dev` into the shortcuts branch; continues [CHANGELOG_ARCHIVE_3.md](./CHANGELOG_ARCHIVE_3.md). Only link paths are adjusted to this folder.
 > **Read when:** you need the full wording of a change dated 2026-11-25 (date, run IDs, commit hashes) that neither `CHANGELOG.md` nor archive 3 lists.
 > **Size budget:** 20k chars (hard cap 60k)
-> **Last verified:** 2026-12-02 @ 5d9bf9c
+> **Last verified:** 2026-12-02 @ 92e710a
 
 Newest first, same format as [../CHANGELOG.md](../CHANGELOG.md). Eight entries dated 2026-11-25, rotated on 2026-12-02.
 

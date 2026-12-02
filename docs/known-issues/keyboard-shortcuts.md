@@ -3,7 +3,7 @@
 > **Purpose:** Open Kylas keyboard-shortcuts quirks that the shortcuts tests deliberately avoid, moved verbatim from `docs/KNOWN_ISSUES_ACTIVE.md` on 2026-12-02 to keep that file under its budget. IDs are unchanged and each is still tracked through the pointer in the active list.
 > **Read when:** you touch `src/modules/shortcuts/`, `tests/ui/shortcuts/` or `tests/rbac/shortcuts/`, or a shortcuts test fails on one of the behaviours below. Design: [ADR 0021](../adr/0021-keyboard-shortcuts-module.md).
 > **Size budget:** 6k chars (hard cap 60k)
-> **Last verified:** 2026-12-02 @ 5d9bf9c
+> **Last verified:** 2026-12-02 @ 92e710a
 
 Entries are unchanged. Closing one: move a ≤15-line summary under it as resolved history and delete it from the pointer in `KNOWN_ISSUES_ACTIVE.md`. Unlike most files in this folder, these are NOT resolved.
 
