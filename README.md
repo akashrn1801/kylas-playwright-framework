@@ -66,7 +66,7 @@ Create `.env` in the repo root. `.env.example` exists locally but is **gitignore
 | `<PREFIX>_RESTRICTED_EMAIL`, `<PREFIX>_RESTRICTED_PASSWORD` | yes | limited-access "User 1", used by every RBAC test |
 | `<PREFIX>_API_BASE_URL` | effectively yes | not enforced at startup, but login and API calls need it |
 
-Optional: `WORKERS`, `RETRY_COUNT`, `HEADLESS`, `BROWSER`, `NAVIGATION_TIMEOUT`, `EXPECT_TIMEOUT`, `DEFAULT_TIMEOUT`, SMTP settings for `notify`, `NOTIFY_ENABLED=false` to disable `notify`. Never commit `.env`; never paste credentials into logs or docs.
+Optional: `WORKERS`, `RETRY_COUNT`, `HEADLESS`, `BROWSER`, `NAVIGATION_TIMEOUT`, `EXPECT_TIMEOUT`, `DEFAULT_TIMEOUT`, SMTP settings for `notify`, `NOTIFY_ENABLED=false` to disable `notify`, `SHORTCUTS_FEATURE=on|off` to force the Keyboard shortcuts tests on or off instead of the run-time detection (ADR 0021). Never commit `.env`; never paste credentials into logs or docs.
 
 First run to confirm setup: `ENV=qa npm run test:meetings` (writes `src/auth/storageStates/<env>/`, gitignored). Sessions expire; if auth looks stale, `rm -rf src/auth/storageStates/qa/`.
 
@@ -96,7 +96,7 @@ ENV=staging npx playwright test --grep "@smoke" --project=chromium --workers=2
 npx playwright test --project=chromium --list           # discovery only, no app access
 ```
 
-**Test data is kept.** Tests never delete anything as set-up or tidy-up (as always; only the tests of a delete feature delete); every record a Leads test creates is logged as `CREATED <type> <id> — <url>` and shown as a `created …` annotation in the report. To delete the registered records after each test, set `CLEANUP_TEST_DATA=1` (only IDs a test registered; Leads fixtures `leadCleanup`/`shareRuleCleanup`, ADR 0013), e.g. `CLEANUP_TEST_DATA=1 ENV=qa npx playwright test tests/ui/leads/leads.spec.ts --project=chromium`.
+**Test data is kept.** Tests never delete anything as set-up or tidy-up (as always; only the tests of a delete feature delete, and the Keyboard shortcuts tests, which delete their own leads in `finally`, ADR 0021); every record a Leads test creates is logged as `CREATED <type> <id> — <url>` and shown as a `created …` annotation in the report. To delete the registered records after each test, set `CLEANUP_TEST_DATA=1` (only IDs a test registered; Leads fixtures `leadCleanup`/`shareRuleCleanup`, ADR 0013), e.g. `CLEANUP_TEST_DATA=1 ENV=qa npx playwright test tests/ui/leads/leads.spec.ts --project=chromium`.
 
 Locally four browser projects are configured; pass `--project=chromium` to pick one. CI uses chromium only. Reports: `npm run report:playwright`, `npm run report:allure`; `npm run clean` removes outputs.
 
