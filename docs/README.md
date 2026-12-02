@@ -20,6 +20,7 @@
 | [CHANGELOG_ARCHIVE.md](./CHANGELOG_ARCHIVE.md) | Older changelog entries, verbatim | You need the full wording of a change listed by theme in the changelog |
 | [CHANGELOG_ARCHIVE_2.md](./CHANGELOG_ARCHIVE_2.md) | Changelog entries 2026-11-19 to 2026-11-20, verbatim | You need the full wording of a change from those days |
 | [CHANGELOG_ARCHIVE_3.md](./CHANGELOG_ARCHIVE_3.md) | Changelog entries 2026-11-23 to 2026-11-25, verbatim | You need the full wording of a change from those days |
+| [CHANGELOG_ARCHIVE_4.md](./CHANGELOG_ARCHIVE_4.md) | Changelog entries dated 2026-11-25 (second part), verbatim | You need the full wording of a change from that day |
 | [adr/README.md](./adr/README.md) | Architecture decision records | Asking why something is built this way |
 | [BRANCH_STATUS.md](./BRANCH_STATUS.md) | Dated snapshot of the current branch: PR, CI result, follow-ups | Starting a session on a feature branch |
 | [GLOSSARY.md](./GLOSSARY.md) | Terms and abbreviations | A term is unfamiliar |

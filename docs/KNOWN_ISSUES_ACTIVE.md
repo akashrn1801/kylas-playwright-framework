@@ -46,12 +46,6 @@
 - **Fix:** `TasksPage.fillRelation` uses only run-owned records (`TaskRelationTargets`: one lead, deal, contact, company per account and worker, deleted by no test), found by name with a lookup watcher (leads/contacts by first name: the lookup queries `firstName:`).
 - **Same run:** the 429 pages came at the end of an all-worker stall (KI-71), not from extra retries (none logged). The Add dropdown now reloads once on the 429 page; missed saves name "NEVER SENT" / "SENT but NO ANSWER"; a missed contact update is checked before a second save. **Open:** a limiter change is unproven; the quotations list-layout 429 is not recovered.
 
-### KI-80 — Keyboard shortcuts: six Kylas quirks the tests stay clear of (QA, 2026-12-01)
-- **Status:** open, low (app behaviour, not reported to Kylas; no ticket) · **Since:** 2026-12-01 (exploration `~/shortcuts-explore/REPORT.md` section W, ids B3 B4 B6 B7 B8 B10; 3 of 3 runs each unless noted)
-- **What:** B3 Single-key OFF also stops `/` and `?` (the switch says "C, G, J and E"). B4 "Enable keyboard shortcuts" OFF disables only the palette-key select; Single-key and scope controls look active (1 run). B6 `Shift+g` then `l` navigates, `G` then `L` does not. B7 the sheet filter matches labels only (`ctrl`, `G then` find nothing). B8 recent searches are case-sensitive (`SMITH`, `Smith`, `smith` = 3 entries). B10 Esc returns focus to `body` (not the opener) and Tab in the open palette goes to the Esc button (1 run).
-- **How the tests stay clear:** KS10b asserts the observed behaviour of `/` and `?`, never the switch text; KS10a asserts keys, not the other controls' state; chords are lower-case only; KS7b filters by a label word; KS14 uses two distinct lower-case terms; no test asserts focus return or Tab order (KS2b only the palette input's focus on open).
-- **Next check:** re-run the exploration probe on a new Kylas release; if a quirk is fixed or reported, move it to `known-issues/` and drop it here.
-
 ### KI-78 — Ctrl K "Keyboard shortcuts" announcement covers the page (QA, 2026-11-27)
 - **Status:** second fix 2026-12-01, **not yet verified on QA** (offline `check:fail-fast` only; the first fix was verified on QA 2026-11-27) · **Since:** 2026-11-27 (dev smoke 45807808557: 15 of 51; qa run 46019807812: 48 of 66 failures, `<div class="shortcuts-intro-layer">` "intercepts pointer events" on raw `locator.click` in page objects, mostly RBAC specs)
 - **Root cause (run 46019807812):** globalSetup's own login (`establishRole`) never dismissed the pop-up, so every saved state lacked `kylas.keyboardShortcuts={"seen":[userId]}` and each test context started with it pending; BasePage guards check once before a BasePage click and miss raw clicks (`TasksPage:578`, `DealsPage:2820`, `ContactsPage:1274`, `LeadsPage:2227/3197/3226`).
@@ -175,8 +169,11 @@
 
 ## D. Accepted behavior / decisions needed
 
+- **KI-79 — formFields tests tagged `@smoke @prodSafe` but not `@regression`** (18 tests: FF…1 to 3 for company, contact, deal, lead, productsAndServices, task). Status: decision needed · Since: 2026-11-26. A `--grep @regression` run skips them (found via Billing in build #242; the 14 other offenders were tagged). Tagging them changes the formFields matrix in regression selections, so it is decided separately. `check:conventions` rule `missing-regression-tag` allows these 6 files through `MISSING_REGRESSION_ALLOWLIST`; remove the entries when decided.
+- **KI-78 — the parser keeps a second leading tag in `TestResult.title`** (`@prodSafe admin: ...`, 41 tests; build #242 showed it in the slowest-tests list). Status: accepted · Since: 2026-11-26. `ReportParser` strips only the first tag because run history keys on the title (see `normalizeTestTitle`); changing it would reset recurring-flaky history for those 41 tests once. The email strips every leading tag for display only. Next: strip in the parser with a one-time history migration, if ever worth it.
 - **KI-11, KI-16, KI-21, KI-23, KI-24, KI-25, KI-26, KI-35, KI-44, KI-50, KI-53/54/55** (framework hygiene and one-off watch items) moved verbatim to [known-issues/watch-items.md](./known-issues/watch-items.md) (2026-11-26).
 - **KI-30 / KI-31 / KI-32 / KI-33** (accepted behavior and decisions needed: display names, Lead edit fields, Company Website negative test, Quotation report entity on QA only) moved verbatim to [known-issues/watch-items.md](./known-issues/watch-items.md) (2026-11-18), text unchanged, IDs stable.
+- **KI-80** (Keyboard shortcuts: six Kylas quirks the tests avoid, B3 B4 B6 B7 B8 B10; open, low) moved verbatim to [known-issues/keyboard-shortcuts.md](./known-issues/keyboard-shortcuts.md) (2026-12-02), text unchanged, ID stable.
 
 ## Watch items moved to [known-issues/watch-items.md](./known-issues/watch-items.md) (2026-11-04)
 

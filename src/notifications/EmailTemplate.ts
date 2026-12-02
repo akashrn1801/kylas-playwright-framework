@@ -1,7 +1,7 @@
 import { CapacityRow, CapacityView, buildCapacityView } from './AccountCapacity';
 import type { CapacityData } from '../modules/billing/capacity';
 import { RunTimes } from './RunTimes';
-import { ModuleStats, ParsedReport, TestResult, deriveModuleFromFile } from './ReportParser';
+import { ParsedReport, TestResult, deriveModuleFromFile } from './ReportParser';
 import { SessionInfoEntry } from '../auth/sessionInfo';
 import {
   RunDelta,
@@ -14,7 +14,7 @@ import {
   passRatePercent,
 } from './RunHistory';
 import { HealthScore, VerdictResult, branchAdvice, computeOverallVerdict, computeHealthScore } from './AutomationHealth';
-import { FailureCategory } from './FailureAnalyzer';
+import { FailureCategory, normalizeTestTitle } from './FailureAnalyzer';
 import { EnrichedCluster, FailureDetail, RegressionStatus } from './FailureDetailBuilder';
 import { MiscErrorReport } from '../error-collector/ErrorCollector';
 import { redactSensitiveText } from './redact';
@@ -24,7 +24,7 @@ import { FieldConfigResetReport } from './FieldConfigReset';
 import { ShardCompleteness, isIncompleteRun, isScopedRun } from './ShardCompleteness';
 import { RerunSummary, RerunTestRow, FIRST_LABEL, RERUN_LABEL, FINAL_LABEL, rerunRowKey } from './RerunSummary';
 import { CauseSummary, SuspectedCause, splitText } from './FailureClassifier';
-import { nounFor } from './wording';
+import { nounFor, plural as pluralize } from './wording';
 import { DonutSegment, renderDonutPng } from './DonutChart';
 import { RETRY, infoSwatch } from './EmailPalette';
 import { logger } from '../utils/logger';
@@ -131,6 +131,8 @@ export interface EmailContext {
   // WHY optional: suspected-cause hints (FailureClassifier.ts). Rendered only; nothing here feeds the verdict, health
   // score, counts, dedup key, subject or history.
   causeSummary?: CauseSummary;
+  // Tests per module in the whole suite (SuiteBaseline.ts), for the "N not selected" note on a module that ran fewer; null or absent = no note.
+  suiteBaseline?: Record<string, number> | null;
   // WHY: distinguishes "the history mechanism has never had a chance to
   // compare" (no prior run recorded at all) from "compared, and this
   // specific module/test had no prior entry" — see the Module Analytics
@@ -174,10 +176,11 @@ const NO_LIMIT = Number.MAX_SAFE_INTEGER;
 /** Content-ID of the donut PNG the notify step attaches inline (nodemailer `cid`). */
 export const DONUT_CID = 'run-outcome@kylas-report';
 
+export const CAPACITY_GREEN_LABEL = 'Account warning (does not change the test result)';
 const INK = '#1B1F24';
 const SLATE = '#57606A';
 const MUTED = '#8C959F';
-const BORDER = '#D0D7DE';
+const BORDER = '#E3E8ED'; // thin and light (2026-11-26)
 const CANVAS_TINT = '#F6F8FA';
 const ACCENT = '#3654C7';
 const SUCCESS = '#1A7F37';
@@ -338,7 +341,7 @@ export class EmailTemplate {
     const result = nothingRan ? verdict.bannerLabel.replace(/^[^\w]+/, '') : `${verdict.bannerLabel.replace(/^[^\w]+/, '')}: ${this.countsLine(r)} of ${r.total}`;
     let action: string;
     if (r.failed > 0) {
-      const names = (ctx.clusters ?? []).flatMap((c) => c.details.map((d) => d.test.title)).slice(0, 2).map((t) => this.truncate(t, 80));
+      const names = (ctx.clusters ?? []).flatMap((c) => c.details.map((d) => normalizeTestTitle(d.test.title))).slice(0, 2).map((t) => this.truncate(t, 80));
       action = `Fix ${r.failed} failing test${r.failed === 1 ? '' : 's'}${names.length > 0 ? `: ${names.join('; ')}${r.failed > names.length ? '; …' : ''}` : ''}`;
     } else if (verdict.verdict === 'blocked') {
       action = verdict.headline;
@@ -373,12 +376,12 @@ export class EmailTemplate {
     const r = ctx.report;
     const lines: string[] = [this.subject(ctx), '', `Result: ${t.result}`, `Action: ${t.action}`, `Run: ${t.link ?? 'no run link (local execution)'}`, ''];
     lines.push(`Health: ${health.notApplicable ? `n/a (${health.notApplicable})` : `${health.label} ${health.score}/100`}`);
-    lines.push(`Passed first time: ${health.notApplicable ? 'n/a' : `${r.passRate}%`}; duration ${this.formatDuration(r.duration)}; ${r.modules.length} modules`);
+    lines.push(`Passed first time: ${health.notApplicable ? 'n/a' : `${r.passRate}%`}; duration ${this.formatDuration(r.duration)}; ${new Set(r.modules.map((m) => m.name)).size} modules`);
     const failed = (ctx.clusters ?? []).flatMap((c) => c.details);
     if (failed.length > 0) {
       lines.push('', `FAILED (${r.failed})`);
       for (const d of failed) {
-        lines.push(`- ${d.test.title} (${d.test.file.split('/').pop()}): ${this.truncate(d.primaryError.replace(/\s+/g, ' '), 200)}`);
+        lines.push(`- ${normalizeTestTitle(d.test.title)} (${d.test.file.split('/').pop()}): ${this.truncate(d.primaryError.replace(/\s+/g, ' '), 200)}`);
         const cmd = this.rerunCommand(ctx.env, d.test);
         if (cmd) lines.push(`    ${cmd}`);
       }
@@ -386,7 +389,7 @@ export class EmailTemplate {
     const unstable = [...r.flakyTests, ...r.passedOnRerunTests];
     if (unstable.length > 0) {
       lines.push('', `FLAKY / PASSED ON RERUN (${unstable.length})`);
-      for (const x of unstable) lines.push(`- ${x.title}`);
+      for (const x of unstable) lines.push(`- ${normalizeTestTitle(x.title)}`);
     }
     if (ctx.miscErrors && ctx.miscErrors.totalErrors > 0) lines.push('', `Background errors: ${ctx.miscErrors.unexpectedErrors} unexpected + ${ctx.miscErrors.expectedRbacErrors} expected RBAC + known noise = ${ctx.miscErrors.totalErrors} (details: background-errors.html in the report artifact)`);
     lines.push('', 'Traces, screenshots, page snapshots and the full lists are in the report artifact on the run page.');
@@ -433,16 +436,15 @@ export class EmailTemplate {
     // Account capacity (2026-11-26, ADR 0019): computed once; the warnings go near the top, the full section after Module Analytics
     const capacityView = buildCapacityView(ctx.capacity, ctx.runTimes?.runEnd ?? Date.now());
     const body = [
-      this.buildIncompleteRunBanner(ctx.shardCompleteness),
-      this.buildScopedRunBanner(ctx.shardCompleteness),
-      this.buildFreshnessWarning(ctx.reportFreshness),
       this.buildMasthead(ctx, health),
       this.buildStatusBanner(verdict),
       this.buildTopSummary(ctx, verdict),
-      this.buildCauseBanner(ctx.causeSummary),
-      this.buildCapacityWarnings(capacityView),
+      this.buildTopWarnings(ctx, capacityView, verdict.verdict === 'clear'),
+      // a failed run keeps the cause directly under the verdict; when nothing failed in the end it is a quiet note below the summary (build #242)
+      ctx.report.failed > 0 ? this.buildCauseBanner(ctx.causeSummary, false) : '',
       this.buildStatusBadgeRow(ctx),
       this.buildExecutiveSummary(ctx, health, clusters, verdict),
+      ctx.report.failed > 0 ? '' : this.buildCauseBanner(ctx.causeSummary, true),
       this.buildCauseSummaryLine(ctx.causeSummary),
       this.buildHealthScoreBlock(health),
       this.buildRunMetadata(ctx),
@@ -450,26 +452,30 @@ export class EmailTemplate {
       this.buildNotVerifiedNote(ctx.report),
       // Essentials first (2026-11-25): nothing is capped for size, so a very bad run can pass Gmail's clip; what must always be above it is the verdict,
       // the tiles, How the run ended, what needs attention (Action Required) and Module Analytics. Cards and the long lists come after.
-      this.buildActionRequiredSection(ctx, health, clusters),
+      this.buildActionRequiredSection(ctx, health, clusters, verdict),
       this.buildModuleAnalytics(ctx),
       this.buildAccountCapacitySection(capacityView),
       this.buildRerunSummarySection(ctx.rerun),
       this.buildTrendSection(ctx, testAnchors),
       this.buildFlakiestTestsSection(ctx, testAnchors),
-      this.buildSlowTestsSection(ctx),
-      this.buildModuleSlowestTestsSection(ctx),
-      this.buildJobStatsSection(ctx),
       this.buildFlakyTestsSection(ctx, flakyCards),
       this.buildPassedOnRerunSection(ctx, rerunCards),
-      this.buildSkippedTestsSection(ctx),
       this.buildFailureClustersSection(clusters, ctx.knownIssuesUrl, ctx.rerun, ctx.buildUrl, failedCards, ctx.env),
-      this.buildBackgroundErrorsSection(ctx.miscErrors),
       this.buildFieldConfigResetSection(ctx.fieldConfigReset, ctx.env),
-      this.buildEnvironmentInfoBlock(ctx),
-      this.buildCiCdInfoBlock(ctx),
+      // Tier 3 (2026-11-26): ONE quiet "Technical details" block at the bottom
+      this.buildTechnicalDetails([
+        this.buildJobStatsSection(ctx),
+        this.buildSlowTestsSection(ctx),
+        this.buildModuleSlowestTestsSection(ctx),
+        this.buildBackgroundErrorsSection(ctx.miscErrors),
+        this.buildSkippedTestsSection(ctx),
+        this.buildEnvironmentInfoBlock(ctx),
+        this.buildCiCdInfoBlock(ctx),
+      ]),
       this.buildCtaButtons(ctx),
       this.buildFooter(ctx),
     ].join('');
+    const aired = EmailTemplate.addAir(body);
 
     // Styles (2026-11-25): progressive enhancement only; every visual has an inline fallback for clients that strip <style>. Dark mode: the email is
     // designed light and keeps its own light surfaces (the older rules painted the page dark while the text stayed dark-on-dark); clients that
@@ -482,14 +488,16 @@ export class EmailTemplate {
 <meta name="supported-color-schemes" content="light">
 <style>
   @media only screen and (max-width: 480px) {
-    .kpi { display: inline-block !important; width: 44% !important; box-sizing: border-box; vertical-align: top; }
+    .kpi { display: inline-block !important; width: 44% !important; box-sizing: border-box; vertical-align: top; min-height: 98px; }
     td[style*="28px"] { padding-left: 16px !important; padding-right: 16px !important; }
     table { width: 100% !important; max-width: 100% !important; }
     table.lt { width: auto !important; }
     .donut { width: 110px !important; height: 110px !important; }
     .col { display: block !important; width: 100% !important; padding: 0 0 12px !important; box-sizing: border-box; }
     .mh { display: none !important; }
-    table.am th, table.am td { padding: 3px 1px !important; font-size: 9px !important; }
+    table.am th, table.am td { padding: 4px 2px !important; font-size: 10px !important; }
+    table.am th { font-size: 9px !important; }
+    table.am .mp { width: 24px !important; }
     .wr { white-space: normal !important; }
     td, div, a { overflow-wrap: break-word; }
     a { overflow-wrap: anywhere; }
@@ -519,7 +527,7 @@ export class EmailTemplate {
      width. Confirmed acceptable — this is what the old template already did,
      unconditionally, in every client including Outlook desktop. -->
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" class="email-bg" style="background:#ffffff;width:100%;table-layout:fixed;">
-${body}
+${aired}
 </table>
 </td></tr>
 </table>
@@ -553,53 +561,85 @@ ${body}
 
   // ===================== Masthead + status =====================
 
-  // WHY: rendered as the very first thing in the email, above the masthead —
-  // a stale report undermines trust in every number below it, so it must be
-  // seen before anything else, not buried after the Executive Summary.
-  // Renders nothing when freshness data isn't available (e.g. a caller that
-  // hasn't wired NotificationService.checkReportFreshness()) or isn't stale.
-  private buildFreshnessWarning(freshness: ReportFreshness | undefined): string {
-    if (!freshness?.isStale) return '';
-    const hours = Math.round(freshness.ageMs / 3_600_000);
-    const ageLabel = hours >= 24 ? `${Math.round(hours / 24)} ${nounFor(Math.round(hours / 24), 'day')}` : `${hours} ${nounFor(hours, 'hour')}`;
-    return `
-<tr><td style="background:${FAIL};padding:12px 28px;text-align:center;">
-  <span style="font-size:13px;font-weight:700;color:#ffffff;">⚠ STALE REPORT — this data is ${ageLabel} old (threshold: ${freshness.thresholdHours}h), not from a fresh run. Investigate why fresh results weren't available before treating this as current.</span>
-</td></tr>`;
-  }
-
-  // WHY first in the email, above even the stale-report warning (2026-10-08):
-  // every count below understates the run, so this must be read before them.
-  // Renders nothing unless fewer shard reports than expected were merged.
-  private buildIncompleteRunBanner(completeness: ShardCompleteness | null | undefined): string {
-    if (!isIncompleteRun(completeness)) return '';
-    const missing = completeness.expected - completeness.reported;
-    // WHY (2026-11-24, sandbox 45420781016): when the renew-session job failed, every test job was SKIPPED (nothing crashed or hung);
-    // the cause comes from shard-completeness.json / renew-session-failed.json via NotificationService.
-    if (completeness.cause?.startsWith('renew-session')) {
-      const why = completeness.cause.replace(/^renew-session:\s*/, 'The renew-session job did not succeed: ');
-      return `
-<tr><td id="section-incomplete-run" style="background:${FAIL};padding:14px 28px;text-align:center;">
-  <div style="font-size:14px;font-weight:700;color:#ffffff;">Incomplete run: ${completeness.reported} of ${completeness.expected} shards reported — no test job started</div>
-  <div style="font-size:12px;color:#ffffff;margin-top:4px;">${this.esc(why)} The test jobs need that job, so all ${missing} were skipped, not crashed. Nothing below is a pass.</div>
-</td></tr>`;
+  /**
+   * ONE box of warnings (2026-11-26), one per line with an icon: an incomplete run, a scoped run, a stale report, then the account capacity warnings. They
+   * used to be separate full-width banners above the masthead and under the verdict. A stale report undermines every number below it, so the box sits
+   * directly under the verdict and the Result lines. Renders nothing when there is nothing to warn about.
+   */
+  private buildTopWarnings(
+    ctx: EmailContext,
+    view: CapacityView,
+    greenRun: boolean
+  ): string {
+    const completeness = ctx.shardCompleteness;
+    const lines: Array<{ id?: string; icon: string; red: boolean; html: string }> = [];
+    if (isIncompleteRun(completeness)) {
+      const missing = completeness.expected - completeness.reported;
+      // renew-session: every test job was SKIPPED (nothing crashed or hung); the cause comes from shard-completeness.json / renew-session-failed.json
+      if (completeness.cause?.startsWith('renew-session')) {
+        const why = completeness.cause.replace(/^renew-session:\s*/, 'The renew-session job did not succeed: ');
+        lines.push({ id: 'section-incomplete-run', icon: '🚫', red: true, html: `<strong>Incomplete run: ${completeness.reported} of ${completeness.expected} shards reported — no test job started</strong><br>${this.esc(why)} The test jobs need that job, so all ${missing} were skipped, not crashed. Nothing below is a pass.` });
+      } else {
+        lines.push({ id: 'section-incomplete-run', icon: '🚫', red: true, html: `<strong>Incomplete run: ${completeness.reported} of ${completeness.expected} shards reported</strong><br>${missing} ${nounFor(missing, 'shard')} never uploaded a report (job crashed, hung or was cancelled). Totals, pass rate and health below cover only the shards that reported — this is not a pass. Check the run's job list.` });
+      }
     }
+    if (isScopedRun(completeness)) {
+      lines.push({ id: 'section-scoped-run', icon: '🔎', red: false, html: `<strong>Partial run — scoped test build: ${this.esc(completeness.scoped)}</strong><br>Only the selected part of the suite ran. These totals are not a full-suite result.` });
+    }
+    const freshness = ctx.reportFreshness;
+    if (freshness?.isStale) {
+      const hours = Math.round(freshness.ageMs / 3_600_000);
+      const ageLabel = hours >= 24 ? `${Math.round(hours / 24)} ${nounFor(Math.round(hours / 24), 'day')}` : `${hours} ${nounFor(hours, 'hour')}`;
+      lines.push({ icon: '⚠️', red: true, html: `<strong>STALE REPORT</strong> — this data is ${ageLabel} old (threshold: ${freshness.thresholdHours}h), not from a fresh run. Investigate why fresh results were not produced.` });
+    }
+    const capacityRed = view.warnings.some((w) => w.colour === 'red');
+    const capacity = view.warnings.length === 0 ? '' : `<div id="section-capacity-warnings" style="margin-top:${lines.length > 0 ? '10' : '0'}px;">
+    ${greenRun ? `<div style="font-size:10.5px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:${SLATE};margin-bottom:3px;">${CAPACITY_GREEN_LABEL}</div>` : ''}<div style="font-size:12.5px;font-weight:700;color:${capacityRed ? FAIL : WARN};">Account capacity ${capacityRed ? 'needs action' : 'warning'}</div>
+    ${view.warnings.map((w) => `<div style="font-size:12px;color:${w.colour === 'red' ? FAIL : WARN};margin-top:3px;">${w.colour === 'red' ? '🚫' : '⚠️'} ${this.esc(w.text)}</div>`).join('')}
+  </div>`;
+    if (lines.length === 0 && capacity === '') return '';
+    const red = capacityRed || lines.some((l) => l.red);
+    const rows = lines
+      .map((l, k) => `<div${l.id ? ` id="${l.id}"` : ''} style="font-size:12px;color:${INK};line-height:1.5;${k > 0 ? `margin-top:8px;padding-top:8px;border-top:1px solid ${red ? FAIL_BORDER : WARN_BORDER};` : ''}">${l.icon} ${l.html}</div>`)
+      .join('');
     return `
-<tr><td id="section-incomplete-run" style="background:${FAIL};padding:14px 28px;text-align:center;">
-  <div style="font-size:14px;font-weight:700;color:#ffffff;">Incomplete run: ${completeness.reported} of ${completeness.expected} shards reported</div>
-  <div style="font-size:12px;color:#ffffff;margin-top:4px;">${missing} ${nounFor(missing, 'shard')} never uploaded a report (job crashed, hung or was cancelled). Totals, pass rate and health below cover only the shards that reported — this is not a pass. Check the run's job list.</div>
+<tr id="section-top-warnings"><td style="padding:14px 28px 0;">
+  <div style="background:${red ? FAIL_BG : WARN_BG};border:1px solid ${red ? FAIL_BORDER : WARN_BORDER};border-radius:6px;padding:12px 16px;">${rows}${capacity}</div>
 </td></tr>`;
   }
 
-  // Renders nothing unless Jenkins marked the run scoped (SHARDED_TEST with TEST_GREP /
-  // FF_ENTITIES): every count below covers only the selected part of the suite.
-  private buildScopedRunBanner(completeness: ShardCompleteness | null | undefined): string {
-    if (!isScopedRun(completeness)) return '';
+  /**
+   * The bottom tier (2026-11-26): CI job stats with Load signals, Slowest tests (overall and by module), Background errors, Skipped tests, Environment and
+   * CI/CD links, in ONE block with a quiet style: smaller text, grey headings, thin dividers instead of boxes. Every section keeps its content and id.
+   */
+  private buildTechnicalDetails(sections: string[]): string {
+    const inner = sections.join('');
+    if (inner.trim() === '') return '';
+    const quiet = inner
+      .replace(/border:1px solid #[0-9A-Fa-f]{6};(?:background:#[0-9A-Fa-f]{6};)?border-radius:6px;padding:1[46]px(?: 16px)?;/g, `border-top:1px solid #EDF0F3;padding:12px 0 4px;`)
+      .replace(/font-size:12\.5px;/g, 'font-size:11.5px;')
+      .replace(/font-size:12px;/g, 'font-size:11px;')
+      .replace(/font-size:11\.5px;color/g, 'font-size:10.5px;color');
     return `
-<tr><td id="section-scoped-run" style="background:${WARN};padding:12px 28px;text-align:center;">
-  <div style="font-size:13px;font-weight:700;color:#ffffff;">Partial run — scoped test build: ${this.esc(completeness.scoped)}</div>
-  <div style="font-size:12px;color:#ffffff;margin-top:4px;">Only the selected part of the suite ran. These totals are not a full-suite result.</div>
-</td></tr>`;
+<tr id="section-technical-details"><td style="padding:28px 28px 0;">
+  <div style="border-top:1px solid ${BORDER};padding-top:14px;">
+    <div style="font-size:10.5px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:${MUTED};">Technical details</div>
+    <div style="font-size:10.5px;color:${MUTED};margin-top:2px;">For whoever investigates: CI jobs and load signals, slowest tests, background errors, skipped tests, environment and links.</div>
+  </div>
+</td></tr>${quiet}`;
+  }
+
+  /** More air (2026-11-26): 28 px between sections, 9 to 10 px row padding in tables, a thin divider under every section heading. The Module Analytics table keeps the reference's own paddings. */
+  private static addAir(html: string): string {
+    return html
+      .replace(/padding:8px 28px;/g, 'padding:14px 28px;')
+      .replace(/padding:6px 0 6px 12px;/g, 'padding:10px 0 10px 12px;')
+      .replace(/padding:6px 0 6px 10px;/g, 'padding:10px 0 10px 10px;')
+      .replace(/padding:6px 0;/g, 'padding:10px 0;')
+      .replace(/padding:5px 8px 5px 0;/g, 'padding:9px 8px 9px 0;')
+      .replace(/padding:5px 0 5px 8px;/g, 'padding:9px 0 9px 8px;')
+      .replace(/padding:5px 8px;/g, 'padding:9px 8px;')
+      .replace(/(font-size:10\.5px;font-weight:700;letter-spacing:0\.08em;text-transform:uppercase;color:#[0-9A-Fa-f]{6};)margin-bottom:\d+px;/g, '$1padding-bottom:6px;border-bottom:1px solid #EDF0F3;margin-bottom:12px;');
   }
 
   private buildMasthead(ctx: EmailContext, health: HealthScore): string {
@@ -640,6 +680,7 @@ ${body}
     'environment-suspected': 'environment',
     'application-bug-suspected': 'application',
     'test-or-code-suspected': 'test/code',
+    'known-bug-fixed': 'known bug fixed: remove test.fail()',
     flaky: 'flaky',
     unclassified: 'unclassified',
   };
@@ -648,7 +689,7 @@ ${body}
   // a second verdict — the status banner above stays the only red/amber/green element about the run's outcome.
   private causeBadge(cause: FailureDetail['cause']): string {
     if (!cause) return '';
-    const suspected = cause.label !== 'unclassified' && cause.label !== 'flaky';
+    const suspected = cause.label !== 'unclassified' && cause.label !== 'flaky' && cause.label !== 'known-bug-fixed';
     const text = `${suspected ? 'suspected: ' : ''}${EmailTemplate.CAUSE_LABEL_TEXT[cause.label]}`;
     const color = suspected ? ACCENT : SLATE;
     return `<span style="display:inline-block;font-size:9.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;background:#ffffff;color:${color};border:1px solid ${suspected ? '#C9D2F5' : BORDER};border-radius:3px;padding:1px 6px;margin-left:4px;">${this.esc(text)}</span>`;
@@ -662,7 +703,7 @@ ${body}
 
   // Returns '' when there is nothing to show (same convention as buildIncompleteRunBanner()). Sits directly under the
   // status banner and does not touch it: the verdict above is unchanged by anything here.
-  private buildCauseBanner(summary: CauseSummary | undefined): string {
+  private buildCauseBanner(summary: CauseSummary | undefined, quiet: boolean): string {
     const d = summary?.dominant;
     if (!d) return '';
     // WHY dated and labelled: the observation is a one-off manual probe stored in the registry, not something this
@@ -673,10 +714,19 @@ ${body}
       : '';
     const split = splitText(d.failedCount, d.retryCount, d.rerunCount);
 
+    const title = `Likely environment problem: ${d.count} of ${d.total} failed or flaky tests share the signature “${this.esc(d.title)}” (${this.esc(split)}) — see ${this.kiLinked(this.esc(d.kiRef))}`;
+    const detail = `A suspected cause only — the run status above is unchanged and every failure is still listed below. Of the ${d.total}: ${this.esc(splitText(d.failedTotal, d.retryTotal, d.rerunTotal))}. A flaky test (${d.rerunTotal > 0 ? 'passed on retry or recovered on rerun' : 'passed on retry'}) counts here because its failing attempt matched. Signature registered ${this.esc(d.added)}.`;
+    if (quiet) {
+      return `
+<tr><td id="section-suspected-environment" style="padding:6px 28px 0;">
+  <div style="font-size:11px;color:${SLATE};"><strong style="color:${INK};">Note:</strong> ${title}. Nothing failed in the end, so this does not change the verdict. ${detail}</div>
+  ${ask}
+</td></tr>`;
+    }
     return `
 <tr><td id="section-suspected-environment" style="background:#EEF1FF;padding:12px 28px;border-bottom:1px solid #C9D2F5;">
-  <div style="font-size:13px;font-weight:700;color:${INK};">Likely environment problem: ${d.count} of ${d.total} failed or flaky tests share the signature “${this.esc(d.title)}” (${this.esc(split)}) — see ${this.kiLinked(this.esc(d.kiRef))}</div>
-  <div style="font-size:12px;color:${SLATE};margin-top:4px;">A suspected cause only — the run status above is unchanged and every failure is still listed below. Of the ${d.total}: ${this.esc(splitText(d.failedTotal, d.retryTotal, d.rerunTotal))}. A flaky test (${d.rerunTotal > 0 ? 'passed on retry or recovered on rerun' : 'passed on retry'}) counts here because its failing attempt matched. Signature registered ${this.esc(d.added)}.</div>
+  <div style="font-size:13px;font-weight:700;color:${INK};">${title}</div>
+  <div style="font-size:12px;color:${SLATE};margin-top:4px;">${detail}</div>
   ${ask}
 </td></tr>`;
   }
@@ -698,7 +748,7 @@ ${body}
     const heading = plural(summary.total, 'test') + ' that did not pass first time';
     const failedPart =
       summary.failedTotal > 0
-        ? `of the ${summary.failedTotal} still failing, ${c['environment-suspected']} environment, ${c['application-bug-suspected']} application, ${c['test-or-code-suspected']} test/code, ${c.unclassified} unclassified`
+        ? `of the ${summary.failedTotal} still failing, ${c['environment-suspected']} environment, ${c['application-bug-suspected']} application, ${c['test-or-code-suspected']} test/code, ${c.unclassified} unclassified${c['known-bug-fixed'] > 0 ? `, ${c['known-bug-fixed']} known bug fixed (remove test.fail())` : ''}`
         : 'none is still failing';
     const retryPart = groups.length > 0 ? `; ${groups.join(', ')}` : '';
     return `
@@ -807,7 +857,7 @@ ${body}
     if (afterRetry + afterRerun + ranOnly > 0) {
       // plain words (2026-11-25): "1 passed on its retry and 1 only on the rerun", not "1 after an in-job retry (flaky) and 1 after the rerun"
       const parts = [afterRetry > 0 ? `${afterRetry} passed on ${afterRetry === 1 ? 'its' : 'their'} retry` : '', afterRerun > 0 ? `${afterRerun} ${afterRetry > 0 ? '' : 'passed '}only on the rerun` : '', ranOnly > 0 ? `${ranOnly} that did not run in the first run, only on the rerun` : ''].filter(Boolean);
-      sentences.push(`${report.finalPassed} of ${report.total} tests passed in the end: ${parts.join(' and ')} — not clean the first time.`);
+      sentences.push(`${report.finalPassed} of ${report.total} ${nounFor(report.total, 'test')} passed in the end: ${parts.join(' and ')} — not clean the first time.`);
     }
     if (drift?.occurred) {
       sentences.push(
@@ -973,19 +1023,6 @@ ${body}
   private static readonly ENTITY_LABELS: Record<string, string> = { LEAD: 'Leads', DEAL: 'Deals', CONTACT: 'Contacts', COMPANY: 'Companies', TASK: 'Tasks', CALL: 'Call logs', QUOTATION: 'Quotations', MEETING: 'Meetings', NOTE: 'Notes' };
 
   /** The warnings of the account's capacity, near the top: yellow rows for a warning, red for none left or an unexpected plan or a passed renewal. Nothing when there is none. */
-  private buildCapacityWarnings(view: CapacityView): string {
-    if (view.warnings.length === 0) return '';
-    const red = view.warnings.some((w) => w.colour === 'red');
-    const lines = view.warnings
-      .map((w) => `<div style="font-size:12px;color:${w.colour === 'red' ? FAIL : WARN};margin-top:2px;">${w.colour === 'red' ? '🚫' : '⚠️'} ${this.esc(w.text)}</div>`)
-      .join('');
-    return `
-<tr><td id="section-capacity-warnings" style="background:${red ? FAIL_BG : WARN_BG};padding:10px 28px;border-bottom:1px solid ${red ? FAIL_BORDER : WARN_BORDER};">
-  <div style="font-size:13px;font-weight:700;color:${red ? FAIL : WARN};">Account capacity ${red ? 'needs action' : 'warning'}</div>
-  ${lines}
-</td></tr>`;
-  }
-
   private capacityColours(c: 'green' | 'yellow' | 'red'): { bar: string; text: string; bg: string } {
     return c === 'red' ? { bar: FAIL, text: FAIL, bg: FAIL_BG } : c === 'yellow' ? { bar: RETRY.bg, text: WARN, bg: WARN_BG } : { bar: SUCCESS, text: SUCCESS, bg: SUCCESS_BG };
   }
@@ -1086,11 +1123,11 @@ ${body}
     // nonzero" convention.
     // Rerun shard attempts are counted in the tile too (each rerun result is one more result of its test), so the
     // tile and the rerun section's "(N in-job retries)" (the rerun shard's own retry budget) are told apart here.
+    // Said in tests, plainly (2026-11-26, build #242: "1 genuine, 3 swept" and "from failed/flaky tests" were unexplained).
     const retriesSubtext = [
-      report.retriesFromRerun > 0 ? `${report.retriesFromRerun} from the rerun, ${report.totalRetries - report.retriesFromRerun} from retries` : '',
-      report.retriesFromCleanSweeps > 0
-        ? `${report.retriesFromNonCleanTests} from failed/flaky tests, ${report.retriesFromCleanSweeps} from tests that passed every attempt but were swept into another test's serial-block retry`
-        : '',
+      report.testsNeedingRetry > 0 ? `${report.testsNeedingRetry} ${report.testsNeedingRetry === 1 ? 'test needed a retry' : 'tests needed a retry'}` : '',
+      report.testsSweptByRetry > 0 ? `${report.testsSweptByRetry} ${report.testsSweptByRetry === 1 ? 'other re-ran only because it shares' : 'others re-ran only because they share'} a serial block with a test that did` : '',
+      report.retriesFromRerun > 0 ? `the rerun added ${report.retriesFromRerun} ${report.retriesFromRerun === 1 ? 'attempt' : 'attempts'}` : '',
     ]
       .filter(Boolean)
       .join('; ') || undefined;
@@ -1124,7 +1161,9 @@ ${body}
         subtext: report.firstRun.flaky > 0 || report.recoveredOnRerun > 0 ? `passed on a retry (inside Passed)${report.recoveredOnRerun > 0 ? `; +${report.recoveredOnRerun} passed only on the rerun` : ''}` : undefined,
       },
       { value: this.formatDuration(report.duration), label: 'Duration' },
-      { value: String(report.modules.length), label: 'Modules' },
+      // one per module AND type: the same count as the rows of the Module Analytics table
+      // one per module name, UI and RBAC together: the same count as the rows of the Module Analytics table
+      { value: String(new Set(report.modules.map((m) => m.name)).size), label: 'Modules' },
       {
         value: String(report.totalRetries),
         label: 'Retries',
@@ -1292,12 +1331,13 @@ ${body}
 
   private kpiRow(
     tiles: Array<{ value: string; label: string; variant?: 'neutral' | 'success' | 'fail' | 'warn' | 'muted'; subtext?: string; anchor?: string }>,
-    columns = tiles.length
+    columns = tiles.length,
+    quiet = false
   ): string {
     const widthPct = Math.floor(100 / columns);
     // a short last row keeps the grid's column width: the missing tiles are empty cells
     const filler = '<td style="padding:0;"></td>'.repeat(Math.max(0, columns - tiles.length));
-    return `<tr>${tiles.map((t) => this.kpiTile(t.value, t.label, t.variant ?? 'neutral', t.subtext, widthPct, t.anchor)).join('')}${filler}</tr>`;
+    return `<tr>${tiles.map((t) => this.kpiTile(t.value, t.label, t.variant ?? 'neutral', t.subtext, widthPct, t.anchor, quiet)).join('')}${filler}</tr>`;
   }
 
   // WHY anchor is a best-effort <a> wrapper, not the only way to find the
@@ -1313,7 +1353,8 @@ ${body}
     tileVariant: 'neutral' | 'success' | 'fail' | 'warn' | 'muted',
     subtext: string | undefined,
     widthPct: number,
-    anchor?: string
+    anchor?: string,
+    quiet = false
   ): string {
     // Solid colour-filled tiles (2026-11-25): big white number, small label, one line of subtext. One semantic system: green passed, amber
     // retry / rerun / flaky / skipped, red failed, blue information (totals, durations, counts), grey = zero or not applicable (a problem tile
@@ -1328,13 +1369,17 @@ ${body}
     else if (tileVariant === 'success') [fill, text] = [SUCCESS, '#ffffff'];
     else if (tileVariant === 'fail') [fill, text] = [FAIL, '#ffffff'];
     else if (tileVariant === 'warn') [fill, text] = [RETRY.bg, RETRY.text];
-    const dark = text.toLowerCase() === '#ffffff'; // white text: the subtext keeps the light tone of the .ts class
+    // quiet tiles (the Technical details block): soft tints, a smaller number, grey text; the same colour meaning (red = a problem, blue = information, grey = nothing)
+    if (quiet) {
+      [fill, text] = grey || tileVariant === 'muted' ? [CANVAS_TINT, SLATE] : tileVariant === 'fail' ? [FAIL_BG, FAIL] : tileVariant === 'success' ? [SUCCESS_BG, SUCCESS] : tileVariant === 'warn' ? [WARN_BG, WARN] : ['#EFF3FE', ACCENT];
+    }
+    const dark = !quiet && text.toLowerCase() === '#ffffff'; // white text: the subtext keeps the light tone of the .ts class
     const valueHtml = anchor ? `<a href="${this.escAttr(anchor)}" style="color:${text};text-decoration:none;">${this.esc(value)}</a>` : this.esc(value);
     return `
-  <td style="width:${widthPct}%;background:${fill};border:3px solid #ffffff;border-radius:10px;padding:12px 4px 10px;text-align:center;color:${text};" class="kpi">
-    <div class="tv" style="font-size:22px;font-weight:700;">${valueHtml}</div>
-    <div class="tl" style="font-size:9px;">${this.esc(label)}</div>
-    ${subtext ? `<div class="ts" style="font-size:10px;${dark ? '' : `color:${text};`}">${subtext.replace(/color:#[0-9A-Fa-f]{6};?/g, '')}</div>` : ''}
+  <td style="width:${widthPct}%;background:${fill};border:3px solid #ffffff;border-radius:10px;padding:${quiet ? '8px 4px 6px' : '12px 4px 10px'};${quiet ? '' : 'height:62px;'}text-align:center;color:${text};" class="kpi">
+    <div class="tv" style="font-size:${quiet ? '15' : '22'}px;font-weight:700;">${valueHtml}</div>
+    <div class="tl" style="font-size:${quiet ? '8.5' : '9'}px;${quiet ? `color:${SLATE};` : ''}">${this.esc(label)}</div>
+    ${subtext ? `<div class="ts" style="font-size:${quiet ? '9.5' : '10'}px;${dark ? '' : `color:${quiet ? SLATE : text};`}">${subtext.replace(/color:#[0-9A-Fa-f]{6};?/g, '')}</div>` : ''}
   </td>`;
   }
 
@@ -1413,7 +1458,7 @@ ${body}
 
     const deltaLine = delta
       ? delta.previousRun === null
-        ? `<div style="font-size:12px;color:${SLATE};">No prior run to compare — this is the first recorded run for this environment.</div>`
+        ? `<div style="font-size:12px;color:${SLATE};">No earlier run with the same branch and test selection to compare with, so no change is shown.</div>`
         : `<div style="font-size:12.5px;color:${INK};">
              <strong>Δ vs previous run</strong> (build ${this.mono(`#${delta.previousRun.buildNumber}`)}):
              <div style="padding:2px 0;">${this.deltaSubtext(delta.passedDelta, '', 'passed')}</div>
@@ -1438,8 +1483,8 @@ ${body}
                .map((i) => {
                  const anchor = testAnchors.get(i.title);
                  const titleHtml = anchor
-                   ? `<a href="${this.escAttr(`#${anchor}`)}" style="color:#6B5300;font-weight:600;">${this.esc(i.title)}</a>`
-                   : this.esc(i.title);
+                   ? `<a href="${this.escAttr(`#${anchor}`)}" style="color:#6B5300;font-weight:600;">${this.esc(normalizeTestTitle(i.title))}</a>`
+                   : this.esc(normalizeTestTitle(i.title));
                  return `<div style="font-size:11.5px;color:#6B5300;padding:2px 0;">${titleHtml} — ${i.countInLastNRuns} of last ${i.ofLastNRuns} runs</div>`;
                })
                .join('')}
@@ -1506,10 +1551,10 @@ ${body}
     const rows = flaky
       .map((i) => {
         const anchor = testAnchors.get(i.title);
-        const title = anchor ? `<a href="${this.escAttr(`#${anchor}`)}" style="color:${INK};">${this.esc(this.truncate(i.title, 90))}</a>` : this.esc(this.truncate(i.title, 90));
+        const title = anchor ? `<a href="${this.escAttr(`#${anchor}`)}" style="color:${INK};">${this.esc(this.truncate(normalizeTestTitle(i.title), 90))}</a>` : this.esc(this.truncate(normalizeTestTitle(i.title), 90));
         const ratio = i.countInLastNRuns / i.ofLastNRuns;
         const level = ratio > 0.5 ? ['high risk', FAIL] : ratio > 0.2 ? ['medium risk', WARN] : ['low risk', SLATE];
-        return `<tr style="border-bottom:1px solid ${CANVAS_TINT};"><td style="padding:4px 0;font-size:11.5px;color:${INK};">${title}</td><td style="padding:4px 8px;font-size:11.5px;font-weight:700;color:${INK};white-space:nowrap;">${i.countInLastNRuns} of ${i.ofLastNRuns} runs</td><td style="padding:4px 8px;font-size:10.5px;font-weight:700;color:${level[1]};white-space:nowrap;">${level[0]}</td><td style="padding:4px 0 4px 8px;font-size:10.5px;color:${SLATE};white-space:nowrap;">${inThisRun.has(i.title) ? 'flaky in this run too' : 'passed clean in this run'}</td></tr>`;
+        return `<tr style="border-bottom:1px solid ${CANVAS_TINT};"><td style="padding:8px 0;font-size:11.5px;color:${INK};">${title}</td><td style="padding:8px 8px;font-size:11.5px;font-weight:700;color:${INK};white-space:nowrap;">${i.countInLastNRuns} of ${i.ofLastNRuns} runs</td><td style="padding:8px 8px;font-size:10.5px;font-weight:700;color:${level[1]};white-space:nowrap;">${level[0]}</td><td class="mh" style="padding:8px 0 8px 8px;font-size:10.5px;color:${SLATE};white-space:nowrap;">${inThisRun.has(i.title) ? 'flaky in this run too' : 'passed clean in this run'}</td></tr>`;
       })
       .join('');
     return `
@@ -1524,190 +1569,85 @@ ${body}
 
   // ===================== Module analytics (incl. Test Type Split caption) =====================
 
+  /**
+   * Module Analytics, the layout of the reference email of build #225 with one change (2026-11-26): ONE flat table, ONE row per module (UI and RBAC
+   * summed, no Type column), alphabetical. Columns Module | Pass | Flaky | Fail | Progress | Retries | Trend, in that order (check:scenarios compares
+   * them with the reference). Pass = passed first time, Flaky = passed on a retry, Fail = failed in the end; a test that passed only on the rerun, a
+   * skipped test and a test the run did not select are said in the Trend text, so Pass + Flaky + Fail + those = the module's tests. A row with a flaky,
+   * failed or retried test is tinted (amber, red when something failed) and its Trend says "unstable this run: N of M".
+   */
   private buildModuleAnalytics(ctx: EmailContext): string {
     const { report } = ctx;
     const trendByKey = new Map((ctx.moduleTrend ?? []).map((m) => [`${m.type}:${m.name}`, m]));
-    // WHY a separate lookup, not merged into trendByKey (2026-09-29, Phase 3
-    // item 5): the two answer different questions — see ModuleStabilityTrend's
-    // own WHY comment in RunHistory.ts. Rendered as a second, smaller line
-    // under the existing single-run arrow rather than a whole new table,
-    // per the "extend the existing mechanism, don't build parallel" note.
-    const stabilityByKey = new Map((ctx.moduleStabilityTrend ?? []).map((m) => [`${m.type}:${m.name}`, m]));
-
-    const scored = report.modules
-      .map((m) => ({
-        ...m,
-        score: (m.total > 0 ? (m.passed / m.total) * 100 : 0) - m.failed * 10 - m.flaky * 5,
-      }))
-      .sort((a, b) => b.score - a.score);
-
-    // Size (commit 2, 2026-11-25): a module whose tests all passed first time, with no worsening trend, is one name in a footer line instead of
-    // a 700-byte row; every module with something to say keeps its full row. The numbers in the footer are the same as in the rows above.
-    const isQuiet = (m: (typeof scored)[number]): boolean => {
-      const trend = trendByKey.get(`${m.type}:${m.name}`);
-      const stability = stabilityByKey.get(`${m.type}:${m.name}`);
-      return m.failed === 0 && m.firstRun.failed === 0 && m.firstRun.flaky === 0 && m.passedOnRerun === 0 && m.flaky === 0 && m.totalRetries === 0 && trend?.direction !== 'worsening' && stability?.direction !== 'worsening';
-    };
-    // Every module with something to say keeps its full row; every module, with or without news, is also in the all-modules table below.
-    const withNews = scored.filter((m) => !isQuiet(m)).sort((a, b) => b.score - a.score);
-    const rows = withNews
+    const baseline = isIncompleteRun(ctx.shardCompleteness) || isScopedRun(ctx.shardCompleteness) ? null : ctx.suiteBaseline ?? null;
+    const ROW_FAIL = '#FFF5F4';
+    const ROW_RETRY = '#FFFCE8';
+    type Sum = { name: string; total: number; pass: number; flaky: number; rerun: number; failed: number; failedFirst: number; skipped: number; retries: number; sides: string[] };
+    const byName = new Map<string, Sum>();
+    for (const m of report.modules) {
+      const e = byName.get(m.name) ?? { name: m.name, total: 0, pass: 0, flaky: 0, rerun: 0, failed: 0, failedFirst: 0, skipped: 0, retries: 0, sides: [] };
+      e.total += m.total; e.pass += m.firstRun.passed; e.flaky += m.firstRun.flaky; e.rerun += m.passedOnlyOnRerun; e.failed += m.failed; e.failedFirst += m.firstRun.failed;
+      e.skipped += m.skipped; e.retries += m.totalRetries; e.sides.push(m.type);
+      byName.set(m.name, e);
+    }
+    const mods = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+    const rows = mods
       .map((m) => {
-        // Pass = the FINAL outcome (second amendment of ADR 0015, 2026-11-24): clean + after an in-job retry + after the rerun. The tests
-        // that needed a retry or the rerun are counted INSIDE it and said so under the number.
-        const finalPassed = m.passed + m.flaky;
-        const needed = m.flaky + m.passedOnRerun;
-        const passRate = m.total > 0 ? Math.round((finalPassed / m.total) * 100) : 0;
-        const barColor = m.failed > 0 ? FAIL : needed > 0 ? WARN : SUCCESS;
-        const typeStyle =
-          m.type === 'UI'
-            ? `background:#EFF3FE;color:${ACCENT};`
-            : m.type === 'RBAC'
-              ? `background:${SUCCESS_BG};color:${SUCCESS};`
-              : `background:${CANVAS_TINT};color:${SLATE};`;
-        const trend = trendByKey.get(`${m.type}:${m.name}`);
-        // WHY words next to every glyph (2026-11-24, item 21 started here): "▼" alone says nothing without the colour.
-        // "vs last run" is the single comparison with the previous comparable run; "no history yet" / "new module" stay
-        // distinct from a real "same", as before.
+        const share = m.total > 0 ? Math.round((m.pass / m.total) * 100) : 0;
+        const barColor = m.failed > 0 ? FAIL : m.flaky + m.rerun > 0 ? WARN : SUCCESS;
+        const tint = m.failed > 0 ? ROW_FAIL : m.flaky > 0 || m.rerun > 0 || m.retries > 0 ? ROW_RETRY : '';
+        const bg = tint ? `background:${tint};` : '';
+        // the trend of the module: worse when either side is worse, better when one is better and none worse
+        const dirs = m.sides.map((t) => trendByKey.get(`${t}:${m.name}`)?.direction);
+        const known = dirs.some((d) => d !== undefined);
         const trendGlyph = !ctx.hasHistoryEverExisted
           ? `<span style="color:${MUTED};font-size:10px;">no history yet</span>`
-          : !trend
+          : !known
             ? `<span style="color:${MUTED};font-size:10px;">new module</span>`
-            : trend.direction === 'improving'
-              ? `<span style="color:${SUCCESS};">▲ better than last run</span>`
-              : trend.direction === 'worsening'
-                ? `<span style="color:${FAIL};">▼ worse than last run</span>`
-                : `<span style="color:${MUTED};">same</span>`;
-        // WHY two separate lines in the stability column (2026-11-24, build #235: Meetings RBAC with 3 of 12 tests unstable
-        // read "– stable (4% unstable / last 10)"): the badge is the direction of the last N runs averaged, so one bad run
-        // is diluted into "stable". This run's own instability (the FIRST run's failed + flaky, before the rerun) comes
-        // first, in words, and the rolling window follows under its own label.
-        const unstableNow = m.firstRun.failed + m.firstRun.flaky;
-        const thisRun =
-          unstableNow > 0
-            ? `<div style="font-size:10px;font-weight:700;color:${m.firstRun.failed > 0 ? FAIL : WARN};">unstable this run: ${unstableNow} of ${m.total} (${[m.firstRun.failed > 0 ? `${m.firstRun.failed} failed first` : '', m.firstRun.flaky > 0 ? `${m.firstRun.flaky} flaky` : ''].filter(Boolean).join(', ')})</div>`
-            : `<div style="font-size:10px;color:${MUTED};">clean this run</div>`;
-        const stability = stabilityByKey.get(`${m.type}:${m.name}`);
-        const stabilityBadge =
-          !stability || stability.direction === 'insufficient-data'
-            ? ''
-            : `<div style="font-size:9px;margin-top:2px;color:${
-                stability.direction === 'worsening' ? FAIL : stability.direction === 'improving' ? SUCCESS : MUTED
-              };">last ${stability.runsConsidered} runs: ${stability.failRate + stability.flakyRate}% unstable, ${
-                stability.direction === 'worsening' ? 'getting worse' : stability.direction === 'improving' ? 'getting better' : 'no clear trend'
-              }</div>`;
-        const neededNote =
-          needed > 0
-            ? `<div style="font-size:9px;font-weight:400;margin-top:2px;"><a href="#section-flaky-tests" style="color:${WARN};text-decoration:none;">${needed} needed a retry or rerun</a></div>`
-            : '';
-        const failedCell = m.failed > 0
-          ? `<a href="#section-failed-tests" style="color:${FAIL};text-decoration:none;">${m.failed}</a>`
-          : String(m.failed);
-        // WHY this cell exists (2026-09-29, Phase 3 item 4a): see
-        // ModuleStats.totalRetries' own WHY comment — a per-module retry
-        // count, honestly split the same way the whole-run KPI tile already
-        // is, so a reader can tell which module is actually driving the
-        // run's total retries rather than only seeing one aggregate number.
-        // Rendered as "–" when zero (matches this table's other zero-value
-        // conventions), a plain count when every retry there is genuine, or
-        // a count plus a small swept-count annotation when any exist —
-        // mirrors buildKpiDashboard()'s retriesSubtext shape exactly.
-        const retriesCell =
-          m.totalRetries === 0
-            ? `<span style="color:${MUTED};">–</span>`
-            : `<span style="color:${WARN};font-weight:700;">${m.totalRetries}</span>${
-                m.retriesFromCleanSweeps > 0
-                  ? `<div style="font-size:9px;color:${MUTED};margin-top:2px;">${m.retriesFromNonCleanTests} genuine, ${m.retriesFromCleanSweeps} swept</div>`
-                  : ''
-              }`;
-        return `<tr style="border-bottom:1px solid ${CANVAS_TINT};">
+            : dirs.includes('worsening')
+              ? `<span style="color:${FAIL};font-size:10px;">▼ worse than last run</span>`
+              : dirs.includes('improving')
+                ? `<span style="color:${SUCCESS};font-size:10px;">▲ better than last run</span>`
+                : `<span style="color:${MUTED};font-size:10px;">same</span>`;
+        const unstable = m.failedFirst + m.flaky;
+        const full = m.sides.reduce((n, t) => n + (baseline?.[`${t}:${m.name}`] ?? 0), 0);
+        const notSelected = baseline ? Math.max(0, full - m.total) : 0;
+        const extras = [m.rerun > 0 ? `${m.rerun} on rerun` : '', m.skipped > 0 ? `${m.skipped} skipped` : '', notSelected > 0 ? `${notSelected} of ${m.total + notSelected} not selected` : ''].filter(Boolean);
+        const trendCell =
+          trendGlyph +
+          (unstable > 0 ? `<div style="font-size:10px;font-weight:700;color:${m.failedFirst > 0 ? FAIL : WARN};margin-top:2px;">unstable this run: ${unstable} of ${m.total}</div>` : '') +
+          (extras.length > 0 ? `<div style="font-size:10px;color:${MUTED};margin-top:2px;">${extras.join(', ')}</div>` : '');
+        const flakyCell = m.flaky > 0 ? `<a href="#section-flaky-tests" style="color:${WARN};text-decoration:none;">${m.flaky}</a>` : '0';
+        // a tinted row keeps a border colour of its own: compactStyles()'s zebra rule matches the plain one and would paint over the tint
+        return `<tr style="border-bottom:1px solid ${tint ? '#EAEEF2' : CANVAS_TINT};${bg}">
         <td style="padding:8px;font-size:12px;color:${INK};font-weight:500;">${this.esc(m.name)}</td>
-        <td style="padding:8px;" class="mh"><span style="${typeStyle}padding:2px 6px;border-radius:4px;font-size:10px;font-weight:700;">${m.type}</span></td>
-        <td style="padding:8px;text-align:center;font-size:12px;color:${SUCCESS};font-weight:700;">${finalPassed}<div style="font-size:9px;font-weight:400;color:${barColor};">${passRate}% of ${m.total}</div>${neededNote}</td>
-        <td style="padding:8px;text-align:center;font-size:12px;color:${m.failed > 0 ? FAIL : MUTED};font-weight:${m.failed > 0 ? '700' : '400'};">${failedCell}</td>
-        <td style="padding:8px;text-align:center;font-size:12px;">${retriesCell}</td>
-        <td style="padding:8px;text-align:center;font-size:11px;" class="mh">${trendGlyph}</td>
-        <td style="padding:8px;text-align:left;">${thisRun}${stabilityBadge}</td>
-      </tr>`;
+        <td style="padding:8px;text-align:center;font-size:12px;color:${SUCCESS};font-weight:700;">${m.pass}</td>
+        <td style="padding:8px;text-align:center;font-size:12px;color:${m.flaky > 0 ? WARN : MUTED};font-weight:${m.flaky > 0 ? '700' : '400'};">${flakyCell}</td>
+        <td style="padding:8px;text-align:center;font-size:12px;color:${m.failed > 0 ? FAIL : MUTED};font-weight:${m.failed > 0 ? '700' : '400'};">${m.failed}</td>
+        <td class="mp" style="padding:8px;width:70px;"><div style="background:${CANVAS_TINT};border-radius:4px;height:6px;"><div style="background:${barColor};width:${share}%;height:6px;border-radius:4px;"></div></div></td>
+        <td style="padding:8px;text-align:center;font-size:12px;color:${m.retries === 0 ? MUTED : WARN};${m.retries === 0 ? '' : 'font-weight:700;'}">${m.retries === 0 ? '–' : m.retries}</td>
+        <td style="padding:8px;text-align:center;">${trendCell}</td>
+      </tr>`.replace(/>\s+</g, '><');
       })
       .join('');
-
     return `
 <tr><td id="section-module-analytics" style="padding:8px 28px;">
   <div style="font-size:10.5px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:${MUTED};margin-bottom:4px;">Module Analytics</div>
-  <div style="font-size:11px;color:${SLATE};margin-bottom:8px;">${report.total} tests · ${report.uiCount} UI · ${report.rbacCount} RBAC — ranked by health (best first)</div>
+  <div style="font-size:11px;color:${SLATE};margin-bottom:8px;">${pluralize(report.total, 'test')}, ${pluralize(byName.size, 'module')}</div>
   ${this.buildDevEquivalentRunNote(ctx.suiteDrift)}
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">
+  <table id="all-modules" class="am" role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">
     <tr style="background:${CANVAS_TINT};">
       <th style="padding:6px 8px;text-align:left;font-size:11px;color:${SLATE};font-weight:600;">Module</th>
-      <th style="padding:6px 8px;text-align:left;font-size:11px;color:${SLATE};font-weight:600;" class="mh">Type</th>
-      <th style="padding:6px 8px;text-align:center;font-size:11px;color:${SUCCESS};font-weight:600;">Pass (final)</th>
+      <th style="padding:6px 8px;text-align:center;font-size:11px;color:${SUCCESS};font-weight:600;">Pass</th>
+      <th style="padding:6px 8px;text-align:center;font-size:11px;color:${WARN};font-weight:600;">Flaky</th>
       <th style="padding:6px 8px;text-align:center;font-size:11px;color:${FAIL};font-weight:600;">Fail</th>
+      <th class="mp" style="padding:6px 8px;text-align:left;font-size:11px;color:${SLATE};font-weight:600;">Progress</th>
       <th style="padding:6px 8px;text-align:center;font-size:11px;color:${SLATE};font-weight:600;">Retries</th>
-      <th style="padding:6px 8px;text-align:center;font-size:11px;color:${SLATE};font-weight:600;" class="mh">vs last run</th>
-      <th style="padding:6px 8px;text-align:left;font-size:11px;color:${SLATE};font-weight:600;">Stability</th>
+      <th style="padding:6px 8px;text-align:center;font-size:11px;color:${SLATE};font-weight:600;">Trend</th>
     </tr>
     ${rows}
   </table>
-  ${this.buildAllModulesTable(report, stabilityByKey)}
 </td></tr>`;
-  }
-
-  /**
-   * Every module, compactly (E6, 2026-11-25): one row per entity (Leads, Deals, "Leads — Field Limits", ...) with UI and RBAC side by side, each side
-   * Tests | First time | Retry | Rerun | Failed | Skipped. A cell with something in it is highlighted: retry and rerun yellow, failed red, skipped slate;
-   * a zero is grey. The rows with a problem come first, the others alphabetically. Per side the five outcomes add up to Tests (check:scenarios). The last
-   * cell of a side is the module's stability over the last runs (main's "stable (x% unstable / last N)"): the unstable rate, with "worse" / "better" in words.
-   */
-  private buildAllModulesTable(report: ParsedReport, stabilityByKey: Map<string, { direction: string; runsConsidered: number; failRate: number; flakyRate: number }>): string {
-    type Side = { total: number; first: number; retry: number; rerun: number; failed: number; skipped: number };
-    const side = (m: ModuleStats): Side => ({ total: m.total, first: m.firstRun.passed, retry: m.firstRun.flaky, rerun: m.passedOnlyOnRerun, failed: m.failed, skipped: m.skipped });
-    const byName = new Map<string, { UI?: Side; RBAC?: Side }>();
-    for (const m of report.modules) {
-      const e = byName.get(m.name) ?? {};
-      if (m.type === 'UI') e.UI = side(m);
-      else if (m.type === 'RBAC') e.RBAC = side(m);
-      byName.set(m.name, e);
-    }
-    const problem = (e: { UI?: Side; RBAC?: Side }): number => [e.UI, e.RBAC].reduce((n, x) => n + (x ? x.failed * 1000 + x.retry + x.rerun : 0), 0);
-    const names = [...byName.keys()].sort((a, b) => problem(byName.get(b)!) - problem(byName.get(a)!) || a.localeCompare(b));
-    const td = (n: number, kind: 'tests' | 'first' | 'retry' | 'rerun' | 'failed' | 'skipped', hide = false): string => {
-      const cls = `${hide ? 'mh ' : ''}`.trim();
-      const base = 'padding:3px 4px;text-align:center;font-size:11px;';
-      let style = `${base}color:${MUTED};`;
-      if (n > 0) {
-        style =
-          kind === 'retry' || kind === 'rerun' ? `${base}font-weight:700;background:${RETRY.bg};color:${RETRY.text};`
-          : kind === 'failed' ? `${base}font-weight:700;background:${FAIL_BG};color:${FAIL};`
-          : kind === 'skipped' ? `${base}font-weight:700;background:${CANVAS_TINT};color:${SLATE};`
-          : `${base}color:${INK};`;
-      }
-      return `<td style="${style}"${cls ? ` class="${cls}"` : ''}>${n}</td>`;
-    };
-    const stab = (type: 'UI' | 'RBAC', name: string): string => {
-      const st = stabilityByKey.get(`${type}:${name}`);
-      if (!st || st.direction === 'insufficient-data') return `<td style="padding:3px 4px;text-align:center;font-size:10px;color:${MUTED};" class="mh">–</td>`;
-      const rate = st.failRate + st.flakyRate;
-      const word = st.direction === 'worsening' ? ' worse' : st.direction === 'improving' ? ' better' : '';
-      const color = st.direction === 'worsening' ? FAIL : st.direction === 'improving' ? SUCCESS : MUTED;
-      return `<td style="padding:3px 4px;text-align:center;font-size:10px;color:${color};" class="mh">${rate}%${word}</td>`;
-    };
-    const cells = (x: Side | undefined, type: 'UI' | 'RBAC', name: string): string =>
-      x
-        ? td(x.total, 'tests', true) + td(x.first, 'first') + td(x.retry, 'retry') + td(x.rerun, 'rerun') + td(x.failed, 'failed') + td(x.skipped, 'skipped', true) + stab(type, name)
-        : `<td colspan="7" style="padding:3px 4px;text-align:center;font-size:11px;color:${MUTED};">–</td>`;
-    const th = (t: string, hide = false): string => `<th style="padding:2px 4px;text-align:center;font-size:9.5px;color:${SLATE};font-weight:600;"${hide ? ' class="mh"' : ''}>${t}</th>`;
-    const group = `${th('Tests', true)}${th('First')}${th('Retry')}${th('Rerun')}${th('Failed')}${th('Skip', true)}${th('Unstable, last runs', true)}`;
-    const rows = names
-      .map((n) => {
-        const e = byName.get(n)!;
-        return `<tr style="border-bottom:1px solid ${CANVAS_TINT};"><td style="padding:3px 4px;font-size:11.5px;color:${INK};">${this.esc(n)}</td>${cells(e.UI, 'UI', n)}${cells(e.RBAC, 'RBAC', n)}</tr>`;
-      })
-      .join('');
-    return `<div id="all-modules" style="font-size:10.5px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:${MUTED};margin:14px 0 4px;">All ${report.modules.length} modules, UI and RBAC side by side</div>
- <table class="am" role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">
-    <tr><th rowspan="2" style="padding:2px 4px;text-align:left;font-size:10px;color:${SLATE};font-weight:600;">Module</th><th colspan="7" style="padding:2px 4px;text-align:center;font-size:10px;color:${ACCENT};font-weight:700;border-bottom:2px solid ${ACCENT};">UI</th><th colspan="7" style="padding:2px 4px;text-align:center;font-size:10px;color:${SUCCESS};font-weight:700;border-bottom:2px solid ${SUCCESS};">RBAC</th></tr>
-    <tr>${group}${group}</tr>${rows}
-  </table>`;
   }
 
   // ===================== Slowest tests =====================
@@ -1727,9 +1667,9 @@ ${body}
               : `<span style="color:${SLATE};">${this.formatDurationDelta(trend.diffMs ?? 0)} vs last seen</span>`;
         return `
       <tr style="border-bottom:1px solid ${CANVAS_TINT};">
-        <td style="padding:6px 0;font-size:12px;color:${INK};">${this.esc(t.title)}</td>
-        <td style="padding:6px 0;text-align:right;font-size:12px;color:${SLATE};font-weight:600;white-space:nowrap;">${this.mono(this.formatDuration(t.duration))}</td>
-        <td style="padding:6px 0 6px 12px;font-size:11px;white-space:nowrap;" class="wr">${trendCell}</td>
+        <td style="padding:6px 0;font-size:12px;color:${INK};">${this.esc(normalizeTestTitle(t.title))}</td>
+        <td style="padding:6px 0;width:70px;text-align:right;font-size:12px;color:${SLATE};font-weight:600;white-space:nowrap;">${this.mono(this.formatDuration(t.duration))}</td>
+        <td style="padding:6px 0 6px 12px;width:270px;font-size:11px;white-space:nowrap;" class="wr">${trendCell}</td>
       </tr>`;
       })
       .join('');
@@ -1769,7 +1709,7 @@ ${body}
               ? `background:${SUCCESS_BG};color:${SUCCESS};`
               : `background:${CANVAS_TINT};color:${SLATE};`;
         const rows = m.slowestTests
-          .map((t: TestResult) => `<tr><td style="padding:3px 0 3px 12px;">${this.esc(this.truncate(t.title, 60))}</td><td style="text-align:right;color:${SLATE};font-weight:600;white-space:nowrap;font-family:${MONO_FONT};">${this.formatDuration(t.duration)}</td></tr>`)
+          .map((t: TestResult) => `<tr><td style="padding:3px 0 3px 12px;">${this.esc(this.truncate(normalizeTestTitle(t.title), 60))}</td><td style="text-align:right;color:${SLATE};font-weight:600;white-space:nowrap;font-family:${MONO_FONT};">${this.formatDuration(t.duration)}</td></tr>`)
           .join('');
         return `
       <tr>
@@ -1876,13 +1816,13 @@ ${body}
         ? ''
         : !hasAnyRecovery
           ? `
-    <div style="font-size:11px;color:${SLATE};margin-top:12px;"><strong style="color:${INK};">Load signals:</strong> no 429 pages, HTTP 429 API answers, error-boundary screens or globalSetup retries were recorded in any of the ${recoveryRows.length} test jobs.</div>`
+    <div style="font-size:11px;color:${SLATE};margin-top:12px;"><strong style="color:${INK};">Load signals:</strong> no 429 pages, HTTP 429 API answers, error-boundary screens or login (setup) retries were recorded in any of the ${recoveryRows.length} test jobs.</div>`
           : `
     <div style="font-size:10.5px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:${MUTED};margin:14px 0 2px;">Load Signals by Job</div>
     <div style="font-size:11px;color:${SLATE};margin-bottom:8px;">${
       hasAnyRecovery
         ? 'Times the app showed its 429 page / "Something is broken" error screen, answered a Kylas API call with HTTP 429 (real throttling; third-party 429s, such as Sentry telemetry sent by the app, are counted apart as noise, not rate limiting of our tests), and globalSetup transient retries, per test job — lined up against how many test jobs were running at once (times in IST). "Failed" = the retried action threw again after recovery.'
-        : 'No 429 pages, HTTP 429 API answers, error-boundary screens or globalSetup retries were recorded in any shard this run (counted: the 429 and error pages a wait ran into, every API response with status 429, and globalSetup retries).'
+        : 'No 429 pages, HTTP 429 API answers, error-boundary screens or login (setup) retries were recorded in any shard this run (counted: the 429 and error pages a wait ran into, every API response with status 429, and login (setup) retries).'
     }</div>
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
       <tr style="border-bottom:1px solid ${BORDER};">
@@ -1957,7 +1897,7 @@ ${body}
         <td style="padding:8px 0;">
           <div style="font-size:12px;color:${INK};margin-bottom:2px;">
             <span style="${typeStyle}padding:1px 5px;border-radius:3px;font-size:9.5px;font-weight:700;margin-right:6px;">${name}</span>
-            ${this.esc(t.title)}
+            ${this.esc(normalizeTestTitle(t.title))}
           </div>
           <div style="font-size:11px;padding-left:2px;">${reason}</div>
         </td>
@@ -2074,7 +2014,7 @@ ${body}
 
     return `
         <div id="${this.escAttr(d.anchorId)}" style="border-left:3px solid ${accentColor};background:#ffffff;padding:10px 12px;margin-bottom:10px;border-radius:0 4px 4px 0;border-top:1px solid ${CANVAS_TINT};border-right:1px solid ${CANVAS_TINT};border-bottom:1px solid ${CANVAS_TINT};">
-          ${showTitle ? `<div style="font-size:12.5px;font-weight:700;color:${INK};margin-bottom:4px;">${this.esc(d.test.title)}</div>` : ''}
+          ${showTitle ? `<div style="font-size:12.5px;font-weight:700;color:${INK};margin-bottom:4px;">${this.esc(normalizeTestTitle(d.test.title))}</div>` : ''}
           <div style="margin-bottom:6px;">${this.categoryBadge(d.category)}${this.regressionBadge(d.regressionStatus, d.chronicRatio)}${this.causeBadge(d.cause)}</div>
           ${this.rerunCommand(env, d.test) ? '' : `<div style="font-size:10.5px;color:${SLATE};margin-bottom:4px;">${this.esc(d.test.file.split('/').pop() || '')}</div>`}
           <div style="font-size:12.5px;font-weight:600;line-height:1.45;color:${accentColor};font-family:${MONO_FONT};white-space:pre-wrap;word-break:break-word;">${this.esc(this.errorMessageOnly(d.primaryError))}</div>
@@ -2135,9 +2075,9 @@ ${body}
     const label = (t: string, color: string): string => `<td style="padding:5px 8px;font-size:12px;color:${color};font-weight:600;">${t}</td>`;
     return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0">
       <tr>${th('', 'left')}${th('First run')}${th('Final result')}</tr>
-      <tr>${label('Passed', SUCCESS)}${cell(String(f.passed))}${cell(`${a.passed}${f.flaky + passedOnRerun + ranOnly > 0 ? ` <span style="font-weight:400;font-size:10.5px;color:${SLATE};">(${[f.flaky > 0 ? `${f.flaky} after a retry` : '', passedOnRerun > 0 ? `${passedOnRerun} after the rerun` : '', ranOnly > 0 ? `${ranOnly} ran only on rerun` : ''].filter(Boolean).join(', ')})</span>` : ''}`)}</tr>
+      <tr>${label('Passed', SUCCESS)}${cell(String(f.passed))}${cell(`${a.passed}${f.flaky + passedOnRerun + ranOnly > 0 ? ` <div style="font-weight:400;font-size:10.5px;color:${SLATE};">(${[f.flaky > 0 ? `${f.flaky} after a retry` : '', passedOnRerun > 0 ? `${passedOnRerun} after the rerun` : '', ranOnly > 0 ? `${ranOnly} ran only on rerun` : ''].filter(Boolean).join(', ')})</div>` : ''}`)}</tr>
       <tr>${label('Failed', FAIL)}${cell(String(f.failed))}${cell(String(a.failed), a.failed > 0 ? FAIL : INK)}</tr>
-      <tr>${label('Flaky', WARN)}${cell(String(f.flaky))}${cell(`${a.flaky}${f.flaky > 0 ? ` <span style="font-weight:400;font-size:10.5px;color:${SLATE};">(the ${f.flaky} ended Passed)</span>` : ''}`, a.flaky > 0 ? WARN : INK)}</tr>
+      <tr>${label('Flaky', WARN)}${cell(String(f.flaky))}${cell(`${a.flaky}${f.flaky > 0 ? ` <div style="font-weight:400;font-size:10.5px;color:${SLATE};">(the ${f.flaky} ended Passed)</div>` : ''}`, a.flaky > 0 ? WARN : INK)}</tr>
       ${f.total !== undefined && a.total !== undefined ? `<tr>${label('Skipped', MUTED)}${cell(String(f.skipped ?? 0), MUTED)}${cell(String(a.skipped ?? 0), MUTED)}</tr>
       <tr>${label('Did not run', MUTED)}${cell(String(f.didNotRun ?? 0), MUTED)}${cell(String(a.didNotRun ?? 0), MUTED)}</tr>
       <tr>${label('Total', INK)}${cell(String(f.total))}${cell(String(a.total))}</tr>` : ''}
@@ -2152,8 +2092,8 @@ ${body}
     return `<div style="font-size:11.5px;color:${SLATE};margin-top:${marginTop}px;">${[...byReason]
       .map(([reason, titles]) => {
         const why = this.notRerunWhy(reason, titles.length);
-        if (titles.length === 1) return `<div style="margin-top:3px;">${this.esc(this.truncate(titles[0], 90))} was not rerun: ${this.esc(why)}.</div>`;
-        const shown = titles.slice(0, 5).map((t) => this.esc(this.truncate(t, 90))).join('; ');
+        if (titles.length === 1) return `<div style="margin-top:3px;">${this.esc(this.truncate(normalizeTestTitle(titles[0]), 90))} was not rerun: ${this.esc(why)}.</div>`;
+        const shown = titles.slice(0, 5).map((t) => this.esc(this.truncate(normalizeTestTitle(t), 90))).join('; ');
         return `<div style="margin-top:3px;">${titles.length} tests were not rerun: ${this.esc(why)} (${shown}${titles.length > 5 ? ` and ${titles.length - 5} more` : ''}).</div>`;
       })
       .join('')}</div>`;
@@ -2211,9 +2151,9 @@ ${body}
       .map(
         (r) => `
       <tr style="border-bottom:1px solid ${BORDER};">
-        <td style="padding:5px 8px 5px 0;font-size:11.5px;color:${INK};">${this.esc(r.title)}<div style="font-size:10px;color:${MUTED};">${this.esc(r.file.split('/').pop() ?? r.file)}${r.reason ? ` &middot; ${this.esc(r.reason)}` : ''}</div></td>
-        <td style="padding:5px 8px;font-size:11.5px;color:${SLATE};white-space:nowrap;">${this.esc(FIRST_LABEL[r.first])}</td>
-        <td style="padding:5px 8px;font-size:11.5px;color:${SLATE};white-space:nowrap;">${this.esc(RERUN_LABEL[r.rerun])}</td>
+        <td style="padding:5px 8px 5px 0;font-size:11.5px;color:${INK};">${this.esc(normalizeTestTitle(r.title))}<div style="font-size:10px;color:${MUTED};">${this.esc(r.file.split('/').pop() ?? r.file)}${r.reason ? ` &middot; ${this.esc(r.reason)}` : ''}</div></td>
+        <td class="mh" style="padding:5px 8px;font-size:11.5px;color:${SLATE};white-space:nowrap;">${this.esc(FIRST_LABEL[r.first])}</td>
+        <td class="mh" style="padding:5px 8px;font-size:11.5px;color:${SLATE};white-space:nowrap;">${this.esc(RERUN_LABEL[r.rerun])}</td>
         <td style="padding:5px 0 5px 8px;font-size:11.5px;white-space:nowrap;">${this.pill(this.finalLabel(r), this.rerunColor(r.final))}</td>
       </tr>`
       )
@@ -2221,7 +2161,7 @@ ${body}
     const testTable =
       rerun.rows.length > 0
         ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0">
-      <tr>${th('Test', 'left')}${th('First run', 'left')}${th('Rerun', 'left')}${th('Final', 'left')}</tr>${rows}
+      <tr>${th('Test', 'left')}${th('First run', 'left').replace('<th ', '<th class="mh" ')}${th('Rerun', 'left').replace('<th ', '<th class="mh" ')}${th('Final', 'left')}</tr>${rows}
     </table>`
         : '';
     const excluded = this.notRerunHtml(rerun);
@@ -2318,11 +2258,11 @@ ${body}
         const detailHtml = detail ? this.buildFailureDetailCard(detail, ctx.knownIssuesUrl, WARN, rerunRows, ctx.env, false) : '';
         return `
       <tr${detail ? ` id="${this.escAttr(detail.anchorId)}"` : ''} style="border-bottom:1px solid ${WARN_BORDER};">
-        <td style="padding:6px 0;font-size:12px;color:${INK};">${this.esc(t.title)}${this.rerunTestLine(rerunRows?.get(rerunRowKey(t.file, t.title)))}</td>
-        <td style="padding:6px 0;text-align:right;font-size:11px;color:${WARN};font-weight:600;white-space:nowrap;">${t.retries} ${t.retries === 1 ? 'retry' : 'retries'}</td>
-        <td style="padding:6px 0 6px 10px;font-size:11px;color:${riskColor};font-weight:700;white-space:nowrap;">${risk} risk</td>
-        <td style="padding:6px 0 6px 10px;font-size:10.5px;color:${SLATE};">${this.esc(history)}</td>
-        <td style="padding:6px 0 6px 10px;font-size:10px;color:${MUTED};">${t.tracePath ? '' : 'no trace captured'}</td>
+        <td style="padding:6px 0;font-size:12px;color:${INK};">${this.esc(normalizeTestTitle(t.title))}${this.rerunTestLine(rerunRows?.get(rerunRowKey(t.file, t.title)))}</td>
+        <td style="padding:6px 0;width:70px;text-align:right;font-size:11px;color:${WARN};font-weight:600;white-space:nowrap;">${t.retries} ${t.retries === 1 ? 'retry' : 'retries'}</td>
+        <td style="padding:6px 0 6px 10px;width:70px;font-size:11px;color:${riskColor};font-weight:700;white-space:nowrap;">${risk} risk</td>
+        <td class="mh" style="padding:6px 0 6px 10px;width:130px;font-size:10.5px;color:${SLATE};">${this.esc(history)}</td>
+        <td class="mh" style="padding:6px 0 6px 10px;font-size:10px;color:${MUTED};">${t.tracePath ? '' : 'no trace captured'}</td>
       </tr>
       ${detailHtml ? `<tr><td colspan="5" style="padding:0 0 8px;">${detailHtml}</td></tr>` : ''}`;
       })
@@ -2362,7 +2302,7 @@ ${body}
         const sameCause = c.details.slice(shown.length);
         const sameCauseHtml =
           sameCause.length > 0
-            ? `<div style="font-size:11px;color:${SLATE};margin-top:2px;">Same cause, ${sameCause.length} more test${sameCause.length === 1 ? '' : 's'}:${sameCause.map((d) => `<div style="padding:2px 0;">${this.esc(this.truncate(d.test.title, 80))}${this.rerunTestLine(rerunRows?.get(rerunRowKey(d.test.file, d.test.title)))}${this.rerunCommandHtml(env, d.test)}</div>`).join('')}${sameCause.length > 20 ? `<div>and ${sameCause.length - 20} more</div>` : ''}</div>`
+            ? `<div style="font-size:11px;color:${SLATE};margin-top:2px;">Same cause, ${sameCause.length} more test${sameCause.length === 1 ? '' : 's'}:${sameCause.map((d) => `<div style="padding:2px 0;">${this.esc(this.truncate(normalizeTestTitle(d.test.title), 80))}${this.rerunTestLine(rerunRows?.get(rerunRowKey(d.test.file, d.test.title)))}${this.rerunCommandHtml(env, d.test)}</div>`).join('')}${sameCause.length > 20 ? `<div>and ${sameCause.length - 20} more</div>` : ''}</div>`
             : '';
         // WHY the category badge/header is now unconditional (2026-08-24,
         // item 8/2 fix): it used to render ONLY for clusters with 2+ tests —
@@ -2475,7 +2415,7 @@ ${body}
       { value: String(miscErrors.unexpectedErrors), label: 'Unexpected', variant: 'fail', subtext: [unexpectedApp > 0 ? `${unexpectedApp} app-level` : '', unexpectedInfra > 0 ? `${unexpectedInfra} infra-level (5xx)` : ''].filter(Boolean).join(', ') || undefined },
       { value: String(miscErrors.expectedRbacErrors), label: 'Expected RBAC', variant: 'neutral' },
       { value: String(noiseCount), label: 'Known noise', variant: 'muted', subtext: noiseCount > 0 ? 'known background noise' : undefined },
-    ])}</table>
+    ], 3, true)}</table>
     ${this.segmentedBar(
       [
         { label: 'Unexpected', value: miscErrors.unexpectedErrors, color: FAIL },
@@ -2499,7 +2439,7 @@ ${body}
 
   // ===================== Action required =====================
 
-  private buildActionRequiredSection(ctx: EmailContext, health: HealthScore, clusters: EnrichedCluster[]): string {
+  private buildActionRequiredSection(ctx: EmailContext, health: HealthScore, clusters: EnrichedCluster[], verdict: VerdictResult): string {
     const items: Array<{ text: string; priority: 'high' | 'medium' | 'low'; anchor?: string }> = [];
 
     if (ctx.suiteDrift?.occurred) {
@@ -2547,6 +2487,15 @@ ${body}
       items.push({ text: `Review ${regressions.length} ${nounFor(regressions.length, 'test')} with a performance regression — see Slowest Tests section.`, priority: 'low' });
     }
 
+    // a blocked or empty run is never "clean" (scenario matrix, 2026-11-26: the verdict said BLOCKED and this box said "this run is clean")
+    if (items.length === 0 && verdict.verdict !== 'clear') {
+      return `
+<tr><td id="section-action-required" style="padding:8px 28px;">
+  <div style="border:1px solid ${verdict.bannerTone === 'warning' ? WARN_BORDER : FAIL_BORDER};background:${verdict.bannerTone === 'warning' ? WARN_BG : FAIL_BG};border-radius:6px;padding:14px 16px;">
+    <div style="font-size:12.5px;font-weight:700;color:${verdict.bannerTone === 'warning' ? WARN : FAIL};">Action required — ${this.esc(verdict.headline)}</div>
+  </div>
+</td></tr>`;
+    }
     if (items.length === 0) {
       return `
 <tr><td id="section-action-required" style="padding:8px 28px;">
