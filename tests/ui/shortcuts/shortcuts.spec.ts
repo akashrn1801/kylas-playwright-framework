@@ -1,4 +1,4 @@
-import { Page } from '@playwright/test';
+import { Browser, Page } from '@playwright/test';
 import { test, expect } from '../../../src/fixtures/index';
 import { ShortcutsPage, ChordModifier } from '../../../src/modules/shortcuts/ShortcutsPage';
 import { decideShortcutsRun, detectShortcutsFeature } from '../../../src/modules/shortcuts/shortcutsFeature';
@@ -7,7 +7,7 @@ import { config, shortcutsMode } from '../../../config/config';
 import { logger } from '../../../src/utils/logger';
 import { shortcutsToken, withShortcutsLeads, ShortcutsLead } from '../../../src/modules/shortcuts/ShortcutsLeads';
 import { ShortcutsApi } from '../../../src/modules/shortcuts/ShortcutsApi';
-import { readSavedShortcutsValue } from '../../../src/modules/shortcuts/savedShortcutsState';
+import { readSavedShortcutsValue, newContextWithoutShortcutsEntry } from '../../../src/modules/shortcuts/savedShortcutsState';
 import { LeadApi } from '../../../src/utils/leadApi';
 import { waitForRecordSearchable } from '../../../src/utils/waitForRecordSearchable';
 
@@ -705,6 +705,96 @@ test.describe('Keyboard shortcuts (admin)', () => {
       await shortcuts.pressPaletteKey('Control+ ');
       await shortcuts.expectPaletteOpen();
       logger.success('KS10g passed');
+    });
+  });
+
+  // ── KS11: the Ctrl K intro dialog (clean state) ────────────────────────────────
+  // Every test builds its OWN context in memory from the saved admin state with the `kylas.keyboardShortcuts` entry removed
+  // (src/modules/shortcuts/savedShortcutsState.ts; the state file is never written), so the intro shows. The context's pop-up
+  // safety net is OFF (introPopupGuard: false, ADR 0020) and only raw page calls are used before the intro is answered: a
+  // BasePage click or navigation would dismiss it. Report A1 to A5, O1 to O5.
+  test.describe('Intro dialog (clean state)', () => {
+    test.use({ introPopupGuard: false });
+
+    // WHY a helper and not a fixture: the context must be closed by the test that built it, whatever happens in it.
+    async function withCleanAdminPage(browser: Browser, body: (shortcuts: ShortcutsPage, page: Page) => Promise<void>): Promise<void> {
+      const context = await newContextWithoutShortcutsEntry(browser, 'admin');
+      try {
+        const page = await context.newPage();
+        const shortcuts = new ShortcutsPage(page);
+        await shortcuts.openWithoutDismissal();
+        await shortcuts.expectIntroOpen();
+        await body(shortcuts, page);
+      } finally {
+        await context.close();
+      }
+    }
+
+    // ── KS11a ───────────────────────────────────────────────
+    // WHAT: with no seen-state the intro shows; "Maybe later" closes it, and it does not come back after a reload.
+    // WHY: report A1, A3, A4. The recorder is installed before the reload and counts every time the intro is put into the page;
+    //   Ctrl+K opening the palette is the positive control (Ctrl+K is ignored while the intro is open, report O6).
+    test('@regression KS11a admin: the intro shows, "Maybe later" closes it and it does not return after a reload', async ({ browser }) => {
+      await withCleanAdminPage(browser, async (shortcuts) => {
+        await shortcuts.clickIntroButton('Maybe later');
+        await shortcuts.expectIntroClosed();
+        await shortcuts.startIntroRecorder();
+        await shortcuts.reloadWithoutDismissal();
+        await shortcuts.waitReady();
+        await shortcuts.expectIntroNeverInserted();
+        await shortcuts.pressPaletteKey('Control+k');
+        await shortcuts.expectPaletteOpen();
+        logger.success('KS11a passed');
+      });
+    });
+
+    // ── KS11b ───────────────────────────────────────────────
+    // WHAT: Esc dismisses the intro, and nothing else opens.
+    // WHY: report O4 (Esc is the same as "Maybe later").
+    test('@regression KS11b admin: Esc dismisses the intro', async ({ browser }) => {
+      await withCleanAdminPage(browser, async (shortcuts) => {
+        await shortcuts.startAppearanceRecorder();
+        await shortcuts.pressKeyOnIntro('Escape');
+        await shortcuts.expectIntroClosed();
+        await shortcuts.expectAppearances({ palette: 0, sheet: 0 });
+        logger.success('KS11b passed');
+      });
+    });
+
+    // ── KS11c ───────────────────────────────────────────────
+    // WHAT: Enter on the intro activates its default button, "Try it now": the intro closes and the palette opens.
+    // WHY: report O1, O5.
+    test('@regression KS11c admin: Enter ("Try it now") opens the command palette', async ({ browser }) => {
+      await withCleanAdminPage(browser, async (shortcuts) => {
+        await shortcuts.pressKeyOnIntro('Enter');
+        await shortcuts.expectIntroClosed();
+        await shortcuts.expectPaletteOpen();
+        logger.success('KS11c passed');
+      });
+    });
+
+    // ── KS11d ───────────────────────────────────────────────
+    // WHAT: "See all shortcuts" closes the intro and opens the shortcut sheet.
+    // WHY: report O2.
+    test('@regression KS11d admin: "See all shortcuts" opens the shortcut sheet', async ({ browser }) => {
+      await withCleanAdminPage(browser, async (shortcuts) => {
+        await shortcuts.clickIntroButton('See all shortcuts');
+        await shortcuts.expectIntroClosed();
+        await shortcuts.expectSheetOpen();
+        logger.success('KS11d passed');
+      });
+    });
+
+    // ── KS11e ───────────────────────────────────────────────
+    // WHAT: "Shortcut settings" closes the intro and opens the sheet already on its settings view.
+    // WHY: report O3.
+    test('@regression KS11e admin: "Shortcut settings" opens the settings', async ({ browser }) => {
+      await withCleanAdminPage(browser, async (shortcuts) => {
+        await shortcuts.clickIntroButton('Shortcut settings');
+        await shortcuts.expectIntroClosed();
+        await shortcuts.expectSettingsViewOpen();
+        logger.success('KS11e passed');
+      });
     });
   });
 });

@@ -72,7 +72,7 @@
     "test:quotations:rbac": "playwright test tests/rbac/quotations.rbac.spec.ts --project=chromium && npm run notify",
     "test:productsAndServices": "playwright test tests/ui/productsAndServices/ tests/rbac/productsAndServices.rbac.spec.ts --project=chromium && npm run notify",
     "test:reports": "playwright test tests/ui/reports/ tests/rbac/reports.rbac.spec.ts --project=chromium && npm run notify",
-    "test:shortcuts": "playwright test tests/ui/shortcuts/ --project=chromium && npm run notify",
+    "test:shortcuts": "playwright test tests/ui/shortcuts/ tests/rbac/shortcuts/ --project=chromium && npm run notify",
     "sandbox:reset": "bash scripts/reset-sandbox.sh"
   },
   "keywords": [

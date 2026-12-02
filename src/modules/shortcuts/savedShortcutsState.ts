@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { Browser, BrowserContext } from '@playwright/test';
 import { config } from '../../../config/config';
 
 // WHY (2026-12-01, piece 4): the settings tests change the shortcut preferences (palette key, single-key, enable) in the TEST's
@@ -24,4 +25,25 @@ export function readSavedShortcutsValue(role: 'admin' | 'restricted'): string | 
     /* missing or unreadable file: treated as holding nothing */
   }
   return null;
+}
+
+type StorageStateObject = Exclude<NonNullable<NonNullable<Parameters<Browser['newContext']>[0]>['storageState']>, string>;
+type SavedState = {
+  cookies?: unknown[];
+  origins?: Array<{ origin?: string; localStorage?: Array<{ name: string; value: string }> }>;
+};
+
+/**
+ * WHY (2026-12-02, piece 5): the tests of the Ctrl K intro (KS11, KSR3) need a context that has NOT seen the intro, and the saved
+ * state files carry the user in `seen` (ADR 0020). This builds a context IN MEMORY from the saved state of `role` with the
+ * `kylas.keyboardShortcuts` entry removed (session and cookies kept). The state file is only read, never written; no safety net
+ * is installed, so the intro stays open until the test dismisses it. The caller closes the context.
+ */
+export async function newContextWithoutShortcutsEntry(browser: Browser, role: 'admin' | 'restricted'): Promise<BrowserContext> {
+  const file = path.join(__dirname, '../../auth/storageStates', config.env, `${role}.json`);
+  const state = JSON.parse(fs.readFileSync(file, 'utf8')) as SavedState;
+  for (const origin of state.origins ?? []) {
+    origin.localStorage = (origin.localStorage ?? []).filter((entry) => entry.name !== SHORTCUTS_KEY);
+  }
+  return browser.newContext({ storageState: state as StorageStateObject, viewport: { width: 1920, height: 1080 } });
 }

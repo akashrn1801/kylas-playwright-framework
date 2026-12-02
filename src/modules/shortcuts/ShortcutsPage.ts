@@ -29,6 +29,13 @@ export interface Appearances {
   palette: number;
   sheet: number;
 }
+export type IntroButton = 'Try it now' | 'See all shortcuts' | 'Maybe later' | 'Shortcut settings';
+const INTRO_BUTTON_SELECTORS: Record<IntroButton, string> = {
+  'Try it now': '.shortcuts-intro__primary',
+  'See all shortcuts': '.shortcuts-intro__secondary',
+  'Maybe later': '.shortcuts-intro__later',
+  'Shortcut settings': '.shortcuts-intro__link',
+};
 export type ChordKey = 'g' | 'c';
 export type ChordModifier = 'Control' | 'Alt' | 'Meta';
 
@@ -95,6 +102,7 @@ export class ShortcutsPage extends BasePage {
   private readonly paletteFooterSettings = (): Locator => this.palette().locator('button.command-palette__footer-link').filter({ hasText: 'Settings' });
   private readonly activeScopeChip = (): Locator => this.palette().locator('.command-palette__scope.active');
   private readonly introDialog = (): Locator => this.page.locator('[role="dialog"].shortcuts-intro');
+  private readonly introButton = (button: IntroButton): Locator => this.introDialog().locator(INTRO_BUTTON_SELECTORS[button]);
   // the settings selects are react-select: the control's input carries the id, the menu is rendered as a portal (report E3, E4)
   private readonly selectInput = (id: 'shortcut-palette-key' | 'shortcut-default-scope'): Locator => this.page.locator(`#${id}`);
   private readonly selectShownValue = (id: 'shortcut-palette-key' | 'shortcut-default-scope'): Locator =>
@@ -491,6 +499,57 @@ export class ShortcutsPage extends BasePage {
     });
   }
 
+  // ── The intro dialog itself (KS11, KSR3). Raw page calls only: no BasePage click or navigation, which would dismiss it. ──
+
+  /** Opens the page with a plain goto (BasePage.navigateTo would dismiss the intro). The intro shows a few seconds after load. */
+  async openWithoutDismissal(path = '/sales/leads/list'): Promise<void> {
+    logger.info(`Opening ${path} without dismissing the intro`);
+    await this.page.goto(`${config.appUrl}${path}`, { waitUntil: 'domcontentloaded' });
+  }
+
+  async clickIntroButton(button: IntroButton): Promise<void> {
+    logger.info(`Clicking "${button}" on the intro`);
+    await this.introButton(button).click({ timeout: config.timeouts.expect });
+  }
+
+  /** A key with the intro open (no body focus first: Enter activates the intro's focused default button, report O5). */
+  async pressKeyOnIntro(key: 'Enter' | 'Escape'): Promise<void> {
+    logger.info(`Pressing ${key} on the intro`);
+    await this.page.keyboard.press(key);
+  }
+
+  /**
+   * Records, from the start of every document this page loads (also after a reload), how often the intro dialog is put into the
+   * page. Install it BEFORE the reload; it proves the intro never came back, which a one-moment "hidden" check cannot.
+   */
+  async startIntroRecorder(): Promise<void> {
+    await this.page.addInitScript(() => {
+      const w = window as unknown as { __ksIntro?: number };
+      w.__ksIntro = 0;
+      const count = (): void => {
+        if (document.querySelector('.shortcuts-intro')) w.__ksIntro = (w.__ksIntro ?? 0) + 1;
+      };
+      new MutationObserver(count).observe(document, { childList: true, subtree: true });
+    });
+  }
+
+  /** The intro was never put into the page since the last load (needs startIntroRecorder()); -1 means no recorder in this document. */
+  async expectIntroNeverInserted(): Promise<void> {
+    await this.withSessionExpiryRecovery(() =>
+      expect
+        .poll(() => this.page.evaluate(() => (window as unknown as { __ksIntro?: number }).__ksIntro ?? -1), {
+          timeout: config.timeouts.expect,
+          message: 'times the intro dialog was inserted since the reload',
+        })
+        .toBe(0)
+    );
+  }
+
+  async reloadWithoutDismissal(): Promise<void> {
+    logger.info('Reloading the page');
+    await this.page.reload({ waitUntil: 'domcontentloaded' });
+  }
+
   async reloadAndWaitReady(): Promise<void> {
     logger.info('Reloading the page');
     await this.page.reload({ waitUntil: 'domcontentloaded' });
@@ -694,6 +753,20 @@ export class ShortcutsPage extends BasePage {
   async expectRecordRowIn(entity: string, text: string): Promise<void> {
     const row = this.recordRows(entity).filter({ hasText: text }).first();
     await this.withSessionExpiryRecovery(() => expect(row).toBeVisible({ timeout: config.timeouts.navigation }));
+  }
+
+  /**
+   * The Records group of `entity` holds exactly one row per entry of `texts`, in any order, each row containing its text. For
+   * "this search found only X": call it after the search answered and the expected row is visible (the rows render together).
+   */
+  async expectRecordRowsExactly(entity: string, texts: string[]): Promise<void> {
+    await this.withSessionExpiryRecovery(() =>
+      expect(this.recordRows(entity), `the ${entity} rows of the Records search`).toHaveCount(texts.length, { timeout: config.timeouts.expect })
+    );
+    const rows = await this.recordRows(entity).allInnerTexts();
+    for (const text of texts) {
+      expect(rows.filter((row) => row.includes(text)), `exactly one ${entity} row contains "${text}"`).toHaveLength(1);
+    }
   }
 
   async expectActiveOptionContains(text: string): Promise<void> {
