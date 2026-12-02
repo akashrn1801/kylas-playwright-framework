@@ -279,6 +279,13 @@ while IFS= read -r file; do
       TEST_PATHS="$TEST_PATHS tests/rbac/$module.rbac.spec.ts"
       echo "  + tests/rbac/$module.rbac.spec.ts" >&2
     fi
+
+    # A module whose RBAC tests sit in their own folder (tests/rbac/<module>/, e.g. billing, shortcuts)
+    # is selected like the flat file above. formFields has its own branch earlier and never gets here.
+    if [ -d "tests/rbac/$module" ]; then
+      TEST_PATHS="$TEST_PATHS tests/rbac/$module/"
+      echo "  + tests/rbac/$module/" >&2
+    fi
   done
 
 done <<< "$CHANGED_FILES"

@@ -5,7 +5,7 @@
 > **Size budget:** 6k chars (hard cap 60k)
 > **Last verified:** 2026-10-27 @ a9f5372
 
-Open problems are NOT here — see [../KNOWN_ISSUES_ACTIVE.md](../KNOWN_ISSUES_ACTIVE.md); the one exception is [watch-items.md](./watch-items.md), open items moved there verbatim to keep the active list small. Each topic file uses the incident template in [../CONTRIBUTING_TESTS.md](../CONTRIBUTING_TESTS.md#size-policy) (symptom, root cause, fix, revert, commit) and rotates by period at 70% of its budget.
+Open problems are NOT here — see [../KNOWN_ISSUES_ACTIVE.md](../KNOWN_ISSUES_ACTIVE.md); the exceptions are [watch-items.md](./watch-items.md) and [keyboard-shortcuts.md](./keyboard-shortcuts.md), open items moved there verbatim to keep the active list small. Each topic file uses the incident template in [../CONTRIBUTING_TESTS.md](../CONTRIBUTING_TESTS.md#size-policy) (symptom, root cause, fix, revert, commit) and rotates by period at 70% of its budget.
 
 | Topic file | Covers | Read when |
 |---|---|---|
@@ -20,5 +20,6 @@ Open problems are NOT here — see [../KNOWN_ISSUES_ACTIVE.md](../KNOWN_ISSUES_A
 | [dashboard-module.md](./dashboard-module.md) | dashlet wizard, disposable dashboards, primary dashboard rules | `DashboardPage`, dashboard specs |
 | [form-fields.md](./form-fields.md) | Form Field Limit rollout, shared config helpers, minimal-fill, layoutCache | formFields specs, `FormFieldsConfigPage` |
 | [rbac-and-test-isolation.md](./rbac-and-test-isolation.md) | RBAC isolation incidents, retracted app bugs, Hide-Empty-Fields per-module table, and the full detail of the open staging search-index lag (KI-43) | RBAC test design or a surprising permission result |
+| [keyboard-shortcuts.md](./keyboard-shortcuts.md) | open Kylas keyboard-shortcuts quirks (KI-80: B3 B4 B6 B7 B8 B10) the shortcuts tests avoid | `src/modules/shortcuts/`, shortcuts specs |
 
 `src/notifications/KnownIssuesIndex.ts` reads every file in this folder (except this index) to attach "Related history" links to failures in the CI email — keep exact short error strings and `Class.method()` names in backticks.
