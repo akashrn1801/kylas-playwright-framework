@@ -23,6 +23,7 @@ import { safeWaitForURL } from '../utils/navigation';
 import { redactTokens } from '../utils/apiClient';
 import { LeadApi, readAccessToken, deleteLeadAndConversion, reportLeadConversion, ListPreferences } from '../utils/leadApi';
 import { reportCreatedRecord } from '../utils/createdRecords';
+import { installIntroPopupGuard } from '../utils/announcementPopup';
 import { ShareRuleApi } from '../utils/shareRuleApi';
 import type { ShareEntityType } from '../core/sharePermissions';
 
@@ -373,7 +374,8 @@ async function createRolePage(
   browser: Browser,
   role: 'admin' | 'restricted',
   testInfo: TestInfo,
-  use: (page: Page) => Promise<void>
+  use: (page: Page) => Promise<void>,
+  introPopupGuard: boolean
 ): Promise<void> {
   // WHY: Set current test context so errors captured during this test
   // are tagged with the correct test title and file
@@ -394,7 +396,7 @@ async function createRolePage(
   // re-logins automatically if expired. This prevents mid-suite session
   // expiry from causing flaky failures.
   const authManager = new AuthManager(browser);
-  let context = await authManager.getContextForRole(role);
+  let context = await authManager.getContextForRole(role, { introPopupGuard });
   let page = await context.newPage();
 
   // WHY: Attach error listeners before navigating so we capture ALL errors
@@ -524,7 +526,7 @@ async function createRolePage(
     }
     await page.close().catch(() => {});
     await context.close().catch(() => {});
-    context = await authManager.getContextForRole(role);
+    context = await authManager.getContextForRole(role, { introPopupGuard });
     page = await context.newPage();
     attachErrorListeners(page);
     attachSessionExpiryListener(page, role, authManager);
@@ -613,6 +615,15 @@ export interface ShareRuleCleanup {
   track(page: Page, entityType: ShareEntityType, ruleId: number): Promise<void>;
 }
 
+/**
+ * Test options (`test.use({ ... })`). `introPopupGuard` (KI-78): true installs, on every page of the test's contexts, the
+ * Playwright locator handler that clicks "Maybe later" on the Ctrl K intro. The tests of the intro itself set it to
+ * false so the pop-up stays on the page (the BasePage guards still dismiss it on BasePage actions: use raw page calls there).
+ */
+export type TestOptions = {
+  introPopupGuard: boolean;
+};
+
 export type TestFixtures = {
   adminPage: Page;
   restrictedPage: Page;
@@ -622,23 +633,27 @@ export type TestFixtures = {
   shareRuleCleanup: ShareRuleCleanup;
 };
 
-export const test = base.extend<TestFixtures>({
-  adminPage: async ({ browser }, use, testInfo) => {
-    await createRolePage(browser, 'admin', testInfo, use);
+export const test = base.extend<TestFixtures & TestOptions>({
+  introPopupGuard: [true, { option: true }],
+
+  adminPage: async ({ browser, introPopupGuard }, use, testInfo) => {
+    await createRolePage(browser, 'admin', testInfo, use, introPopupGuard);
   },
 
-  restrictedPage: async ({ browser }, use, testInfo) => {
-    await createRolePage(browser, 'restricted', testInfo, use);
+  restrictedPage: async ({ browser, introPopupGuard }, use, testInfo) => {
+    await createRolePage(browser, 'restricted', testInfo, use, introPopupGuard);
   },
 
-  adminContext: async ({ browser }, use) => {
+  adminContext: async ({ browser, introPopupGuard }, use) => {
     const context = await browser.newContext({ storageState: stateFor('admin') });
+    if (introPopupGuard) installIntroPopupGuard(context);
     await use(context);
     await context.close();
   },
 
-  restrictedContext: async ({ browser }, use) => {
+  restrictedContext: async ({ browser, introPopupGuard }, use) => {
     const context = await browser.newContext({ storageState: stateFor('restricted') });
+    if (introPopupGuard) installIntroPopupGuard(context);
     await use(context);
     await context.close();
   },
