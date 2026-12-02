@@ -366,7 +366,7 @@ export function row(s: ScenarioResult): Row {
 // ── the reader's matrix: condition -> what the email shows -> good or not (piece 3, 2026-11-26) ─────────────────────
 export interface MatrixRow { name: string; condition: string; subject: string; verdict: string; boxes: string; rerun: string; capacity: string; warnings: string; modules: string; attention: string; judgement: string }
 const BOX_LABELS = ['Total', 'Passed', 'Failed', 'Skipped', 'Did not run', 'Flaky', 'Retries'];
-export function matrixRow(s: ScenarioResult, vs: Violation[], known: (v: Violation) => boolean): MatrixRow {
+export function matrixRow(s: ScenarioResult, vs: Violation[], known: (v: Violation) => string | null): MatrixRow {
   const pipe = (x: string): string => x.replace(/\|/g, '/');
   const t = text(s.html);
   const hasReport = !!s.report && !!s.ctx;
@@ -381,7 +381,10 @@ export function matrixRow(s: ScenarioResult, vs: Violation[], known: (v: Violati
     /PARTIAL \(scoped run\)/.test(s.subject) ? 'scoped run' : '',
     /STALE REPORT/.test(s.subject) ? 'stale report' : '',
   ].filter(Boolean);
-  const mods = (allModulesTable(s.html) ?? []).filter((m) => m.badges);
+  // the table's problem rows are the tinted ones (src/notifications/EmailTemplate.ts buildModuleAnalytics); what is wrong with each is said from its counts
+  const mods = (allModulesTable(s.html) ?? []).filter((m) => m.bg);
+  const problems = (m: ModuleRow): string =>
+    [m.fail > 0 ? `${m.fail} failed` : '', m.flaky > 0 ? `${m.flaky} flaky` : '', m.rerun > 0 ? `${m.rerun} on rerun` : '', m.retries > 0 ? `${m.retries} retries` : ''].filter(Boolean).join(', ') || 'tinted';
   const action = /Action<\/strong>([\s\S]*?)<\/div>/.exec(s.html);
   const mine = vs.filter((v) => v.scenario === s.spec.name);
   const hard = mine.filter((v) => !known(v));
@@ -395,7 +398,7 @@ export function matrixRow(s: ScenarioResult, vs: Violation[], known: (v: Violati
     rerun: rt ? Object.entries(rt).map(([k, v]) => `${k} ${v.value}`).join(' · ') : 'none',
     capacity,
     warnings: warnings.join('; ') || 'none',
-    modules: mods.length === 0 ? 'none' : mods.slice(0, 3).map((m) => `${m.name}: ${m.badges}`).join('; ') + (mods.length > 3 ? ` (+${mods.length - 3} more)` : ''),
+    modules: mods.length === 0 ? 'none' : mods.slice(0, 3).map((m) => `${m.name}: ${problems(m)}`).join('; ') + (mods.length > 3 ? ` (+${mods.length - 3} more)` : ''),
     attention: action ? text(action[1]).slice(0, 140) : hasReport ? '-' : 'the alert itself',
     judgement: pipe(judgement),
   };
