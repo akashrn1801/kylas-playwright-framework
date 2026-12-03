@@ -64,8 +64,12 @@
 # because the connection stays alive: 5 of 21 installs were slow in sandbox run
 # 39934344278 (159 kB/s, 216 kB/s, three jobs stalled). Before the install,
 # with --with-deps, every file under /etc/apt that names azure.archive.ubuntu.com (or an ec2 mirror, see above)
-# is rewritten to http://archive.ubuntu.com/ubuntu/ (the security pocket moves
-# with it: same archive, apt signature checks unchanged), each changed file is
+# is rewritten to https://archive.ubuntu.com/ubuntu/ (the security pocket moves
+# with it: same archive, apt signature checks unchanged; http:// was used until
+# 2026-12-03: stage run 47152347281, attempt 1 on all 5 shards: the
+# http://archive.ubuntu.com InRelease files and the noble-updates/main Packages fetch
+# returned Ign while the image's https://archive.ubuntu.com/ubuntu/ entry gave Hit/Get
+# for InRelease; the rerun failed the same way, 300 s + 245 s each), each changed file is
 # logged with its matching lines before and after, and if an azure reference
 # survives a rewrite that changed at least one file the script fails with an
 # ::error::. If nothing references azure, it logs that and carries on. A rewrite
@@ -159,13 +163,13 @@ rewrite_apt_mirror() {
     return 0
   fi
   while IFS= read -r f; do
-    echo "apt mirror: rewriting $f to http://archive.ubuntu.com/ubuntu/ (before):"
+    echo "apt mirror: rewriting $f to https://archive.ubuntu.com/ubuntu/ (before):"
     # shellcheck disable=SC2086
     $APT_SUDO grep -nE -e "$host_re" "$f" | sed 's/^/    /'
     # shellcheck disable=SC2086
     sum_before=$($APT_SUDO cksum "$f" 2>/dev/null)
     # shellcheck disable=SC2086
-    if $APT_SUDO sed -i -E "s#https?://${host_re}/ubuntu/?#http://archive.ubuntu.com/ubuntu/#g" "$f"; then
+    if $APT_SUDO sed -i -E "s#https?://${host_re}/ubuntu/?#https://archive.ubuntu.com/ubuntu/#g" "$f"; then
       # shellcheck disable=SC2086
       sum_after=$($APT_SUDO cksum "$f" 2>/dev/null)
       if [ "$sum_before" != "$sum_after" ]; then
