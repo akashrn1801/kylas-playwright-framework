@@ -384,6 +384,8 @@ jobs:
         env:
           ENV: staging
           CI: true
+          # 480 min (2026-12-03, ADR 0022): formFields/rerun start hours after the renewal, so the renewal window covers the whole run
+          SESSION_MIN_REMAINING_FOR_RUN_MS: '28800000'
           STAGING_APP_URL: ${{ secrets.STAGING_APP_URL }}
           STAGING_API_BASE_URL: ${{ secrets.STAGING_API_BASE_URL }}
           STAGING_ADMIN_EMAIL: ${{ secrets.STAGING_ADMIN_EMAIL }}

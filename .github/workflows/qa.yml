@@ -143,7 +143,7 @@ jobs:
 
   run-tests:
     name: playwright-ci (shard ${{ matrix.shard.shardId }}/${{ needs.plan.outputs.shard_total }})
-    needs: plan
+    needs: [plan, renew-session]
     runs-on: ${{ vars.RUNNER_IMAGE || 'ubuntu-24.04' }}
     # WHY 180, not 480 (2026-09-09): each shard now runs ~125 tests (~90 min
     # measured/targeted), so 180 gives a real 2x margin over that while still
@@ -317,8 +317,8 @@ jobs:
     # this job runs after run-tests finishes in ANY result — success, failure
     # or skipped — and is skipped only when a person cancels the workflow.
     # merge-and-report (below) still `needs` both tracks with `if: always()`.
-    needs: [run-tests]
-    if: ${{ !cancelled() }}
+    needs: [renew-session, run-tests]
+    if: ${{ !cancelled() && needs.renew-session.result == 'success' }}
     runs-on: ${{ vars.RUNNER_IMAGE || 'ubuntu-24.04' }}
     # WHY 180 (2026-09-29): real measured per-entity total test time (this
     # entity's UI+RBAC files combined, first-attempt durations summed from
@@ -501,7 +501,7 @@ jobs:
   # change).
   merge-and-report:
     name: merge report + notify
-    needs: [plan, run-tests, run-formfields-tests, reset-field-config]
+    needs: [plan, renew-session, run-tests, run-formfields-tests, reset-field-config]
     if: always()
     runs-on: ${{ vars.RUNNER_IMAGE || 'ubuntu-24.04' }}
     timeout-minutes: 30
@@ -521,6 +521,11 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      # WHY (2026-12-03, ADR 0022): the renew-session job's result; when it failed every test job was skipped and the run is not
+      # "Incomplete" for an unknown reason (verify-shard-completeness.sh writes it as the cause, as in sandbox.yml).
+      - name: Pass the renew-session result to the completeness check
+        run: echo "RENEW_SESSION_RESULT=${{ needs.renew-session.result }}" >> "$GITHUB_ENV"
 
       - name: Download all shard blob reports
         uses: actions/download-artifact@v6
@@ -582,6 +587,16 @@ jobs:
           name: field-config-reset-qa
           path: reports/qa
 
+      # WHY (2026-12-03, ADR 0022): the renewal line and, on a failed renewal, its cause for the email. continue-on-error: a
+      # missing artifact only omits the line.
+      - name: Download session info (renewal line for the email)
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@v6
+        with:
+          name: session-info-qa
+          path: reports/qa
+
       # WHY (2026-11-26, ADR 0019): the shards' capacity files for the email's "Account capacity" section (the earliest pre-run snapshot, the
       # latest post-run reading). continue-on-error: a missing artifact only makes the email say "capacity data unavailable".
       - name: Download per-shard capacity snapshots
@@ -616,3 +631,57 @@ jobs:
           name: playwright-report-qa
           path: reports/playwright-report/
           retention-days: 14
+
+  # WHY this job (2026-12-03, ADR 0022): a login inside a live session returns the SAME token, so a shard that starts on a session
+  # a previous run (or a laptop) left behind has only what is left of it: qa 47025408944 and stage 47025905352 began with 72-82 min
+  # left, the app's refresh cascade hit at ~04:16Z and the shards failed there. Same job as sandbox.yml's renew-session (API only,
+  # scripts/renew-session.ts): a role with less than the window left gets ONE logout + a fresh login, so every shard and formFields
+  # job logs in from globalSetup onto a fresh 12 h session. Safe here only because the `kylas-qa` concurrency group lets one run
+  # of this account at a time (dev.yml is NOT in it and runs on QA: a dev smoke that fails with 001002 at a qa start is
+  # re-run, docs/KNOWN_ISSUES_ACTIVE.md). The window is 480 min, not the 240 min a shard needs: formFields starts up to ~3 h after
+  # the core shards, so a session renewed at 241 min would reach it with ~60. A failed renewal skips every test job and is named in
+  # the email (renew-session-failed.json + RENEW_SESSION_RESULT). Placed last in the file on purpose (keeps this block clear of the
+  # job blocks other branches edit).
+  renew-session:
+    name: renew session if under the run window
+    runs-on: ${{ vars.RUNNER_IMAGE || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          token: ${{ secrets.PIPELINE_TOKEN }}
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Renew the sessions when under the run window
+        env:
+          ENV: qa
+          CI: true
+          # 480 min = core shards (180) + formFields (180) + reset (35) + margin; see the WHY above
+          SESSION_MIN_REMAINING_FOR_RUN_MS: '28800000'
+          QA_APP_URL: ${{ secrets.QA_APP_URL }}
+          QA_API_BASE_URL: ${{ secrets.QA_API_BASE_URL }}
+          QA_ADMIN_EMAIL: ${{ secrets.QA_ADMIN_EMAIL }}
+          QA_ADMIN_PASSWORD: ${{ secrets.QA_ADMIN_PASSWORD }}
+          QA_RESTRICTED_EMAIL: ${{ secrets.QA_RESTRICTED_EMAIL }}
+          QA_RESTRICTED_PASSWORD: ${{ secrets.QA_RESTRICTED_PASSWORD }}
+        run: npx ts-node scripts/renew-session.ts
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: session-info-qa
+          overwrite: true
+          path: |
+            reports/qa/session-info.json
+            reports/qa/renew-session-failed.json
+          if-no-files-found: ignore
+          retention-days: 7
