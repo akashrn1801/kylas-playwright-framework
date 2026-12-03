@@ -143,7 +143,7 @@ jobs:
         # --grep filter at all here (full-suite scope) — formFields is
         # excluded INSIDE the script via a hardcoded path-prefix check, so
         # no --grep-invert flag is needed on this call either.
-        run: npx ts-node scripts/plan-shards.ts
+        run: npx ts-node scripts/plan-shards.ts --split-stage-suites
 
   run-tests:
     name: playwright-ci (shard ${{ matrix.shard.shardId }}/${{ needs.plan.outputs.shard_total }})
@@ -301,6 +301,143 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
 
+  # WHY this job (Keyboard shortcuts stage, ADR 0021): the shortcuts tests (tests/ui/shortcuts, tests/rbac/shortcuts) are
+  # keyboard-driven and run alone, after the core shards and before formFields, instead of inside a core shard (plan-shards.ts
+  # --split-stage-suites packs as before, then removes these files, so every other test keeps its shard). Order: plan -> core
+  # shards -> THIS -> formFields -> reset -> merge. One job, no matrix, same flags as this workflow's core run-tests step
+  # (workers 2, timeout=120000, same env and reporters). `!cancelled()` is the same hard requirement as formFields': a failed, flaky or
+  # skipped core shard must never suppress this stage. Where the feature is not deployed the tests skip themselves (run-time
+  # detection, ADR 0021), so the job still runs and reports skipped tests. No rerun for this stage. It has the same attempt gate
+  # as sandbox.yml's formFields and shortcuts jobs (ADR 0015, see the gate step below): re-running one core shard re-runs this
+  # stage too, and a stage that already passed skips itself in seconds.
+  run-shortcuts-tests:
+    name: playwright-shortcuts
+    needs: [renew-session, run-tests]
+    if: ${{ !cancelled() && needs.renew-session.result == 'success' }}
+    runs-on: ${{ vars.RUNNER_IMAGE || 'ubuntu-24.04' }}
+    timeout-minutes: 180
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          token: ${{ secrets.PIPELINE_TOKEN }}
+
+      # WHY this gate (ADR 0015), the same one sandbox.yml's formFields jobs use: re-running one failed core shard ("Re-run failed
+      # jobs" / "Re-run job") also re-runs this job, because it `needs` run-tests. If this job (same name) passed its tests in an
+      # earlier attempt of this run, skip everything below in seconds: that attempt's blob-report-stage-shortcuts / misc-errors
+      # artifacts stay in the run and merge-and-report reads them. A job that failed or did not run earlier runs normally. The
+      # script never skips on doubt and never fails the job (.github/scripts/formfields-attempt-gate.sh). Nothing below uploads
+      # when skipped (the capacity upload only finds no files). The name in JOB_NAME must equal this job's `name:` above.
+      # DETECT_JOB_NAME is this workflow's first job (the gate's default is sandbox's "detect target + shard plan"), so that
+      # "Re-run all jobs" skips nothing. The gate finds the test step by the name prefix "Run formFields tests for " (hardcoded in
+      # formfields-attempt-gate.js, shared with the formFields jobs), so the test step below keeps that prefix although these are
+      # not formFields tests; with any other step name the gate would never skip. actions: read is for its GitHub API calls.
+      - name: Skip if the shortcuts stage already passed in an earlier attempt
+        id: gate
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.PIPELINE_TOKEN || github.token }}
+          JOB_NAME: playwright-shortcuts
+          ARTIFACT_NAME: blob-report-stage-shortcuts
+          LABEL: shortcuts
+          DETECT_JOB_NAME: compute shard plan
+        run: bash .github/scripts/formfields-attempt-gate.sh ff
+
+      - uses: actions/setup-node@v5
+        if: steps.gate.outputs.skip != 'true'
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        if: steps.gate.outputs.skip != 'true'
+        run: npm ci
+
+      - name: Install Playwright browsers
+        if: steps.gate.outputs.skip != 'true'
+        timeout-minutes: 10
+        run: bash .github/scripts/install-playwright-browsers.sh --with-deps
+
+      - name: Run formFields tests for shortcuts (the shortcuts stage, name kept for the attempt gate)
+        if: steps.gate.outputs.skip != 'true'
+        env:
+          ENV: staging
+          CI: true
+          # ADR 0022: fail at minute 1 (not warn) when the adopted session is shorter than the 4 h run window
+          SESSION_ENFORCE_WINDOW: '1'
+          NAVIGATION_TIMEOUT: 120000
+          STAGING_APP_URL: ${{ secrets.STAGING_APP_URL }}
+          STAGING_API_BASE_URL: ${{ secrets.STAGING_API_BASE_URL }}
+          STAGING_ADMIN_EMAIL: ${{ secrets.STAGING_ADMIN_EMAIL }}
+          STAGING_ADMIN_PASSWORD: ${{ secrets.STAGING_ADMIN_PASSWORD }}
+          STAGING_RESTRICTED_EMAIL: ${{ secrets.STAGING_RESTRICTED_EMAIL }}
+          STAGING_RESTRICTED_PASSWORD: ${{ secrets.STAGING_RESTRICTED_PASSWORD }}
+          QA_ADMIN_EMAIL: ${{ secrets.STAGING_ADMIN_EMAIL }}
+          QA_ADMIN_PASSWORD: ${{ secrets.STAGING_ADMIN_PASSWORD }}
+          QA_RESTRICTED_EMAIL: ${{ secrets.STAGING_RESTRICTED_EMAIL }}
+          QA_RESTRICTED_PASSWORD: ${{ secrets.STAGING_RESTRICTED_PASSWORD }}
+          PIPELINE_TOKEN: ${{ secrets.PIPELINE_TOKEN }}
+        run: |
+          # the stage's directories come from config/stageSuites.json, the file plan-shards.ts --split-stage-suites removes from the core shards
+          SHORTCUTS_DIRS=$(node -p "Object.values(require('./config/stageSuites.json')).flatMap((e) => [e.uiDir, e.rbacDir]).join(' ')")
+          if [ -z "$SHORTCUTS_DIRS" ]; then
+            echo "::error::config/stageSuites.json lists no shortcuts directory — cannot build the shortcuts stage target."
+            exit 1
+          fi
+          read -r -a SHORTCUTS_ARGS <<< "$SHORTCUTS_DIRS"
+          START_TIME=$(date +%s)
+          echo "⏱️  Started at: $(date '+%H:%M:%S')"
+          echo "Running: npx playwright test --project=chromium --workers=2 --timeout=120000 $SHORTCUTS_DIRS"
+          npx playwright test --project=chromium --workers=2 --timeout=120000 \
+            "${SHORTCUTS_ARGS[@]}" \
+            --reporter=blob,list,./src/reporters/MiscErrorReporter.ts
+          EXIT_CODE=$?
+          END_TIME=$(date +%s)
+          ELAPSED=$((END_TIME - START_TIME))
+          MINUTES=$((ELAPSED / 60))
+          SECONDS=$((ELAPSED % 60))
+          echo "✅ shortcuts total time: ${MINUTES}m ${SECONDS}s"
+          exit $EXIT_CODE
+
+      - uses: actions/upload-artifact@v6
+        if: always() && steps.gate.outputs.skip != 'true'
+        with:
+          name: blob-report-stage-shortcuts
+          overwrite: true
+          path: blob-report/
+          retention-days: 3
+          if-no-files-found: warn
+
+      - uses: actions/upload-artifact@v6
+        if: always() && steps.gate.outputs.skip != 'true'
+        with:
+          name: misc-errors-stage-shortcuts
+          overwrite: true
+          path: reports/staging/misc-errors.json
+          retention-days: 3
+          if-no-files-found: warn
+
+      - uses: actions/upload-artifact@v6
+        if: always() && steps.gate.outputs.skip != 'true'
+        with:
+          name: playwright-test-results-stage-shortcuts
+          overwrite: true
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      # WHY (ADR 0019): the stage's capacity files (pre-run snapshot, post-run reading, gate error marker; a few KB) as their
+      # own tiny artifact, like every other test job.
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: capacity-stage-shortcuts
+          path: test-results/capacity/
+          if-no-files-found: ignore
+          retention-days: 3
+
   # WHY this job exists, separate from run-tests' own dynamic shard matrix
   # (2026-09-29): confirmed via real sandbox run 36520337903 that formFields'
   # per-entity cross-process config lock (formFieldLockFactory.ts/
@@ -333,7 +470,7 @@ jobs:
     # this job runs after run-tests finishes in ANY result — success, failure
     # or skipped — and is skipped only when a person cancels the workflow.
     # merge-and-report (below) still `needs` both tracks with `if: always()`.
-    needs: [renew-session, run-tests]
+    needs: [renew-session, run-tests, run-shortcuts-tests]
     if: ${{ !cancelled() && needs.renew-session.result == 'success' }}
     runs-on: ${{ vars.RUNNER_IMAGE || 'ubuntu-24.04' }}
     # WHY 180 (2026-09-29): real measured per-entity total test time (this
@@ -522,7 +659,7 @@ jobs:
   # EmailTemplate.ts regardless of this sharding change).
   merge-and-report:
     name: merge report + notify
-    needs: [plan, renew-session, run-tests, run-formfields-tests, reset-field-config]
+    needs: [plan, renew-session, run-tests, run-shortcuts-tests, run-formfields-tests, reset-field-config]
     if: always()
     runs-on: ${{ vars.RUNNER_IMAGE || 'ubuntu-24.04' }}
     timeout-minutes: 30
@@ -561,7 +698,7 @@ jobs:
       # entities. Writes reports/staging/shard-completeness.json for history:sync
       # and notify; always exits 0 so merge/notify/reset still run.
       - name: Verify all shards reported
-        run: bash .github/scripts/verify-shard-completeness.sh staging "${{ needs.plan.outputs.shard_total }}" 6
+        run: bash .github/scripts/verify-shard-completeness.sh staging "${{ needs.plan.outputs.shard_total }}" 6 1
 
       - name: Merge shard reports into one HTML/JSON report
         run: npx playwright merge-reports --config=merge.config.ts ./all-blob-reports
