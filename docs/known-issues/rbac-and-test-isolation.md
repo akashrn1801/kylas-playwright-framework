@@ -3,7 +3,7 @@
 > **Purpose:** Resolved RBAC test-isolation bugs, retracted app-bug claims, Lead lookup-field fixes, and durable per-module Hide-Empty-Fields behavior.
 > **Read when:** writing an RBAC test, suspecting an "app bug" in permissions/sharing, or touching Hide Empty Fields tests.
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-11-25 @ c12c85c
+> **Last verified:** 2026-12-03 @ c562351
 
 Open items: [../KNOWN_ISSUES_ACTIVE.md](../KNOWN_ISSUES_ACTIVE.md) (KI-04, KI-22, KI-43). Real product bugs are tracked outside this repo. Rules: [../PATTERNS.md](../PATTERNS.md).
 
@@ -118,3 +118,10 @@ Open items: [../KNOWN_ISSUES_ACTIVE.md](../KNOWN_ISSUES_ACTIVE.md) (KI-04, KI-22
 - **What:** `fillCreateForm(data)` without an owned name took a random existing lead/contact/deal. On staging 2026-11-25 two different random leads had no phone ("No options" at Phone Number), so CL10 stopped before its date step (the same session found CL10's time-zone bug, `src/utils/appTime.ts`).
 - **Fix:** CL3, CL6, CL8, CL9, CL10 and CL11 create run-owned entities first (`ensureOwnedLeadExists` is public, run-stamped last name, phone; owned contact for CL3; owned deal plus Associated Contact for CL6) and pass the name to `fillCreateForm`. The RBAC specs already did this.
 - **Evidence:** staging, `--workers=2 --retries=0`, 2026-11-25: CL2, CL6, CL7, CL8, CL9, CL10, CL11 passed; CL3 failed once on `POST /v1/call-logs/` 400 `000000` "Connection prematurely closed BEFORE response" (known gateway failure, request well formed), then passed on its own rerun (1.5 min, owned contact CLG1795580951025 Contact, phone +917331337019).
+
+### KI-72 — FIXED 2026-11-19: Task relation picked a record another shard then deleted (POST /v1/tasks/ 400 007005 / 007003)
+- Seen: sandbox 44533064234 (accf30e), tasks.rbac:74 (13:38:17Z) and tasks.spec:153 (14:24:16Z). Verified on staging 2026-11-19: tasks UI+RBAC 34/34, quotations.rbac 17/17, contacts.rbac:839/:572, tasks.spec:153.
+- Proof (007005): shard 5 picked contact "Shaun Jakubowski" at 13:38:05; shard 4's contacts.rbac:572 created it 13:37:17 and deleted it 13:38:11-13; the task POST got 400 `007005` "Contact not found". 007003 is the same for a lead (delete not seen in my logs).
+- Fix: `TasksPage.fillRelation` uses only run-owned records (`TaskRelationTargets`: one lead, deal, contact, company per account and worker, deleted by no test), found by name with a lookup watcher (leads/contacts by first name: the lookup queries `firstName:`).
+- Same run: the 429 pages came at the end of an all-worker stall (KI-71), not from retries. The Add dropdown reloads once on the 429 page; missed saves name "NEVER SENT" / "SENT but NO ANSWER"; a missed contact update is checked before a second save.
+- Left open (one line in [KNOWN_ISSUES_ACTIVE.md](../KNOWN_ISSUES_ACTIVE.md)): a limiter change is unproven; the quotations list-layout 429 is not recovered.

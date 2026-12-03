@@ -3,7 +3,7 @@
 > **Purpose:** The only list of OPEN problems in this repo — one short entry each. Resolved history lives in [known-issues/](./known-issues/README.md); real Kylas product bugs are tracked outside this repo.
 > **Read when:** triaging a failure ("is this already known?"), picking up follow-up work, or closing/adding an issue at the end of a task (Definition of Done step 3).
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-11-27 @ aad153e
+> **Last verified:** 2026-12-03 @ c562351
 
 **Rules.** Open items only. Entry ≤ 8 lines: Status · Since · What · Evidence / next check · History link. IDs (`KI-nn`) are stable — never renumber. When an item is closed, move a ≤15-line summary to its topic file (template in [CONTRIBUTING_TESTS.md](./CONTRIBUTING_TESTS.md#size-policy)) and delete the entry here. Status: **open** (confirmed, not fixed) · **inconclusive** (investigated, no root cause; do not re-close without new evidence) · **unverified** (carried over, not re-checked against the repo on the date above).
 
@@ -40,11 +40,8 @@
 - **What:** all shards share one admin; shard 3 proactively re-logged in (595 s left) at 05:26:50 and shards 1, 2, 4 saw `Session expiry detected` within 3 s, re-logging in until 05:34. First `/sales/` race capped; the storm is untouched.
 - **Ask / next check:** does a new admin login kill older tokens on staging? Should CI refresh admin at all? [session-expiry-and-auth.md](./known-issues/session-expiry-and-auth.md).
 
-### KI-72 — Task relation picked a record another shard then deleted: POST /v1/tasks/ 400 007005 / 007003 (2026-11-19)
-- **Status:** fixed in code, verified on staging 2026-11-19 (tasks UI+RBAC 34/34, quotations.rbac 17/17, contacts.rbac:839/:572, tasks.spec:153) · **Seen:** sandbox 44533064234 (accf30e), tasks.rbac:74 (13:38:17Z) and tasks.spec:153 (14:24:16Z)
-- **Proof (007005):** shard 5 picked contact "Shaun Jakubowski" at 13:38:05; shard 4's contacts.rbac:572 created it 13:37:17 and deleted it 13:38:11-13; the task POST got 400 `007005` "Contact not found". 007003 is the same for a lead (delete not seen in my logs).
-- **Fix:** `TasksPage.fillRelation` uses only run-owned records (`TaskRelationTargets`: one lead, deal, contact, company per account and worker, deleted by no test), found by name with a lookup watcher (leads/contacts by first name: the lookup queries `firstName:`).
-- **Same run:** the 429 pages came at the end of an all-worker stall (KI-71), not from extra retries (none logged). The Add dropdown now reloads once on the 429 page; missed saves name "NEVER SENT" / "SENT but NO ANSWER"; a missed contact update is checked before a second save. **Open:** a limiter change is unproven; the quotations list-layout 429 is not recovered.
+### KI-72 — Task relation picked a record another shard deleted: fixed, summary in [rbac-and-test-isolation.md](./known-issues/rbac-and-test-isolation.md)
+- **Open:** a limiter change is unproven; the quotations list-layout 429 is not recovered.
 
 ### KI-78 — Ctrl K "Keyboard shortcuts" announcement covers the page (QA, 2026-11-27)
 - **Status:** second fix 2026-12-01, **not yet verified on QA** (offline `check:fail-fast` only; the first fix was verified on QA 2026-11-27) · **Since:** 2026-11-27 (dev smoke 45807808557: 15 of 51; qa run 46019807812: 48 of 66 failures, `<div class="shortcuts-intro-layer">` "intercepts pointer events" on raw `locator.click` in page objects, mostly RBAC specs)
@@ -157,6 +154,13 @@
 ---
 
 ## B. Infrastructure and CI
+
+### KI-81 — CI started on a short inherited session; the 001002 recovery unlinked a fresh state (qa 47025408944, stage 47025905352, 2026-12-03)
+- **Status:** fixed in code ([ADR 0022](./adr/0022-ci-session-window-renew-guard-and-state-replace.md)), **not yet run in CI** (state replace: hardened, unproven) · **Since:** 2026-12-03
+- **What:** a login in a live session returns the same token: both runs adopted one a local run left 11 h earlier (72-82 min left). The app's refresh answered `001002` ~12 min before its end; the recovery unlinked a state saved 1.7 s earlier by another worker, then `Session for re-auth <role> is not whole`. Back-to-back runs do the same. Detail: [session-expiry-and-auth.md](./known-issues/session-expiry-and-auth.md).
+- **Fix:** `renew-session` in qa and stage, 480 min (sandbox too); opt-in `SESSION_ENFORCE_WINDOW=1` on qa/stage/sandbox shard and formFields steps; a rejected state is replaced by a login, never unlinked.
+- **Deliberate gaps:** `main.yml`, `prod.yml`, Jenkins: no renewal (production-account logout: different risk; none on record; Jenkins owns them). `dev.yml` runs on QA with no group: a qa start logs the account out (its `renew-session` job, at the start), so a dev smoke running then (~15 min) can fail with `001002`. **Rule:** re-run it (a laptop or Jenkins run too).
+- **Next check:** first qa/stage runs: `renew-session` "OK"/"renewed", shards "ends at ... (>= 4 h)", no lone "Storage state cleared", any "replaced-same-token". Unverified: restricted logout.
 
 ### KI-79 — Sandbox selective targets assumed one shard (run 45942780971, 2026-11-27)
 - **Status:** open (fix applied, one real sandbox run still to confirm) · **Since:** 2026-11-27
