@@ -836,6 +836,11 @@ export class DealsPage extends BasePage {
     // genuinely unrelated reason, fillDealForm()'s own existing
     // pipelineOption.waitFor() remains the real, final backstop — this only
     // closes the race under real load, it doesn't replace that check.
+    // WHY an answer that is not 2xx fails here (stage run 46830345229, deals.rbac:1195 attempt 0, 2026-12-02): the
+    // lookup answered 429 in the second the modal opened, the Pipeline list stayed empty, and fillDealForm() then
+    // waited the full 120 s for "Default Deal Pipeline" with an error that never named the 429. A missing answer is
+    // still left to that backstop; an answer that is not 2xx can never fill the list, so it fails at once with the
+    // endpoint and status. No reopen and no retry.
     const pipelinesLoaded = this.armResponseWaitWithRecovery(
       (res) => res.url().includes('/v1/pipelines/lookup') && res.request().method() === 'GET',
       'pipelines lookup (Add Deal modal)',
@@ -845,7 +850,12 @@ export class DealsPage extends BasePage {
     await this.withSessionExpiryRecovery(() =>
       expect(this.nameInput()).toBeVisible({ timeout: 10000 })
     );
-    await pipelinesLoaded;
+    const pipelinesAnswer = await pipelinesLoaded;
+    if (pipelinesAnswer && !pipelinesAnswer.ok()) {
+      throw new Error(
+        `Add Deal modal: the Pipeline list cannot load, its lookup was not accepted: ${await this.describeMatchedResponse(pipelinesAnswer)}`
+      );
+    }
     logger.success('Deal form opened');
   }
 
