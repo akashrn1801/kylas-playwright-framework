@@ -3,7 +3,7 @@
 > **Purpose:** Resolved incidents where the Kylas app replaced a screen with its own HTTP-429 page or generic error-boundary page, and the `globalSetup` 429 absorption.
 > **Read when:** A test fails with an element-not-found / timeout on a screen that "should" be there, or you are adding navigation/list-readiness code that could meet an app-rendered error page.
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-11-25 @ 00e069d
+> **Last verified:** 2026-12-02 @ c19fe53
 
 The staging `GET /products/layout?view=create` `HTTP 400` in `globalSetup` is still OPEN — see `docs/KNOWN_ISSUES_ACTIVE.md`. The proposal to centralise 429 recovery is decision-record material: see `docs/adr/` (error-page recovery).
 
@@ -24,7 +24,7 @@ The staging `GET /products/layout?view=create` `HTTP 400` in `globalSetup` is st
 ### Four residual symptoms after the first 429 fix — 2026-09-29
 - **Symptom:** Company (`FFRCO9/6`), Contact (`FFRC25/6`), Deal (`FFD32`), Products & Services (`FFPS5`, `FFRPS9`, `FFRPS5` as they failed that run) hit the 429 page at still-unwrapped sites; Deal `FFRD6/5` instead timed out on `getByText('Default Deal Pipeline')` with "No Options".
 - **Root cause:** (a–c) unwrapped sites. (d) a client-side race: the pipeline react-select is empty while the Add Deal modal still skeleton-loads; `GET /v1/pipelines/lookup?entityType=DEAL&q=name:` fires eagerly during modal bootstrap, never on click, and the endpoint has its own burst bucket.
-- **Fix:** Wrapped `clickDetailPageTab()`, `FormFieldsConfigPage.openFieldForEdit()`, `waitForEntityListPage()`, `goToCreateProductForm()`. `DealsPage.clickAddDeal()` arms `armResponseWaitWithRecovery()` for the versioned `/v1/pipelines/lookup` response before clicking and awaits it non-fatally; `fillDealForm()`'s own option wait stays as backstop.
+- **Fix:** Wrapped `clickDetailPageTab()`, `FormFieldsConfigPage.openFieldForEdit()`, `waitForEntityListPage()`, `goToCreateProductForm()`. `DealsPage.clickAddDeal()` arms `armResponseWaitWithRecovery()` for the versioned `/v1/pipelines/lookup` response before clicking and awaits it; a missing answer is non-fatal and `fillDealForm()`'s own option wait stays as backstop. Since 2026-12-02 an answer that is not 2xx fails at once with its status (stage run 46830345229, deals.rbac:1195: 429, then 120 s on the empty list); no reopen, no retry.
 - **Revert:** Revert `DealsPage.clickAddDeal()`'s armed wait; remove individual wrappers.
 - **Commit:** `1091c4b`.
 
@@ -73,4 +73,10 @@ The staging `GET /products/layout?view=create` `HTTP 400` in `globalSetup` is st
 - **Fix (no retry added, no timeout raised):** `actionTimeout` = navigation timeout; `BasePage.waitForRendered()`/`explainAppErrorPage()` (click/fill and the three form waits fail within 5 s on the error screen or 15 s after a failed page read, naming the request); Tasks ID-open recovers once from the 429 page and its fallback click is bounded; the lock fixtures get their own wait budget (`LOCK_WAIT_FIXTURE_TIMEOUT_MS`). `npm run check:fail-fast` covers the waits offline.
 - **Not changed:** `deals.rbac:1196` (`PUT /v1/deals/{id}` sent, no response) and `call-logs.spec:488` (`POST /v1/call-logs/` sent, no response): backend hang, the tests already fail on it. `companies.spec:248` (quotation created `201`, card empty): not explained.
 - **Revert:** remove `actionTimeout`, the helper calls and the fixture `timeout`.
+
+### WATCH — three "loaded" waits still accept any answer, even a 429 — 2026-12-02
+- **Status:** deliberate leftover (rule 18) of the `DealsPage.clickAddDeal()` fail-fast; not fixed, no failure seen on these three yet.
+- **Shape:** an eagerly armed `armResponseWaitWithRecovery()` is the ready signal and any HTTP status counts as loaded: `ContactsPage.ts:1321` and `CompaniesPage.ts:1376` (`POST /v1/quotations/search`, Quotations card list), `CallLogsPage.ts:891` (`GET /v1/users/me`).
+- **Why it matters:** a throttled or failed answer ends the wait as success; the next step then waits on an empty card or unloaded permissions with an error that does not name the status (the Add Deal case: 429, then 120 s).
+- **Next check:** a failure on one of these sites with a non-2xx answer in the trace; then apply the same check (`describeMatchedResponse`, no retry).
 
