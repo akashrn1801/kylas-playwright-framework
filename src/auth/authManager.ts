@@ -4,6 +4,7 @@ import { config, buildApiUrl } from '../../config/config';
 import { logger } from '../utils/logger';
 import { isLoginDatabaseError, isRetryableHttpStatus } from '../utils/retryableStatus';
 import { withLoginSlot } from './loginGate';
+import { replaceSessionIfRejected } from './rejectedSession';
 import { putSessionIntoPage, saveGuardedStorageState, saveGuardedStorageStateOrThrow } from './stateGuard';
 import { accessTokenFromStoredToken, readAccessTokenFromStateFile, tokenAcceptedByApi } from './sessionCheck';
 import * as fs from 'fs';
@@ -177,7 +178,7 @@ export class AuthManager {
     }
   }
 
-  async loginAndSaveState(role: UserRole): Promise<void> {
+  async loginAndSaveState(role: UserRole, options: { ignoreFreshness?: boolean } = {}): Promise<void> {
     // WHY: Fast path for same-process concurrent callers (e.g. adminPage +
     // restrictedPage fixtures both requesting a login in the same worker) —
     // this Map does NOT protect against a different worker process doing the
@@ -204,7 +205,8 @@ export class AuthManager {
         // worker's login or recovery, so this login would only repeat it (11 jobs x 2 roles used to log in one
         // after the other). Locally the older 1 h freshness rule still applies.
         const writtenWhileWaiting = stats.mtimeMs >= requestedAt;
-        const freshLocally = !process.env.CI && Date.now() - stats.mtimeMs < 60 * 60 * 1000;
+        // ADR 0022: a state the backend has just rejected is not "fresh" however recently it was written (ignoreFreshness)
+        const freshLocally = !process.env.CI && !options.ignoreFreshness && Date.now() - stats.mtimeMs < 60 * 60 * 1000;
         if (writtenWhileWaiting || freshLocally) {
           logger.info(`Login skipped — fresh state file found under lock for: ${role}`);
           return;
@@ -437,34 +439,32 @@ export class AuthManager {
     return context;
   }
 
-  // ADR 0017 (B5): the shared state file is cleared only when the BACKEND rejects the stored token. A single 401
-  // (one endpoint refusing, a permission answer) or one page's sign-out used to delete the file for every worker,
-  // and each of them then logged in again. One check per role at a time; if the check cannot be made, the file
+  // ADR 0017 (B5): the shared state file is replaced only when the BACKEND rejects the stored token (ADR 0022: by a fresh
+  // login, never unlinked). A single 401 (one endpoint refusing, a permission answer) or one page's sign-out used to delete
+  // the file for every worker, and each of them then logged in again. One check per role at a time; if the check cannot be made, the file
   // stays (a page that really is signed out recovers through its own fixture/recovery path).
   private static readonly rejectionChecks = new Map<UserRole, Promise<boolean>>();
 
   async clearStorageStateIfRejected(role: UserRole, trigger: string): Promise<boolean> {
     const running = AuthManager.rejectionChecks.get(role);
     if (running) return running;
-    const check = (async (): Promise<boolean> => {
-      const token = readAccessTokenFromStateFile(this.getStorageStateFile(role));
-      if (!token) return false; // nothing saved to clear
-      let accepted = true;
-      try {
-        accepted = await tokenAcceptedByApi(role, token);
-      } catch (error) {
-        logger.warn(`Session check for ${role} after ${trigger} could not be made (${String(error).split('\n')[0]}) — keeping the saved session`);
-        return false;
-      }
-      if (accepted) {
-        logger.info(`${trigger} for ${role}, but the API still accepts the saved token — keeping the saved session`);
-        return false;
-      }
-      logger.warn(`${trigger} for ${role} and the API rejects the saved token — clearing the saved session`);
-      await this.clearStorageState(role);
-      AuthManager.lastValidated.delete(role);
-      return true;
-    })().finally(() => AuthManager.rejectionChecks.delete(role));
+    // ADR 0022 (c1): the file is replaced by a fresh login, never unlinked (see rejectedSession.ts)
+    const check = replaceSessionIfRejected({
+      role,
+      trigger,
+      readAccessToken: () => readAccessTokenFromStateFile(this.getStorageStateFile(role)),
+      isAccepted: (token) => tokenAcceptedByApi(role, token),
+      login: () => {
+        AuthManager.lastValidated.delete(role);
+        return this.loginAndSaveState(role, { ignoreFreshness: true });
+      },
+    })
+      .then((outcome) => {
+        if (outcome !== 'replaced' && outcome !== 'replaced-same-token') return false;
+        AuthManager.lastValidated.delete(role);
+        return true;
+      })
+      .finally(() => AuthManager.rejectionChecks.delete(role));
     AuthManager.rejectionChecks.set(role, check);
     return check;
   }

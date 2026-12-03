@@ -50,6 +50,7 @@
     "email:preview": "ts-node scripts/email-preview.ts",
     "email:screens": "ts-node scripts/email-screens.ts",
     "check:renew-session": "ts-node scripts/check-renew-session.ts",
+    "check:rejected-session": "ts-node scripts/check-rejected-session.ts",
     "check:email-size": "ts-node scripts/check-email-size.ts",
     "check:app-time": "ts-node scripts/check-app-time.ts",
     "check:scenarios": "ts-node scripts/check-scenarios.ts",
