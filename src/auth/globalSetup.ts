@@ -10,7 +10,7 @@ import { config, buildApiUrl } from '../../config/config';
 import * as fs from 'fs';
 import * as path from 'path';
 import { selectionNeedsProductFixtures } from './productFixtureNeed';
-import { effectiveRunWindow } from './runWindow';
+import { ciShortSessionVerdict, effectiveRunWindow } from './runWindow';
 import { acquireLoginSlot, clearLoginSlots } from './loginGate';
 import { isLoginDatabaseError, isRetryableHttpStatus } from '../utils/retryableStatus';
 import {
@@ -529,7 +529,8 @@ async function setupRole(role: Role, browser: PwBrowser): Promise<void> {
 // ADR 0017: a login inside a live session returns the SAME token and expiry, so logging in again cannot give a
 // run more time. Every run reports when each session ends; a session with less than the run window left fails by
 // name locally, only warns in CI (CI shards share the account: a logout there would revoke every other job's
-// token), and is renewed only on request (SESSION_RENEW=1, local), which logs out and starts a fresh session.
+// token) unless the job opts in with SESSION_ENFORCE_WINDOW=1 (qa/stage shards, ADR 0022: fails at minute 1), and is
+// renewed only on request (SESSION_RENEW=1, local), which logs out and starts a fresh session.
 async function enforceSessionLife(role: Role, browser: PwBrowser): Promise<void> {
   const stateFile = path.join(STORAGE_STATE_DIR, `${role}.json`);
   const windowMs = runWindowMs;
@@ -559,10 +560,15 @@ async function enforceSessionLife(role: Role, browser: PwBrowser): Promise<void>
   if (!record(end)) return;
 
   if (process.env.CI) {
-    console.warn(
-      `[globalSetup] WARNING: the ${role} session ends at ${end.endIso} (${end.minutesLeft} min left), less than the ${windowMin} min run window. ` +
-        "CI shards never renew a session (sandbox's renew-session job does, before the shards); a failure near that time may be the app's token-refresh cascade (ADR 0017)."
-    );
+    const verdict = ciShortSessionVerdict({
+      role,
+      endIso: end.endIso,
+      minutesLeft: end.minutesLeft,
+      windowMin,
+      enforce: process.env.SESSION_ENFORCE_WINDOW === '1',
+    });
+    if (verdict.action === 'fail') throw new Error(verdict.message);
+    console.warn(verdict.message);
     return;
   }
   if (!config.auth.renewSession) {

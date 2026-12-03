@@ -199,6 +199,7 @@ async function main(): Promise<void> {
     for (const [file, env] of [['sandbox.yml', 'staging'], ['qa.yml', 'qa'], ['stage.yml', 'staging']] as const) {
       const renew = jobBlock(wf(file), 'renew-session');
       check(renew.includes(`SESSION_MIN_REMAINING_FOR_RUN_MS: '${WINDOW_MS}'`) && renew.includes(`ENV: ${env}`) && renew.includes('npx ts-node scripts/renew-session.ts'), `${file}: renew-session step sets ENV ${env} and the 480 min window`);
+      check(!renew.includes('SESSION_ENFORCE_WINDOW'), `${file}: the renew-session job does not set SESSION_ENFORCE_WINDOW (it gives the session, it does not require one)`);
     }
     for (const [file, art, dir] of [['qa.yml', 'session-info-qa', 'qa'], ['stage.yml', 'session-info-stage', 'staging']] as const) {
       const text = wf(file);

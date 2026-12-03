@@ -182,6 +182,8 @@ jobs:
         env:
           ENV: qa
           CI: true
+          # ADR 0022: fail at minute 1 (not warn) when the adopted session is shorter than the 4 h run window
+          SESSION_ENFORCE_WINDOW: '1'
           NAVIGATION_TIMEOUT: 120000
           QA_APP_URL: ${{ secrets.QA_APP_URL }}
           QA_API_BASE_URL: ${{ secrets.QA_API_BASE_URL }}
@@ -355,6 +357,8 @@ jobs:
         env:
           ENV: qa
           CI: true
+          # ADR 0022: fail at minute 1 (not warn) when the adopted session is shorter than the 4 h run window
+          SESSION_ENFORCE_WINDOW: '1'
           NAVIGATION_TIMEOUT: 120000
           QA_APP_URL: ${{ secrets.QA_APP_URL }}
           QA_API_BASE_URL: ${{ secrets.QA_API_BASE_URL }}
