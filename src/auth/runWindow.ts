@@ -127,3 +127,39 @@ export function effectiveRunWindow(opts: {
     reason: `${tests} selected test(s) on ${opts.workers} worker(s): ${Math.round(windowMs / 60000)} min (floor ${RUN_WINDOW_FLOOR_MS / 60000}, full ${Math.round(opts.fullWindowMs / 60000)})`,
   };
 }
+
+export interface ShortSessionInput {
+  role: string;
+  endIso: string;
+  minutesLeft: number;
+  windowMin: number;
+  /** SESSION_ENFORCE_WINDOW=1, set only on the qa/stage shard and formFields steps (ADR 0022). */
+  enforce: boolean;
+}
+
+/**
+ * What a CI job does when its session has less than the run window left. Default: warn (dev smoke, Jenkins, prod and
+ * every job that does not opt in keep today's behaviour). Opted in (ADR 0022): fail at minute 1, naming the cause and
+ * the fix, instead of failing ~10 minutes before the session's end in the app's token-refresh cascade.
+ */
+export function ciShortSessionVerdict(input: ShortSessionInput): { action: 'warn' | 'fail'; message: string } {
+  const { role, endIso, minutesLeft, windowMin } = input;
+  const left = `the ${role} session ends at ${endIso} (${minutesLeft} min left), less than the ${windowMin} min run window`;
+  if (!input.enforce) {
+    return {
+      action: 'warn',
+      message:
+        `[globalSetup] WARNING: ${left}. ` +
+        "CI shards never renew a session (the renew-session job of sandbox, qa and stage does, before the shards); a failure near that time may be the app's token-refresh cascade (ADR 0017).",
+    };
+  }
+  return {
+    action: 'fail',
+    message:
+      `[globalSetup] ${left}, and this job requires the window (SESSION_ENFORCE_WINDOW=1). ` +
+      'A login inside a live session returns the SAME token, so this session was left by an earlier run (CI or a local run) and logging in again cannot extend it. ' +
+      `The workflow's renew-session job logs it out once before the test jobs; it did not give this job a long enough session (it did not run, or this job started later than its window covers). ` +
+      `Fix: re-run the WHOLE workflow so renew-session runs first (re-running only this job reuses the same session), or log the ${role} account out and start again. ` +
+      'Not a test failure: no test ran.',
+  };
+}

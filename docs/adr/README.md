@@ -3,7 +3,7 @@
 > **Purpose:** Index of ADRs and the template to write a new one.
 > **Read when:** You made or reversed a design decision (Definition of Done step 4).
 > **Size budget:** 8k chars (hard cap 60k)
-> **Last verified:** 2026-11-26 @ bfc345c
+> **Last verified:** 2026-12-03 @ c562351
 
 One page per decision, max about 3.5k chars. Never edit an accepted ADR's decision silently: add a new ADR and mark the old one Superseded.
 
@@ -30,6 +30,7 @@ One page per decision, max about 3.5k chars. Never edit an accepted ADR's decisi
 | [0019](0019-capacity-gate-before-any-test.md) | Capacity gate: read the limits once before any test, stop at 0 records left | Accepted |
 | [0020](0020-intro-popup-at-source-and-context-handler.md) | Ctrl K intro pop-up: `seen` in every saved state plus a context-level locator handler | Accepted |
 | [0021](0021-keyboard-shortcuts-module.md) | Keyboard shortcuts module: auto-detection, clean-state contexts, absence proofs, a lead per test | Accepted |
+| [0022](0022-ci-session-window-renew-guard-and-state-replace.md) | CI starts on a session that lasts the run: renew in qa/stage (480 min), opt-in guard, a rejected state is replaced not unlinked | Accepted (written, not yet run in CI) |
 
 ## Template
 ```

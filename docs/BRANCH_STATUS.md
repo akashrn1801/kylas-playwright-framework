@@ -3,7 +3,7 @@
 > **Purpose:** Where the current feature branch stands (PR, CI result, open questions); a dated snapshot, not a rulebook.
 > **Read when:** You start a session on this branch, or need to know what is unmerged and unproven.
 > **Size budget:** 4k chars (hard cap 60k)
-> **Last verified:** 2026-11-25 @ c59da69
+> **Last verified:** 2026-12-03 @ c562351
 
 Snapshot of 2026-11-25. Git facts come from the maintainer's statements; re-check before trusting.
 
@@ -19,7 +19,7 @@ Snapshot of 2026-11-25. Git facts come from the maintainer's statements; re-chec
   - The Kylas bug report (kept outside the repo).
 - **B6/B8 plan (2026-11-16, not fixed):** `MeetingsPage.saveEditedMeeting` swallows the modal-hidden wait and sleeps 1 s; `TasksPage.saveEditedTask` waits only for the modal to close; `BasePage.fillTextLikeCustomField` and siblings skip a missing field with a log line; no test verifies Customer Emotion after save; CL24 (`call-logs.spec.ts:582`) unconditional `test.skip`, reason contradicted by locators-and-timing.md: re-verify. KI-65.
 - **Run window:** the 4 h window is strict for short local runs; scale it to the selected tests, or document `SESSION_MIN_REMAINING_FOR_RUN_MS` in RUNBOOK.
-- **Auth:** sandbox only: `renew-session` logs out once and logs in fresh when under 4 h is left (ADR 0017 amendment); qa/stage/main never log out. 429 on headless re-login in the refresh cascade: recorded, not fixed.
+- **Auth:** `renew-session` (sandbox; qa and stage since 2026-12-03, [ADR 0022](./adr/0022-ci-session-window-renew-guard-and-state-replace.md), not yet run there) logs out once and logs in fresh when under 480 min is left; main/prod/dev/Jenkins never log out. 429 on headless re-login in the refresh cascade: recorded, not fixed.
 
 ## `feature/ci-rerun-shard-20261103` (fully contained in the hardening branch)
 

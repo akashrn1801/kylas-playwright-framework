@@ -384,6 +384,8 @@ jobs:
         env:
           ENV: staging
           CI: true
+          # 480 min (2026-12-03, ADR 0022): formFields/rerun start hours after the renewal, so the renewal window covers the whole run
+          SESSION_MIN_REMAINING_FOR_RUN_MS: '28800000'
           STAGING_APP_URL: ${{ secrets.STAGING_APP_URL }}
           STAGING_API_BASE_URL: ${{ secrets.STAGING_API_BASE_URL }}
           STAGING_ADMIN_EMAIL: ${{ secrets.STAGING_ADMIN_EMAIL }}
@@ -485,6 +487,8 @@ jobs:
         env:
           ENV: staging
           CI: true
+          # ADR 0022: fail at minute 1 (not warn) when the adopted session is shorter than the 4 h run window
+          SESSION_ENFORCE_WINDOW: '1'
           NAVIGATION_TIMEOUT: 120000
           STAGING_APP_URL: ${{ secrets.STAGING_APP_URL }}
           STAGING_API_BASE_URL: ${{ secrets.STAGING_API_BASE_URL }}
@@ -906,6 +910,8 @@ jobs:
         env:
           ENV: staging
           CI: true
+          # ADR 0022: fail at minute 1 (not warn) when the adopted session is shorter than the 4 h run window
+          SESSION_ENFORCE_WINDOW: '1'
           NAVIGATION_TIMEOUT: 120000
           STAGING_APP_URL: ${{ secrets.STAGING_APP_URL }}
           STAGING_API_BASE_URL: ${{ secrets.STAGING_API_BASE_URL }}

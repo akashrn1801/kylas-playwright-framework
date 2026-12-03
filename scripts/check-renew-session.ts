@@ -162,6 +162,56 @@ async function main(): Promise<void> {
     try { await renewRole('admin', s.deps); } catch (e) { message = String(e); }
     check(/no access token/.test(message) && s.calls.logouts.length === 0, 'a login answer without data.accessToken fails by name and logs nothing out');
   }
+  // ADR 0022 (2026-12-03): the renewal window is 480 min in CI, so a session with 300 min left (enough for ONE shard, too short for
+  // formFields hours later) is logged out, one with 500 left is untouched; the old 240 window leaves the 300 min session alone.
+  {
+    const WINDOW_480 = 480;
+    const s300 = setup({ logins: [makeJwt('ACCESS-300', 300), makeJwt('ACCESS-300-NEW', 719)], windowMin: WINDOW_480 });
+    await renewRole('admin', s300.deps);
+    check(s300.calls.logouts.length === 1 && s300.calls.logouts[0] === 'ACCESS-300' && s300.calls.logins.length === 2, '480 min window, 300 min left: one logout of the ACCESS token and a fresh login');
+    check(s300.logs.some((l) => /300 min left, under the 480 min run window/.test(l)) && s300.logs.some((l) => /session renewed at \S+, ends \S+ \(71\d min left\)/.test(l)), '480 min window, 300 min left: the log names the window and the renewed end');
+    const s500 = setup({ logins: [makeJwt('ACCESS-500', 500)], windowMin: WINDOW_480 });
+    await renewRole('restricted', s500.deps);
+    check(s500.calls.logouts.length === 0 && s500.calls.logins.length === 1 && s500.logs.some((l) => /session OK, ends \S+ \(500 min left; needs 480\)/.test(l)), '480 min window, 500 min left: untouched (one login, no logout), "session OK"');
+    const s479 = setup({ logins: [makeJwt('ACCESS-479', 479), makeJwt('ACCESS-479-NEW', 719)], windowMin: WINDOW_480 });
+    await renewRole('admin', s479.deps);
+    check(s479.calls.logouts.length === 1, '480 min window, 479 min left: renewed (the edge is strict)');
+    const s240 = setup({ logins: [makeJwt('ACCESS-240', 300)], windowMin: 240 });
+    await renewRole('admin', s240.deps);
+    check(s240.calls.logouts.length === 0, 'the old 240 min window leaves a 300 min session alone (the gap this closes)');
+    // a session that cannot reach 480 min even when fresh fails loudly (a 4 h token would never satisfy the window)
+    const short = setup({ logins: [makeJwt('ACCESS-S', 100), makeJwt('ACCESS-S2', 400)], windowMin: WINDOW_480 });
+    const shortError = await caught(() => renewRole('admin', short.deps));
+    check(shortError instanceof RenewalError && shortError.detail.kind === 'not-renewed-after-logout', '480 min window, a fresh session of only 400 min fails by name');
+  }
+  // the workflows carry the 480 min window in the renew step, and qa/stage wire the job in front of every test job
+  {
+    const wf = (name: string): string => fs.readFileSync(path.resolve(__dirname, '../.github/workflows', name), 'utf-8');
+    const jobBlock = (text: string, job: string): string => {
+      const start = text.indexOf(`\n  ${job}:\n`);
+      if (start === -1) return '';
+      const rest = text.slice(start + 1);
+      const next = rest.slice(1).search(/\n  [a-z][a-z0-9-]*:\n/);
+      return next === -1 ? rest : rest.slice(0, next + 1);
+    };
+    const WINDOW_MS = '28800000';
+    check(Number(WINDOW_MS) === 480 * 60_000, 'SESSION_MIN_REMAINING_FOR_RUN_MS 28800000 is 480 min');
+    for (const [file, env] of [['sandbox.yml', 'staging'], ['qa.yml', 'qa'], ['stage.yml', 'staging']] as const) {
+      const renew = jobBlock(wf(file), 'renew-session');
+      check(renew.includes(`SESSION_MIN_REMAINING_FOR_RUN_MS: '${WINDOW_MS}'`) && renew.includes(`ENV: ${env}`) && renew.includes('npx ts-node scripts/renew-session.ts'), `${file}: renew-session step sets ENV ${env} and the 480 min window`);
+      check(!renew.includes('SESSION_ENFORCE_WINDOW'), `${file}: the renew-session job does not set SESSION_ENFORCE_WINDOW (it gives the session, it does not require one)`);
+    }
+    for (const [file, art, dir] of [['qa.yml', 'session-info-qa', 'qa'], ['stage.yml', 'session-info-stage', 'staging']] as const) {
+      const text = wf(file);
+      check(/\n    needs: \[plan, renew-session\]\n/.test(jobBlock(text, 'run-tests')), `${file}: run-tests needs renew-session (skipped when the renewal fails)`);
+      const ff = jobBlock(text, 'run-formfields-tests');
+      check(/\n    needs: \[renew-session, run-tests\]\n/.test(ff) && ff.includes("if: ${{ !cancelled() && needs.renew-session.result == 'success' }}"), `${file}: formFields needs a successful renewal, still !cancelled()`);
+      const merge = jobBlock(text, 'merge-and-report');
+      check(/\n    needs: \[plan, renew-session, /.test(merge) && merge.includes('if: always()') && merge.includes('needs.renew-session.result') && merge.includes(`name: ${art}`) && merge.includes(`path: reports/${dir}`), `${file}: merge-and-report reads the renewal result and downloads ${art}`);
+      const renew = jobBlock(text, 'renew-session');
+      check(!/\n    needs:/.test(renew) && renew.includes(`name: ${art}`) && renew.includes(`reports/${dir}/renew-session-failed.json`), `${file}: renew-session has no needs and uploads ${art}`);
+    }
+  }
   await failureReporting();
   process.stdout.write(failed === 0 ? `\ncheck:renew-session — all ${total} checks passed\n` : `\ncheck:renew-session — ${failed} of ${total} check(s) FAILED\n`);
   process.exitCode = failed === 0 ? 0 : 1;
