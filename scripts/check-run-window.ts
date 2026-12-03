@@ -3,7 +3,9 @@
  * local runs, stays at the full window for whole-suite, CI, explicit-override and uncountable selections.
  * Run: npm run check:run-window
  */
-import { effectiveRunWindow, scaledRunWindowMs, selectionArgs, countListedTests, listSelectedTests, RUN_WINDOW_FLOOR_MS } from '../src/auth/runWindow';
+import * as fs from 'fs';
+import * as path from 'path';
+import { ciShortSessionVerdict, effectiveRunWindow, scaledRunWindowMs, selectionArgs, countListedTests, listSelectedTests, RUN_WINDOW_FLOOR_MS } from '../src/auth/runWindow';
 
 let failed = 0;
 const check = (ok: boolean, name: string): void => {
@@ -54,6 +56,30 @@ const three = listSelectedTests([spec, '--project=chromium', '--repeat-each=3'])
 const all = listSelectedTests([spec]);
 check(one !== null && one > 0 && three === one * 3, `real --list: --repeat-each=3 triples the count (${one} -> ${three})`);
 check(one !== null && all !== null && all >= one, `real --list: no --project counts every configured project (${all} >= ${one} for chromium)`);
+
+// ADR 0022: a short session in CI warns by default and fails at minute 1 only for a job that sets SESSION_ENFORCE_WINDOW=1
+// (qa, stage and sandbox shard + formFields steps: 6 steps; sandbox's rerun-failed step and every other workflow stay warn-only).
+const shortSession = { role: 'admin', endIso: '2026-12-03T04:28:25.883Z', minutesLeft: 72, windowMin: 240 };
+const warned = ciShortSessionVerdict({ ...shortSession, enforce: false });
+const failedVerdict = ciShortSessionVerdict({ ...shortSession, enforce: true });
+check(warned.action === 'warn' && /WARNING: the admin session ends at 2026-12-03T04:28:25.883Z \(72 min left\), less than the 240 min run window/.test(warned.message), 'not opted in (dev smoke, Jenkins, prod): a short CI session only warns, as before');
+check(failedVerdict.action === 'fail' && /72 min left/.test(failedVerdict.message) && /04:28:25.883Z/.test(failedVerdict.message) && /240 min run window/.test(failedVerdict.message), 'opted in: a short session fails and names the end time, minutes left and window');
+check(/SAME token/.test(failedVerdict.message) && /renew-session/.test(failedVerdict.message) && /re-run the WHOLE workflow/.test(failedVerdict.message) && /no test ran/.test(failedVerdict.message), 'the failure names the cause (same token), the job that should have prevented it, the fix and that no test ran');
+check(!/password|secret|Bearer/i.test(failedVerdict.message + warned.message), 'neither message carries a credential word');
+const wfText = (name: string): string => fs.readFileSync(path.resolve(__dirname, '../.github/workflows', name), 'utf-8');
+const enforcing = (name: string): string[] =>
+  [...wfText(name).matchAll(/      - name: (Run [^\n]*)\n(?:        if: [^\n]*\n)?        env:\n(?:          [^\n]*\n|          #[^\n]*\n)*?          SESSION_ENFORCE_WINDOW: '1'\n/g)].map((m) => m[1]);
+for (const file of ['qa.yml', 'stage.yml', 'sandbox.yml']) {
+  const steps = enforcing(file);
+  check(steps.length === 2 && steps.some((s) => /^Run (regression tests|full suite|selective tests) \(shard/.test(s)) && steps.some((s) => /^Run formFields tests/.test(s)), `${file}: SESSION_ENFORCE_WINDOW=1 is on exactly the shard step and the formFields step`);
+}
+check((wfText('sandbox.yml').match(/SESSION_ENFORCE_WINDOW/g) ?? []).length === 2, 'sandbox.yml: SESSION_ENFORCE_WINDOW appears exactly twice (shard + formFields); the rerun-failed and renew-session jobs do not set it');
+for (const file of ['dev.yml', 'prod.yml', 'main.yml', 'rerun-failed.yml', 'staging-promotion-gate.yml']) {
+  check(!wfText(file).includes('SESSION_ENFORCE_WINDOW'), `${file}: no SESSION_ENFORCE_WINDOW (unchanged behaviour)`);
+}
+for (const file of ['Jenkinsfile', 'Jenkinsfile.qa', 'Jenkinsfile.staging', 'Jenkinsfile.prod', 'Jenkinsfile.sandbox']) {
+  check(!fs.readFileSync(path.resolve(__dirname, '..', file), 'utf-8').includes('SESSION_ENFORCE_WINDOW'), `${file}: no SESSION_ENFORCE_WINDOW (unchanged behaviour)`);
+}
 
 if (failed > 0) {
   console.log(`\ncheck:run-window — ${failed} check(s) FAILED`);

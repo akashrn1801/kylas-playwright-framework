@@ -35,6 +35,13 @@ export class ShareRulesPage extends BasePage {
   private readonly permissionSwitch = (permission: SharePermission): Locator =>
     this.page.locator(`.custom-control:has(#inp_${permission})`);
 
+  // WHY an id SUFFIX (same convention as filterEntityLookupInput): `undefined_22_` is a position in the
+  // form, `_input_fromId` is the field's own internal name. The id sits on react-select's text input.
+  private readonly recordOwnerInput = (): Locator => this.page.locator('[id$="_input_fromId"]');
+
+  // The open react-select menu is rendered in a body-level portal, so it cannot be scoped to its control
+  private readonly openSelectMenu = (): Locator => this.page.locator('.is-invalid__menu');
+
   private readonly permissionInput = (permission: SharePermission): Locator =>
     this.page.locator(`#inp_${permission}`);
 
@@ -134,6 +141,25 @@ export class ShareRulesPage extends BasePage {
     return Number(match[1]);
   }
 
+  // WHY (stage, 2026-12-03, bundle index.01792c004e0b688c; run 1 on index.e8e785e421aef3f0 did not do it):
+  // the rule edit page opens its Record Owner "From" menu by itself on load. Its full-viewport blocker
+  // (`css-1dsbpcp`) then covers the permission switches and Delete. Closed by BLURRING the input, not with
+  // Escape: blur makes react-select close the menu and clear only the typed search text, it never selects
+  // an option or touches the chosen value, whereas Escape is the key react-select also uses to clear a
+  // value. Only acts when a menu is open (instant check, no wait), so it stays correct if the app reverts.
+  private async closeRecordOwnerMenuIfOpen(): Promise<void> {
+    if ((await this.openSelectMenu().count()) === 0) return;
+    await this.recordOwnerInput().blur({ timeout: config.timeouts.expect });
+    await this.withSessionExpiryRecovery(() =>
+      expect(this.openSelectMenu(), 'Record Owner menu closed after blur').toHaveCount(0, {
+        timeout: config.timeouts.expect,
+      })
+    );
+    logger.warn(
+      '[share rule edit page] Record Owner menu was open on load (app behaviour change on stage), closed it'
+    );
+  }
+
   async assertSingleRuleListedFor(entityType: ShareEntityType, recordName: string): Promise<void> {
     await this.withSessionExpiryRecovery(() =>
       expect(this.listRows(), 'Rows listed for the filtered record').toHaveCount(1, {
@@ -162,6 +188,7 @@ export class ShareRulesPage extends BasePage {
     await this.withSessionExpiryRecovery(() =>
       expect(this.permissionInput('read')).toBeVisible({ timeout: config.timeouts.navigation })
     );
+    await this.closeRecordOwnerMenuIfOpen();
     return Number(match[1]);
   }
 
