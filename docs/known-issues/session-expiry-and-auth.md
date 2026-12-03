@@ -3,7 +3,7 @@
 > **Purpose:** Resolved incidents about login, JWT/session expiry recovery, URL building for auth calls, credential logging and the shared credential file.
 > **Read when:** Touching `AuthManager`, `withSessionExpiryRecovery()`, fixtures' fixture-setup navigation, or investigating a redirect to `/signIn` / "Forbidden" mid-test.
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-10-29 @ 4a85ad7
+> **Last verified:** 2026-12-03 @ c562351
 
 Open items on this topic (JWT lifetime variance, storage-state age) live in `docs/KNOWN_ISSUES_ACTIVE.md`, not here.
 
@@ -57,6 +57,11 @@ Open items on this topic (JWT lifetime variance, storage-state age) live in `doc
 - **Fix:** the access token is sent; every renew-session step logs fingerprints, iat, expiry and the old token's `users/me` status. No wait is needed. Not probed: the restricted role (same code path; its 11-17 test used the access token).
 - **Side effect of the probe:** it revoked the shared admin token; the new admin session ends 2026-11-25T04:53:09Z.
 - **Reporting (same day):** a renew-session failure is now named instead of "Incomplete run". `renewSessionsForRun` writes `reports/<env>/renew-session-failed.json` (role, kind `not-renewed-after-logout` / `logout-failed` / `login-failed` / `token-unreadable` / `other`, minutes left, session end, same session or not, the old token's `users/me` status), an `::error title=Session renewal failed — no test ran` annotation and a step summary table; the file travels in the `session-info-sandbox` artifact. `verify-shard-completeness.sh` also writes `cause: "renew-session:<job result>"` into `shard-completeness.json` from `needs.renew-session.result`, so the cause survives a missing artifact. In the email `computeOverallVerdict` returns blocked ("BLOCKED — admin session not renewed", headline "No test ran — …"), the subject carries that label, and the incomplete-run banner says no test job started and the jobs were skipped, not crashed (also in the report-unavailable alert). Tests: `npm run check:renew-session` (30), `npm run check:build235` (54).
+
+### WRITTEN 2026-12-03, not yet run in CI — qa/stage started on a 72-82 min session; the 001002 recovery unlinked a fresh state (qa 47025408944, stage 47025905352)
+- **Root cause:** a login inside a live session returns the same token; a local staging run 11 h earlier left the session both runs adopted (`expiry` identical to the millisecond, `504 min left` in the run before). The app's refresh answered `400 001002` ~12 min before its end; the 001002 recovery unlinked the shared state at 04:17:31.7Z, 1.7 s after another worker had saved a fresh admin state at 04:17:30Z, and the next re-auth threw `Session for re-auth <role> is not whole after the token swap` (deals.spec 267/295/316). Consecutive CI runs poison each other the same way.
+- **Fix ([ADR 0022](../adr/0022-ci-session-window-renew-guard-and-state-replace.md)):** `renew-session` in qa/stage with a 480 min window (sandbox too); opt-in `SESSION_ENFORCE_WINDOW=1` (qa/stage/sandbox shard and formFields steps) fails at minute 1; a rejected state is replaced by a login, never unlinked (hardened, end-to-end unproven). main, prod, dev, Jenkins: out of scope on purpose.
+- **Proof so far:** offline only (`check:renew-session`, `check:run-window`, `check:rejected-session`). Open item and next check: [KNOWN_ISSUES_ACTIVE.md](../KNOWN_ISSUES_ACTIVE.md).
 
 ### OPEN (KI-51) — cross-shard admin session storm, sandbox run 40821683680 (staging) — 2026-10-29
 - **Timeline (from the log):** `05:24-05:26` every shard logs `token for role admin has 6xx-7xxs remaining`. `05:26:50.147` shard 3: `has only 595s remaining — proactively refreshing`, then `Mid-test session expiry ... re-authenticating headlessly` (two workers, complete 05:26:51-52). `05:26:53` shard 1: `Session expiry detected for admin — redirected to /signIn`. Re-logins then recur on shards 1-4 (05:27:51, 05:29:58, 05:31:43, 05:32:37, 05:34:25) with fresh expiry detections between them. Fresh logins show `42844s` remaining; the cached admin token had about 26 min of life in total.
