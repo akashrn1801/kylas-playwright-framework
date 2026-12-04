@@ -79,6 +79,10 @@ export function trackFailedWrites(page: Page): void {
     // /reports/ calls are POSTed READS (dashboards, Related Deals widgets): a failing one is not a rejected save
     // (seen 2026-10-30: a transient `POST /v4/reports/deals` 400 000000 was reported as the company clone's failure)
     if (/\/reports\//.test(pathname)) return;
+    // POSTed searches are reads too (2026-12-04, QA run 47150411003: `POST /v1/ai-agent/search` 400 000000 was named as
+    // the "rejected save" in 39 formFields lead/contact failures). Only a path SEGMENT exactly "search" counts, so
+    // e.g. /v1/researchers/ is still a write.
+    if (/\/search(\/|$)/.test(pathname)) return;
     const status = response.status();
     void readApiCode(response).then((code) => {
       lastFailedWrite.set(page, {

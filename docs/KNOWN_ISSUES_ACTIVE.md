@@ -134,7 +134,7 @@
 
 ### KI-57 — `assertNoFormErrors()` reads ANY error toast, including ones from unrelated requests
 - **Status:** open (fixed only for company clone) · **Since:** 2026-10-30
-- **What:** the company clone saved ("Company cloned (Company ID: 272255)") while the Related Deals widget raised its own error toast (`POST /v4/reports/deals` 400 000000); the test failed with "Validation errors found in company clone form". Reproduced by forcing that request to fail. Fixed for `cloneCompany()` and `failedWriteTracker` (`/reports/` POSTs); the same shape remains at ~90 other callers.
+- **What:** the company clone saved ("Company cloned (Company ID: 272255)") while the Related Deals widget toasted an error (`POST /v4/reports/deals` 400 000000); the test failed with "Validation errors found in company clone form"; reproduced by forcing it to fail. Fixed for `cloneCompany()`; `failedWriteTracker` skips POSTed reads (`/reports/`, `/search` 2026-12-04); ~90 other callers keep the shape.
 
 ### KI-58 — Staging: lead and contact creates with an e-mail or phone return 400 000000
 - **Status:** open, root cause not confirmed (backend/config suspected) · **Since:** 2026-10-30 (uniqueness set to EMAIL_PHONE)
