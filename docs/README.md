@@ -3,7 +3,7 @@
 > **Purpose:** One-line map of every document in this folder and when to open it.
 > **Read when:** You do not know which doc answers your question.
 > **Size budget:** 6k chars (hard cap 60k)
-> **Last verified:** 2026-11-26 @ 3c48a02
+> **Last verified:** 2026-12-03 @ 1516a43
 
 | Doc | Purpose | Read when |
 |---|---|---|
@@ -21,6 +21,7 @@
 | [CHANGELOG_ARCHIVE_2.md](./CHANGELOG_ARCHIVE_2.md) | Changelog entries 2026-11-19 to 2026-11-20, verbatim | You need the full wording of a change from those days |
 | [CHANGELOG_ARCHIVE_3.md](./CHANGELOG_ARCHIVE_3.md) | Changelog entries 2026-11-23 to 2026-11-25, verbatim | You need the full wording of a change from those days |
 | [CHANGELOG_ARCHIVE_4.md](./CHANGELOG_ARCHIVE_4.md) | Changelog entries dated 2026-11-25 (second part), verbatim | You need the full wording of a change from that day |
+| [CHANGELOG_ARCHIVE_5.md](./CHANGELOG_ARCHIVE_5.md) | Changelog entries dated 2026-11-26 (email alignment audit, tags fix, email #242 piece 1), verbatim | You need the full wording of one of those changes |
 | [adr/README.md](./adr/README.md) | Architecture decision records | Asking why something is built this way |
 | [BRANCH_STATUS.md](./BRANCH_STATUS.md) | Dated snapshot of the current branch: PR, CI result, follow-ups | Starting a session on a feature branch |
 | [GLOSSARY.md](./GLOSSARY.md) | Terms and abbreviations | A term is unfamiliar |
