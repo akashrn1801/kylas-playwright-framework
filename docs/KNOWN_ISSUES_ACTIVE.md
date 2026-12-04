@@ -75,12 +75,6 @@
 - **Tests:** no wait passes a stall. Create captures, saves, `LoginPage` and lookups say "sent, no answer" or "never sent"; list/detail failures append `describePageStall()`.
 - **Next check:** compare timestamps across shards on a recurrence; ask Kylas for gateway logs for 2026-11-18 18:36-18:37Z and 2026-11-19 05:26, 05:32-05:33, 05:40-05:41Z.
 
-### KI-70 — Quick-task "Assigned To" menu closes at once: it opens on hover and the click steals its focus (2026-11-18)
-- **Status:** root cause found in the app bundle 2026-11-19; fixed, verify in sandbox · **Since:** 2026-11-17
-- **What:** CO10, COR9, sandbox 44258530411 (deals.rbac:574), 44361216176 (companies.rbac:330, contacts.rbac:174). Both 44361216176 errors: focusin INPUT +165/+181 ms, menu ADDED, focusout INPUT -> `BUTTON.assign-to` 4 ms later, menu REMOVED 6 ms after, lookup fired after the removal, the second click adds no event.
-- **Cause (bundle `index.d0a7f5a2…`, quick-task form):** `button.assign-to` has `onClick: preventDefault` and opens on `onMouseEnter`; the Field renders with `autoFocus` and `input.onBlur` closes it. Playwright's click moves the pointer (mouseenter: menu renders, input focused) then mousedown: the browser focuses the button, the input blurs, the menu closes. It passes if mousedown lands before the autofocus. A second click cannot reopen it (pointer already over the button: no new mouseenter). Due date and Priority also open on mouseenter (no blur handler). The Tasks Add dropdown (tasks.rbac:273) is a Bootstrap click toggle, cause unconfirmed.
-- **Fix (2026-11-19):** `openMenuAndWaitForItem(..., {openBy:'hover'})` for Assigned To and due date (pointer parked, `hover()`, one retry); 20/20 opens passed. Close after a clean sandbox run. Tasks Add dropdown: Bootstrap click, unchanged.
-
 ### KI-69 — Restricted owner's lead menu without "Delete" (2026-11-16)
 - **Status:** open, cause found, fix awaiting verification · **Since:** staging `leads.rbac.spec.ts:762` (12/12 fail), 698
 - **What:** own lead's ellipsis menu had only "Clone" and "Trigger Sequence" although the API said `recordActions.delete: true`. Cause: `restricted.json` (re-auth of a signed-out page, 17:04Z) lacked `userId/tenantId/userName/slingApp`; rebuilt: both pass 2/2. Fix: state guard + globalSetup key check (ADR 0017); close after the next full runs.

@@ -101,10 +101,10 @@ flowchart LR
 Replaces Playwright's blind count-based `--shard=N/M`. It runs `playwright test --list --reporter=json`, drops every file under the shared-config suites' directories, then first-fit-decreasing bin-packs the remaining spec FILES into bins of at most 125 tests <!-- doc-figure-ok --> (`--tests-per-shard`, derived from measured throughput at 2 workers targeting ~90 min per shard). A file is never split. Output (`shard_total`, `shards_json`, `test_count`) goes to `$GITHUB_OUTPUT`, or to stdout locally. Current plan:
 
 <!-- GEN:shard-plan:START -->
-| Scope | Core shards (file-atomic) | Tests per core shard | formFields shards (fixed, one per entity) |
-|---|---:|---|---:|
-| `--grep @regression` (qa, escalated sandbox) | 5 | 124 / 125 / 125 / 123 / 108 | 6 |
-| full suite (stage, main) | 5 | 124 / 125 / 125 / 123 / 108 | 6 |
+| Scope | Core shards (file-atomic) | Tests per core shard | Shortcuts stage tests (own job) | formFields shards (fixed, one per entity) |
+|---|---:|---|---:|---:|
+| `--grep @regression` (qa, escalated sandbox) | 5 | 70 / 125 / 125 / 123 / 105 | 57 | 6 |
+| full suite (stage, main) | 5 | 70 / 125 / 125 / 123 / 105 | 57 | 6 |
 <!-- GEN:shard-plan:END -->
 
 Run it locally with `npx ts-node scripts/plan-shards.ts --grep @regression` (read-only). Decision record: [ADR 0003](./adr/0003-file-atomic-shard-planner.md).
@@ -119,6 +119,17 @@ The Form Field Limit tests mutate one shared, account-wide field configuration. 
 - Why not a dynamic matrix: it would add a `needs: plan` hop to a job that previously had none. Sandbox is the exception (its `detect` job is already a dependency).
 
 Decision record: [ADR 0002](./adr/0002-formfields-carve-out-from-sharding.md); lock design: [ADR 0005](./adr/0005-heartbeat-based-lock.md); serial scoping: [ADR 0006](./adr/0006-serial-sub-blocks.md); dedicated fields: [ADR 0001](./adr/0001-dedicated-custom-fields.md). History: [known-issues/sharding-and-locks.md](./known-issues/sharding-and-locks.md).
+
+### 4.2a Shortcuts stage (`run-shortcuts-tests`, job name `playwright-shortcuts`)
+
+The Keyboard shortcuts specs (`tests/ui/shortcuts`, `tests/rbac/shortcuts`) run as their own job after the core shards, not inside one. Why (recorded in the workflow comments): the tests are keyboard-driven and run alone, so other tests keep their shard and a failure here does not touch a core shard. They hold no account-wide state (preferences stay in the test's browser context), so this is **not** a shared-config suite and is not in `sharedConfigSuites.json`; its directories live in `config/stageSuites.json`.
+
+- **Planner:** qa, stage and main call `plan-shards.ts --split-stage-suites`: it packs exactly as before, then removes the stage's files from their bins (shard ids kept). Sandbox does the same in `detect` through `.github/scripts/split-shortcuts-target.sh`. The figures table in 4.1 is the core plan after the carve-out.
+- **Job:** `needs: [renew-session, run-tests]` in qa and stage, `needs: [run-tests]` in main (no renew job there), `[detect, renew-session, run-tests, rerun-failed]` in sandbox (runs only when `run_shortcuts_track` is true). One job, no matrix, `timeout-minutes: 180`, `--workers=2` (sandbox: the `detect` value), no `--retries` (config default), `SESSION_ENFORCE_WINDOW=1` in qa and stage. `run-formfields-tests` needs it, so formFields starts after it.
+- **Reporting:** artifacts `blob-report-<env>-shortcuts`, `misc-errors-<env>-shortcuts` and the capacity files; `merge-and-report` lists the job in `needs` and merges them like a shard. The same attempt gate as formFields (ADR 0015) skips it when it already passed. No rerun for this stage in sandbox.
+- The step is still named "Run formFields tests for shortcuts": the gate matches that name.
+
+Decision record: [ADR 0023](./adr/0023-shortcuts-tests-run-as-their-own-ci-stage.md).
 
 ### 4.3 Sandbox's two decide branches
 

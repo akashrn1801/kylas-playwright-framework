@@ -23,6 +23,8 @@ Kylas added a command palette (Ctrl K), a "?" sheet with settings, g/c chords an
 - Tests built on the clean-state helper depend on the saved state's cookies and session; an expired session fails by name, because those pages are not registered for recovery.
 - `.github/scripts/detect-tests.sh` maps `src/modules/shortcuts` to `tests/ui/shortcuts/` only (like billing); the RBAC spec runs through a full regression or its own path.
 
+- The CI job layout for these specs (a separate stage after the core shards) is [ADR 0023](./0023-shortcuts-tests-run-as-their-own-ci-stage.md).
+
 ## How to revert
 Delete `tests/ui/shortcuts/`, `tests/rbac/shortcuts/`, `src/modules/shortcuts/`, `config.shortcuts`, and the shortcuts lines of `config/expected-test-counts.json` and `package.json`.
 
