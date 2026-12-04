@@ -466,7 +466,7 @@ jobs:
         run: npm ci
 
       # WHY bounded (2026-10-08): run 37669596623 hung 3h in apt-get update here. Per-attempt
-      # timeout + 3 attempts live in the script; step timeout is the backstop.
+      # timeout + 2 attempts live in the script; step timeout is the backstop.
       - name: Install Playwright browsers
         if: ${{ !vars.PLAYWRIGHT_IMAGE }}
         timeout-minutes: 10
@@ -887,7 +887,7 @@ jobs:
         run: npm ci
 
       # WHY bounded (2026-10-08): run 37669596623 hung 3h in apt-get update here. Per-attempt
-      # timeout + 3 attempts live in the script; step timeout is the backstop.
+      # timeout + 2 attempts live in the script; step timeout is the backstop.
       - name: Install Playwright browsers
         if: ${{ !vars.PLAYWRIGHT_IMAGE && (steps.gate.outputs.skip != 'true') }}
         timeout-minutes: 10
@@ -1058,7 +1058,7 @@ jobs:
         run: npm ci
 
       # WHY bounded (2026-10-08): run 37669596623 hung 3h in apt-get update here. Per-attempt
-      # timeout + 3 attempts live in the script; step timeout is the backstop.
+      # timeout + 2 attempts live in the script; step timeout is the backstop.
       - name: Install Playwright browsers
         if: ${{ !vars.PLAYWRIGHT_IMAGE && (steps.gate.outputs.skip != 'true') }}
         timeout-minutes: 10
