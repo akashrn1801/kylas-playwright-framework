@@ -34,7 +34,7 @@ setup_both() { setup_azure "$1"; printf 'http://eu-west-1.ec2.archive.ubuntu.com
 setup_none() { printf 'http://archive.ubuntu.com/ubuntu/\n' >"$1/apt-mirrors.txt"; }
 
 run_case "azure mirror is rewritten"                0 'rewrote 2 file\(s\); no azure/ec2 archive.ubuntu.com reference left' setup_azure
-run_case "ec2 mirror in apt-mirrors.txt is rewritten" 0 'rewriting .*apt-mirrors.txt to http://archive.ubuntu.com/ubuntu/'   setup_ec2
+run_case "ec2 mirror in apt-mirrors.txt is rewritten" 0 'rewriting .*apt-mirrors.txt to https://archive.ubuntu.com/ubuntu/'   setup_ec2
 run_case "azure and ec2 together"                   0 'rewrote 2 file\(s\); no azure/ec2 archive.ubuntu.com reference left' setup_both
 run_case "nothing to rewrite"                       0 'nothing to rewrite \(no azure/ec2 archive.ubuntu.com reference'      setup_none
 
@@ -42,7 +42,9 @@ run_case "nothing to rewrite"                       0 'nothing to rewrite \(no a
 rm -rf "$WORK/apt"; mkdir -p "$WORK/apt/apt.conf.d" "$WORK/apt/sources.list.d"; setup_ec2 "$WORK/apt"
 APT_DIR="$WORK/apt" APT_SUDO='' INSTALL_CMD=true REAP_APT=off bash "$SCRIPT" --with-deps >/dev/null 2>&1
 CASE_NAME="ec2 content"
-CHECK_NAME="apt-mirrors.txt now names archive.ubuntu.com"; check grep -q '^http://archive.ubuntu.com/ubuntu/' "$WORK/apt/apt-mirrors.txt"
+CHECK_NAME="apt-mirrors.txt now names archive.ubuntu.com"; check grep -q '^https://archive.ubuntu.com/ubuntu/' "$WORK/apt/apt-mirrors.txt"
+no_http_archive() { ! grep -q 'http://archive.ubuntu.com' "$WORK/apt/apt-mirrors.txt"; }
+CHECK_NAME="apt-mirrors.txt has no http:// archive.ubuntu.com"; check no_http_archive
 CHECK_NAME="priority suffix kept";                         check grep -q 'priority:1' "$WORK/apt/apt-mirrors.txt"
 CHECK_NAME="no azure/ec2 host left anywhere";             check no_host_left
 CHECK_NAME="99-ci-timeouts written under APT_DIR";        check test -s "$WORK/apt/apt.conf.d/99-ci-timeouts"
