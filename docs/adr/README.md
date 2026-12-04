@@ -31,6 +31,7 @@ One page per decision, max about 3.5k chars. Never edit an accepted ADR's decisi
 | [0020](0020-intro-popup-at-source-and-context-handler.md) | Ctrl K intro pop-up: `seen` in every saved state plus a context-level locator handler | Accepted |
 | [0021](0021-keyboard-shortcuts-module.md) | Keyboard shortcuts module: auto-detection, clean-state contexts, absence proofs, a lead per test | Accepted |
 | [0022](0022-ci-session-window-renew-guard-and-state-replace.md) | CI starts on a session that lasts the run: renew in qa/stage (480 min), opt-in guard, a rejected state is replaced not unlinked | Accepted (written, not yet run in CI) |
+| [0023](0023-shortcuts-tests-run-as-their-own-ci-stage.md) | Shortcuts tests run as their own CI stage, carved out of the core shards | Accepted |
 
 ## Template
 ```

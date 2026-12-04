@@ -58,7 +58,7 @@ check(one !== null && one > 0 && three === one * 3, `real --list: --repeat-each=
 check(one !== null && all !== null && all >= one, `real --list: no --project counts every configured project (${all} >= ${one} for chromium)`);
 
 // ADR 0022: a short session in CI warns by default and fails at minute 1 only for a job that sets SESSION_ENFORCE_WINDOW=1
-// (qa, stage and sandbox shard + formFields steps: 6 steps; sandbox's rerun-failed step and every other workflow stay warn-only).
+// (qa, stage and sandbox shard + formFields + shortcuts stage steps: 9 steps; sandbox's rerun-failed step and every other workflow stay warn-only).
 const shortSession = { role: 'admin', endIso: '2026-12-03T04:28:25.883Z', minutesLeft: 72, windowMin: 240 };
 const warned = ciShortSessionVerdict({ ...shortSession, enforce: false });
 const failedVerdict = ciShortSessionVerdict({ ...shortSession, enforce: true });
@@ -71,9 +71,9 @@ const enforcing = (name: string): string[] =>
   [...wfText(name).matchAll(/      - name: (Run [^\n]*)\n(?:        if: [^\n]*\n)?        env:\n(?:          [^\n]*\n|          #[^\n]*\n)*?          SESSION_ENFORCE_WINDOW: '1'\n/g)].map((m) => m[1]);
 for (const file of ['qa.yml', 'stage.yml', 'sandbox.yml']) {
   const steps = enforcing(file);
-  check(steps.length === 2 && steps.some((s) => /^Run (regression tests|full suite|selective tests) \(shard/.test(s)) && steps.some((s) => /^Run formFields tests/.test(s)), `${file}: SESSION_ENFORCE_WINDOW=1 is on exactly the shard step and the formFields step`);
+  check(steps.length === 3 && steps.some((s) => /^Run (regression tests|full suite|selective tests) \(shard/.test(s)) && steps.some((s) => /^Run formFields tests for \$\{\{ matrix\.entity/.test(s)) && steps.some((s) => /^Run formFields tests for shortcuts/.test(s)), `${file}: SESSION_ENFORCE_WINDOW=1 is on exactly the shard step, the formFields step and the shortcuts stage step`);
 }
-check((wfText('sandbox.yml').match(/SESSION_ENFORCE_WINDOW/g) ?? []).length === 2, 'sandbox.yml: SESSION_ENFORCE_WINDOW appears exactly twice (shard + formFields); the rerun-failed and renew-session jobs do not set it');
+check((wfText('sandbox.yml').match(/SESSION_ENFORCE_WINDOW/g) ?? []).length === 3, 'sandbox.yml: SESSION_ENFORCE_WINDOW appears exactly three times (shard, formFields, shortcuts stage); the rerun-failed and renew-session jobs do not set it');
 for (const file of ['dev.yml', 'prod.yml', 'main.yml', 'rerun-failed.yml', 'staging-promotion-gate.yml']) {
   check(!wfText(file).includes('SESSION_ENFORCE_WINDOW'), `${file}: no SESSION_ENFORCE_WINDOW (unchanged behaviour)`);
 }

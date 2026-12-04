@@ -213,10 +213,10 @@ With `fullyParallel: true`, same-file tests are **not** guaranteed to share a sh
 - `run-formfields-tests` is sequenced **after** the core shards (`needs: [run-tests]`, `if: ${{ !cancelled() }}`) to cut concurrent `globalSetup` load; `reset-field-config` (`if: always()`, after both tracks) blanks the dedicated form-field limits, and `merge-and-report` (which needs it) merges blob reports and sends one notification. In `sandbox.yml` the planner job is `detect`; it also sets the `run_scoped_tests` and `run_formfields_track` gates, and the formFields matrix there is the selected entities. Jenkins shards a branch the same way when it is listed in `KYLAS_SHARDED_BRANCHES` ([ADR-0012](./adr/0012-jenkins-sharded-runs-locks-and-guard.md)). Decisions: [ADR-0002](./adr/0002-formfields-carve-out-from-sharding.md), [ADR-0003](./adr/0003-file-atomic-shard-planner.md), [ADR-0006](./adr/0006-serial-sub-blocks.md), [ADR-0007](./adr/0007-sequence-formfields-after-core.md).
 
 <!-- GEN:shard-plan:START -->
-| Scope | Core shards (file-atomic) | Tests per core shard | formFields shards (fixed, one per entity) |
-|---|---:|---|---:|
-| `--grep @regression` (qa, escalated sandbox) | 5 | 124 / 125 / 125 / 123 / 108 | 6 |
-| full suite (stage, main) | 5 | 124 / 125 / 125 / 123 / 108 | 6 |
+| Scope | Core shards (file-atomic) | Tests per core shard | Shortcuts stage tests (own job) | formFields shards (fixed, one per entity) |
+|---|---:|---|---:|---:|
+| `--grep @regression` (qa, escalated sandbox) | 5 | 70 / 125 / 125 / 123 / 105 | 57 | 6 |
+| full suite (stage, main) | 5 | 70 / 125 / 125 / 123 / 105 | 57 | 6 |
 <!-- GEN:shard-plan:END -->
 
 ```mermaid

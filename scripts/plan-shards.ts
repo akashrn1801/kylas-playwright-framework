@@ -27,10 +27,22 @@
  * the fixed formFields workflow matrix — not two independently-maintained lists
  * that could drift apart.
  *
- * Usage: npx ts-node scripts/plan-shards.ts [--tests-per-shard 125] [<extra playwright --list args, e.g. --grep @regression>]
+ * Usage: npx ts-node scripts/plan-shards.ts [--tests-per-shard 125] [--split-stage-suites] [<extra playwright --list args, e.g. --grep @regression>]
  * Writes shard_total/shards_json/test_count to $GITHUB_OUTPUT when set
  * (mirrors the inline-bash "compute"/"decide" steps this replaces); prints
  * the same JSON to stdout otherwise, for local testing.
+ *
+ * --split-stage-suites (opt-in, default off; no caller passes it yet): for the
+ * suites listed in config/stageSuites.json (today: shortcuts) that get their OWN
+ * CI stage after the core shards. The planner packs EXACTLY as without the flag
+ * (those files included, so no other file changes shard), then removes the stage's
+ * files from their bins, recomputes each shard's testCount and test_count, and
+ * keeps the shard ids. It fails loudly if a configured directory matches no
+ * discovered file, a stage file is in no bin, or a bin ends up empty. Without the
+ * flag nothing here runs and the output is unchanged. config/stageSuites.json is
+ * NOT config/sharedConfigSuites.json: a stage suite is not a shared-config suite
+ * (no account-wide state), and several consumers treat the shared file as
+ * formFields-only. Jenkins never passes the flag, so it keeps these tests in core.
  */
 import { execSync } from 'child_process';
 import * as fs from 'fs';
@@ -115,8 +127,90 @@ function isSharedConfigSuiteFile(file: string, exclusionPrefixes: string[]): boo
   return exclusionPrefixes.some((prefix) => file.startsWith(prefix));
 }
 
-function parseArgs(argv: string[]): { testsPerShard: number; playwrightArgs: string[] } {
+interface StageSuiteEntry {
+  description?: string;
+  uiDir: string;
+  rbacDir: string;
+}
+
+interface StageSuitePrefix {
+  suite: string;
+  prefix: string;
+}
+
+const STAGE_SUITES_PATH = path.join(__dirname, '../config/stageSuites.json');
+
+// Only read with --split-stage-suites. Same "tests/" stripping as the shared-config reader above: --list reports paths relative to the tests root.
+function loadStageSuitePrefixes(): StageSuitePrefix[] {
+  let parsed: Record<string, StageSuiteEntry>;
+  try {
+    parsed = JSON.parse(fs.readFileSync(STAGE_SUITES_PATH, 'utf-8'));
+  } catch (err) {
+    fail(`--split-stage-suites needs ${STAGE_SUITES_PATH} to exist and be valid JSON: ${(err as Error).message}`);
+  }
+  const prefixes: StageSuitePrefix[] = [];
+  for (const [suite, entry] of Object.entries(parsed)) {
+    if (!entry.uiDir || !entry.rbacDir) {
+      fail(`${STAGE_SUITES_PATH}'s "${suite}" entry is missing uiDir/rbacDir`);
+    }
+    for (const dir of [entry.uiDir, entry.rbacDir]) {
+      prefixes.push({ suite, prefix: `${dir.replace(/^tests\//, '').replace(/\/+$/, '')}/` });
+    }
+  }
+  if (prefixes.length === 0) {
+    fail(`${STAGE_SUITES_PATH} lists no stage suite, but --split-stage-suites was given`);
+  }
+  return prefixes;
+}
+
+// `packed` is the plan exactly as binPack made it. Removes the stage's files from their bins and keeps every shard id and every other file where it was.
+function splitStageSuiteFiles(
+  packed: Shard[],
+  included: FileEntry[],
+  stagePrefixes: StageSuitePrefix[]
+): { shards: Shard[]; testCount: number; fileCount: number; removed: FileEntry[] } {
+  const removedFiles = new Set<string>();
+  for (const { suite, prefix } of stagePrefixes) {
+    const matches = included.filter((e) => e.file.startsWith(prefix));
+    if (matches.length === 0) {
+      fail(
+        `--split-stage-suites: ${STAGE_SUITES_PATH}'s "${suite}" entry matches no discovered test file under "${prefix}" — a stale path, or a selection without these tests; refusing to guess.`
+      );
+    }
+    matches.forEach((e) => removedFiles.add(e.file));
+  }
+  const removed = included.filter((e) => removedFiles.has(e.file));
+  const countOf = new Map(included.map((e) => [e.file, e.testCount] as const));
+
+  const inBins = packed.flatMap((shard) => shard.files).filter((file) => removedFiles.has(file));
+  if (inBins.length !== removedFiles.size) {
+    fail(
+      `--split-stage-suites: ${removedFiles.size} stage file(s) were discovered but ${inBins.length} were found in the packed shards — a stage file is in no bin, or in two.`
+    );
+  }
+
+  const shards: Shard[] = packed.map((shard) => {
+    const kept = shard.files.filter((file) => !removedFiles.has(file));
+    const goneTests = shard.files.filter((file) => removedFiles.has(file)).reduce((a, file) => a + (countOf.get(file) ?? 0), 0);
+    return { shardId: shard.shardId, files: kept, testCount: shard.testCount - goneTests };
+  });
+  const emptyBins = shards.filter((shard) => shard.files.length === 0).map((shard) => shard.shardId);
+  if (emptyBins.length > 0) {
+    fail(
+      `--split-stage-suites: shard(s) ${emptyBins.join(', ')} hold only stage files and would be empty — refusing to change the shard count silently.`
+    );
+  }
+  return {
+    shards,
+    testCount: shards.reduce((a, shard) => a + shard.testCount, 0),
+    fileCount: shards.reduce((a, shard) => a + shard.files.length, 0),
+    removed,
+  };
+}
+
+function parseArgs(argv: string[]): { testsPerShard: number; playwrightArgs: string[]; splitStageSuites: boolean } {
   let testsPerShard = 125;
+  let splitStageSuites = false;
   const playwrightArgs: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--tests-per-shard') {
@@ -126,11 +220,13 @@ function parseArgs(argv: string[]): { testsPerShard: number; playwrightArgs: str
       }
       testsPerShard = Number(value);
       i++;
+    } else if (argv[i] === '--split-stage-suites') {
+      splitStageSuites = true;
     } else {
       playwrightArgs.push(argv[i]);
     }
   }
-  return { testsPerShard, playwrightArgs };
+  return { testsPerShard, playwrightArgs, splitStageSuites };
 }
 
 // WHY matching a '{' that STARTS A LINE, not just the first '{' anywhere
@@ -207,7 +303,7 @@ function fail(message: string): never {
 }
 
 function main(): void {
-  const { testsPerShard, playwrightArgs } = parseArgs(process.argv.slice(2));
+  const { testsPerShard, playwrightArgs, splitStageSuites } = parseArgs(process.argv.slice(2));
   const command = `npx playwright test --project=chromium --list --reporter=json ${playwrightArgs.join(' ')}`.trim();
   logger.info(`[plan-shards] Discovering tests: ${command}`);
 
@@ -253,11 +349,21 @@ function main(): void {
     fail(`After excluding shared-config suites, zero test files remain for target "${playwrightArgs.join(' ')}" — this planner has nothing to shard.`);
   }
 
-  const shards = binPack(included, testsPerShard);
-  const totalTestCount = included.reduce((a, e) => a + e.testCount, 0);
+  const packedShards = binPack(included, testsPerShard);
+  const stageSplit = splitStageSuites ? splitStageSuiteFiles(packedShards, included, loadStageSuitePrefixes()) : null;
+  const shards = stageSplit ? stageSplit.shards : packedShards;
+  const totalTestCount = stageSplit ? stageSplit.testCount : included.reduce((a, e) => a + e.testCount, 0);
+  const plannedFileCount = stageSplit ? stageSplit.fileCount : included.length;
+
+  if (stageSplit) {
+    logger.info(
+      `[plan-shards] --split-stage-suites: packed ${packedShards.length} shard(s) as without the flag, then removed ${stageSplit.removed.length} stage file(s) / ${stageSplit.removed.reduce((a, e) => a + e.testCount, 0)} test(s) (config/stageSuites.json) — they run in their own stage, not in a core shard.`,
+      stageSplit.removed.map((e) => e.file)
+    );
+  }
 
   logger.info(
-    `[plan-shards] Planned ${shards.length} shard(s) for ${totalTestCount} test(s) across ${included.length} file(s) (target ~${testsPerShard}/shard):`
+    `[plan-shards] Planned ${shards.length} shard(s) for ${totalTestCount} test(s) across ${plannedFileCount} file(s) (target ~${testsPerShard}/shard):`
   );
   for (const shard of shards) {
     logger.info(`  shard ${shard.shardId}: ${shard.testCount} test(s) across ${shard.files.length} file(s)`, shard.files);
