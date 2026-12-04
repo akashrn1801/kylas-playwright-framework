@@ -1,9 +1,8 @@
 import { config } from '../../config/config';
 import { Page, Locator, Request, Response, errors, expect, test } from '@playwright/test';
 import { logger } from '../utils/logger';
+import { resolveUserDisplayName } from '../auth/userDisplayName';
 import { dismissCtrlKAnnouncement } from '../utils/announcementPopup';
-import * as path from 'path';
-import * as fs from 'fs';
 import {
   isSessionExpiryPage,
   tryRecoverSessionForPage,
@@ -4274,30 +4273,9 @@ export class BasePage {
     logger.success(`Lookup: confirmed "${name}" is not selectable, as expected`);
   }
 
+  /** The display name of `role` (userNames.json, else GET /v1/users/me with that role's token; throws by name, never reads this page). */
   async getLoggedInUserName(role: 'admin' | 'restricted' = 'restricted'): Promise<string> {
-    try {
-      const namesFile = path.join(
-        __dirname,
-        '../auth/storageStates',
-        process.env.ENV || 'qa',
-        'userNames.json'
-      );
-      if (fs.existsSync(namesFile)) {
-        const names = JSON.parse(fs.readFileSync(namesFile, 'utf8'));
-        if (names[role]) {
-          return names[role];
-        }
-      }
-    } catch (_e) {
-      // fall through to DOM fallback
-    }
-    // DOM fallback
-    await this.page.locator('.user-profile-dropdown').click();
-    const nameLocator = this.page.locator('.user-info .user-name').first();
-    await nameLocator.waitFor({ state: 'visible', timeout: 5000 });
-    const name = await nameLocator.innerText();
-    await this.page.keyboard.press('Escape');
-    return name.trim();
+    return resolveUserDisplayName(role);
   }
 
   // ─── Hide Empty Fields Helpers (generic — reusable across entities/modules) ─────

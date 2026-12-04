@@ -175,3 +175,10 @@ Open items: [../KNOWN_ISSUES_ACTIVE.md](../KNOWN_ISSUES_ACTIVE.md) and [watch-it
 - **KI-20:** the `waitForTimeout(500)` after the `Escape` keypress in `openUserShareTypeSearch()` is gone from `CompaniesPage`, `LeadsPage`, `ContactsPage` and `DealsPage` (B6 per module; verified by grep: no `waitForTimeout` call remains in those four files).
 - **KI-22:** `ContactsPage.saveEditedContact()` awaits `PUT /v1/contacts/{id}` through `saveAndAwait` (ADR 0016, B3) and, since 2026-11-18, passes that response to `assertNoFormErrors('contact edit form', saved)`.
 - **Not verified here:** the Contacts full spec was not run after the 2026-11-18 change (planned for the sandbox run).
+
+### KI-70 closed — quick-task "Assigned To" menu closes at once (2026-11-17 to 2026-11-19)
+- **Symptom:** CO10, COR9, deals.rbac:574, companies.rbac:330, contacts.rbac:174 (sandbox 44258530411, 44361216176): focusin INPUT, menu added, focusout to `BUTTON.assign-to` 4 ms later, menu removed 6 ms after; a second click adds no event.
+- **Root cause (app bundle `index.d0a7f5a2…`, quick-task form):** `button.assign-to` opens on `onMouseEnter` and the autofocused input's `onBlur` closes it. The click's mousedown moves focus to the button, so the menu closes; a second click cannot reopen it (no new mouseenter). Due date and Priority also open on mouseenter (no blur handler). The Tasks Add dropdown (tasks.rbac:273) is a Bootstrap click toggle, cause unconfirmed.
+- **Fix (2026-11-19):** `BasePage.openMenuAndWaitForItem(..., { openBy: 'hover' })` for Assigned To and due date (pointer parked, `hover()`, one retry). Staging: 20/20 opens of CO10, COR9, companies.rbac:330, contacts.rbac:174, deals.rbac:574.
+- **Moved here:** rotated out of the active file to make room. The entry said "close after a clean sandbox run"; a clean sandbox run after the fix was not re-confirmed when it moved.
+- **Revert:** drop the `openBy: 'hover'` option at the two call sites.
