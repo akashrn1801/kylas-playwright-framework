@@ -26,6 +26,7 @@ import { redactTokens } from '../utils/apiClient';
 import { missingKeysInStateFile, saveGuardedStorageStateOrThrow } from './stateGuard';
 import { ensureIntroSeen } from '../utils/announcementPopup';
 import { readAccessTokenFromStateFile, tokenAcceptedByApi } from './sessionCheck';
+import { displayNameFromMe, resolveUserDisplayName } from './userDisplayName';
 import {
   generateProductFixtureDefinitions,
   ProductFixtureKey,
@@ -692,7 +693,7 @@ async function establishRole(role: Role, browser: PwBrowser, forceLogin: boolean
     page.on('response', async (r) => {
       if (r.url().includes('/v1/users/me') && r.status() === 200) {
         const body = await r.json().catch(() => null);
-        const n = body?.name || body?.fullName || body?.firstName || '';
+        const n = displayNameFromMe(body);
         if (n) capturedUserName = n;
       }
     });
@@ -806,7 +807,13 @@ async function establishRole(role: Role, browser: PwBrowser, forceLogin: boolean
         fs.writeFileSync(namesFile, JSON.stringify(existing, null, 2));
         console.log(`[globalSetup] Display name saved for ${role}: ${capturedUserName.trim()}`);
       } else {
-        console.warn(`[globalSetup] Could not capture display name for ${role}`);
+        // qa run 47276248898 shard 2: the listener caught nothing for restricted. Ask the API with this role's token instead (one call).
+        try {
+          const name = await resolveUserDisplayName(role, { refresh: true });
+          console.log(`[globalSetup] Display name for ${role} read from GET /v1/users/me: ${name}`);
+        } catch (error) {
+          console.warn(`[globalSetup] Could not capture display name for ${role}: ${String(error)}`);
+        }
       }
 
       succeeded = true;

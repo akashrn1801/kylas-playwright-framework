@@ -11,6 +11,12 @@
 
 ## A. Failing / flaky tests
 
+### KI-82 — A role's display name missing from userNames.json: tests read the wrong page (qa run 47276248898, shard 2, 2026-12-04)
+- **Status:** fixed in code, not verified live (no CI run yet) · **Since:** 2026-12-04
+- **Symptom:** shard 2 logged "Could not capture display name for restricted"; quotations.rbac 75/422/578/614 and ui/leads/leads.spec.ts:335 failed after a 60 s click timeout in `getLoggedInUserName`. Shards 3-5 captured the name.
+- **Root cause:** (1) globalSetup saved the name only if a listener on the page's GET `/v1/users/me` had caught it within a 2 s poll (a network-event timing). (2) `BasePage.getLoggedInUserName` then clicked `.user-profile-dropdown` on the CURRENT page: for `getLoggedInUserName('restricted')` called on an admin page it can never return the restricted name (and returns the admin's when the menu opens).
+- **Fix:** `src/auth/userDisplayName.ts` `resolveUserDisplayName(role)`: file entry, else GET `/v1/users/me` with THAT role's saved token (written back, other roles kept), else an Error naming role, file path and status. `getLoggedInUserName` uses it (DOM path deleted); globalSetup calls it (`refresh: true`) when the listener caught nothing. `npm run check:user-display-name` (offline). Close after a green CI run where `restricted` is missing from the listener.
+
 ### KI-03 — Quotations "auto-reveal a hidden field" is a timing outlier
 - **Status:** open · **Since:** 2026-09-09
 - **What:** `@regression admin should auto-reveal a hidden field immediately after editing it, without re-toggling` (`quotations.spec.ts`) and its restricted twin (`quotations.rbac.spec.ts`) run several times longer than the same Hide-Empty-Fields test in every other module. Recurring Companies / Products & Services Hide-Empty-Fields failures in the 2026-09-29 run match the same shape.
