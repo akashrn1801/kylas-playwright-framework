@@ -832,3 +832,4 @@ export class ShortcutsPage extends BasePage {
     await this.withSessionExpiryRecovery(() => expect(this.introDialog()).toBeHidden({ timeout: config.timeouts.expect }));
   }
 }
+// sandbox-only: touches the shortcuts module so detect selects the shortcuts paths (never merge)
