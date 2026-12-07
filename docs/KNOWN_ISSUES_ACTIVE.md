@@ -11,13 +11,13 @@
 
 ## A. Failing / flaky tests
 
-### KI-83 — Shortcuts: keys dropped before the key listener attaches; QA shell 404s; staging 429s; j/k lose list context on reload (QA 2026-12-07, staging 2026-12-04)
-- **Status:** open, part app/env, part hardened (`waitReady()`, KS13 gates) · **Since:** 2026-12-04 · **Evidence:** live QA 2026-12-07, KS6b trace, staging log
-- **What (1, app):** the header hint (`button.global-search__palette`) shows 190-660 ms (CPU 6x) before the key listener attaches: `g` `l` at the hint dropped 4 of 6 loads (CPU 4x, deals list). KS6b trace: `g` 0.1 s after the hint, 1.4 s before `POST /v1/search/deal`. KS4/KS11a/KSR3: palette open, input never focused (22 polls).
-- **What (2-3, env):** QA bundle 404s (2026-12-07 05:13-05:14Z) and staging start-up 429 bursts that render ForbiddenHome (KS2b, KS5c, KS9, KS10a, KS10e, KS13a) or fail `createLead` (KS14, KSR2): times and endpoints in [known-issues/keyboard-shortcuts.md](known-issues/keyboard-shortcuts.md).
-- **What (4, app + core race):** `j` on a list-opened lead is dropped until its `notes/relation` and `tasks/relation` responses are in (0/3 before, 3/3 after) and after any details-page reload (unchanged 4/4; moved 2/2 without). `BasePage.waitForEntityDetailPage` reloads once on no lead GET after arming post-URL; a reload after the response had arrived drops the list context (KS13a/b: 2 of 5 QA runs, both with that warning). Mechanism inferred, late-arm timing not captured (traces overwritten). Test hardened (`skipDriftReload`); a core fix needs a ripple check and a full regression.
-- **Not explained:** KS6a-h, KS8a-e failed through 12:37Z with 0-2 429s a minute ("Loading..." list, profile disabled). KS5f, KS10c, KS10e, KS2 first attempts: not reproduced on QA 2026-12-07.
-- **Next check:** probe staging live; re-run the shortcuts job.
+### KI-83 — Shortcuts: `g` chords inert until the nav list loads; keys dropped before the key listener; QA shell 404s; staging 429s and slow start-up; j/k lose list context on reload
+- **Status:** open (app + env); tests hardened (nav-list wait, KS13 gates, KS11 intro signal, 429 recovery, [ADR 0024](adr/0024-shortcuts-bounded-429-recovery-exception-to-no-retries.md)) · **Since:** 2026-12-04 · **Evidence:** staging 2026-12-07 (KS6g/KS11b traces, probe, bundle), staging log 2026-12-04
+- **What (1, app, found):** the `g` chords exist only for items of the nav list (`GET /v1/ui/apps/settings`, or IndexedDB); until it is in only `g s` works, the rest are silently ignored, while Ctrl+K already works. KS6g (staging, 2 workers): list answered ~+14.5 s, `g` `m` pressed +13.9 s. Probe (cold context, call delayed 5 s): `g l` before 0/6, after 6/6. Fits 2026-12-04 (`g s` passed, others failed).. App owners: inert while the nav loads, intended? "Profile disabled" and "Loading..." in aria snapshots are NOT signals (header `aria-disabled` and the table overlay are always there).
+- **What (2-3, env):** QA bundle 404s, staging 429 bursts (ForbiddenHome, `createLead`), slow staging start-up (KS11b ~14 s, no 429; the intro opens 1.5 s after `users/me`): see [known-issues/keyboard-shortcuts.md](known-issues/keyboard-shortcuts.md).
+- **What (4, app + core race):** `j` on a list-opened lead is dropped until its `notes/relation` and `tasks/relation` responses are in, and after any details-page reload; `BasePage.waitForEntityDetailPage` can reload after the response had arrived, dropping the list context. Inferred. Test hardened (`skipDriftReload`); a core fix needs a ripple check and a full regression.
+- **Not explained:** KS5f, KS10c, KS10e, KS2 first attempts; one 31 s "Loading..." in a probe: not reproduced.
+- **Next check:** staging shortcuts job; count `grep -c "recovered from"`.
 
 ### KI-82 — A role's display name missing from userNames.json: tests read the wrong page (qa run 47276248898, shard 2, 2026-12-04)
 - **Status:** fixed in code, not verified live (no CI run yet) · **Since:** 2026-12-04

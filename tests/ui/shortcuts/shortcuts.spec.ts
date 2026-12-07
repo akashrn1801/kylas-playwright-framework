@@ -686,7 +686,7 @@ test.describe('Keyboard shortcuts (admin)', () => {
         await shortcuts.openSettingsFromSheet();
         await shortcuts.clickReplayIntro();
         await shortcuts.expectIntroOpen();
-        await shortcuts.pressEscape();
+        await shortcuts.pressKeyOnIntro('Escape');
         await shortcuts.expectIntroClosed();
         logger.success('KS10f passed');
       });
