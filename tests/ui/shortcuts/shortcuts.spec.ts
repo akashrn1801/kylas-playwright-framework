@@ -701,7 +701,7 @@ test.describe('Keyboard shortcuts (admin)', () => {
       await shortcuts.openSettingsFromSheet();
       await shortcuts.choosePaletteKey('Ctrl + Space');
       await shortcuts.closeSheet();
-      await shortcuts.reloadAndWaitReady();
+      await shortcuts.reloadAndWaitReady('Control+ ');
       await shortcuts.pressPaletteKey('Control+ ');
       await shortcuts.expectPaletteOpen();
       logger.success('KS10g passed');

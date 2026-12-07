@@ -3,13 +3,21 @@
 > **Purpose:** The only list of OPEN problems in this repo — one short entry each. Resolved history lives in [known-issues/](./known-issues/README.md); real Kylas product bugs are tracked outside this repo.
 > **Read when:** triaging a failure ("is this already known?"), picking up follow-up work, or closing/adding an issue at the end of a task (Definition of Done step 3).
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-12-03 @ c562351
+> **Last verified:** 2026-12-07 @ 860b596
 
 **Rules.** Open items only. Entry ≤ 8 lines: Status · Since · What · Evidence / next check · History link. IDs (`KI-nn`) are stable — never renumber. When an item is closed, move a ≤15-line summary to its topic file (template in [CONTRIBUTING_TESTS.md](./CONTRIBUTING_TESTS.md#size-policy)) and delete the entry here. Status: **open** (confirmed, not fixed) · **inconclusive** (investigated, no root cause; do not re-close without new evidence) · **unverified** (carried over, not re-checked against the repo on the date above).
 
 ---
 
 ## A. Failing / flaky tests
+
+### KI-83 — Shortcuts: keys dropped before the app's key listener attaches; QA shell 404s; staging start-up 429s (QA 2026-12-07, staging run 2026-12-04)
+- **Status:** open, part app/env, part hardened (`ShortcutsPage.waitReady()`) · **Since:** 2026-12-04 (staging 11:53-12:40Z, 28 shortcuts tests) · **Evidence:** live QA 2026-12-07, QA trace KS6b, staging log + `misc-errors.json`
+- **What (1, app):** the header hint (`button.global-search__palette`) shows 190-660 ms (CPU slowed 6x) before the key listener attaches. Repro: throttle CPU 4x, open `/sales/deals/list`, press `g` `l` the moment the hint is visible: dropped 4 of 6 loads; Ctrl+K polled from the hint worked 190-658 ms later. KS6b trace: `g` pressed 0.1 s after the hint, 1.4 s before the page's own `POST /v1/search/deal`. KS4/KS11a/KSR3: palette open, input never focused (22 polls "inactive").
+- **What (2, env):** QA `/` served index bundles that 404 as `text/html` (blank page): 2026-12-07 05:13:22Z build 167060d5 (404), 05:13:48Z 56bedef7 (404), 05:14:04Z 167060d5 (404), 05:14:20Z clean; a third hash f82503ba later. Two backends on different deploys is a guess.
+- **What (3, env):** staging 429 bursts 11:54-11:55, 11:58, 12:19-12:25Z on `users/me`, `users/me/settings`, `users/me/permissions`, `tenants`, `entities/label` render ForbiddenHome (KS2b, KS5c, KS9, KS10a, KS10e, KS13a); `createLead` 429 (KS14, KSR2). Not a test problem.
+- **Not explained:** KS6a-h and KS8a-e failed through 12:37Z with 0-2 429s a minute; the failing page ends with "Loading..." in the list and the profile button disabled. KS10c/KS10e: option list never attached on a first attempt (`ArrowDown` in `chooseFromSelect`), cause not confirmed.
+- **Next check:** probe staging live; re-run the shortcuts job with the `waitReady()` probe.
 
 ### KI-82 — A role's display name missing from userNames.json: tests read the wrong page (qa run 47276248898, shard 2, 2026-12-04)
 - **Status:** fixed in code, not verified live (no CI run yet) · **Since:** 2026-12-04
@@ -73,13 +81,7 @@
 - **Status:** open, Kylas/environment side · **Since:** 2026-11-25
 - **What:** sandbox #240 `deals.rbac:1518`: create sent +281 ms, no answer for 120 s, `net::ERR_FAILED`; passed on retry. The request left the browser, so not a lost click; see KI-71 for the stall pattern.
 
-### KI-71 — Staging-wide API stalls: 2026-11-18 once, 2026-11-19 three windows in one run (sandbox 44361216176, 44464192762)
-- **Status:** open, environment (staging backend), 4 windows in 2 days · **Since:** 2026-11-18
-- **What (11-18):** every `/v1/` call held about 58 s, released together at 18:37:04-09 on 3 shards; `POST /v1/deals/` 500 `01003002` after 46 s, a contact create unanswered in 45 s, a Products lookup unanswered in 10 s. All passed on retry.
-- **What (11-19, f635980, 5 shards, 4 workers each):** windows where every worker of a shard logged nothing, released together: 05:26:11-44 (s2, s5), 05:32:46-05:33:46 (all 5, released 05:33:44-46: list waits 59.5 s and 59.3 s), 05:40:54-05:41:36 (s1, s2, s4, s5). Proven by trace or log (request sent, no answer): login.spec:16 attempt 1 (login PUT; attempt 2 got 200, then no post-login request until the release), meetings.rbac:189 (`contacts/lookup`), tasks.rbac:39 (`users/lookup`, `tasks/search`), contacts.rbac:81 (`users/lookup` x5, `tenants/usage`), contacts.rbac:572 (`POST /v1/contacts/` 44,683 ms). deals.rbac:323: hold proven, but the app dropped its requests at 60 s and the test waited on a dead page (now reloads once on a transport failure). call-logs.rbac:472 attempt 1: probable, unproven (lookup returned 0 options inside the 05:41 window).
-- **Not holds (ours):** deals.rbac:666, call-logs.rbac:247, call-logs.rbac:472 retry, call-logs.spec:554 (causes in CHANGELOG); fixed or instrumented 2026-11-19. Run 44533064234 (accf30e): another all-worker stall 13:42:37-13:43:20Z (s4, s5), then 429 pages: KI-72.
-- **Tests:** no wait passes a stall. Create captures, saves, `LoginPage` and lookups say "sent, no answer" or "never sent"; list/detail failures append `describePageStall()`.
-- **Next check:** compare timestamps across shards on a recurrence; ask Kylas for gateway logs for 2026-11-18 18:36-18:37Z and 2026-11-19 05:26, 05:32-05:33, 05:40-05:41Z.
+### KI-71 — Staging-wide API stalls (2026-11-18/19): open, environment; moved verbatim to [known-issues/watch-items.md](./known-issues/watch-items.md) (2026-12-07)
 
 ### KI-69 — Restricted owner's lead menu without "Delete" (2026-11-16)
 - **Status:** open, cause found, fix awaiting verification · **Since:** staging `leads.rbac.spec.ts:762` (12/12 fail), 698

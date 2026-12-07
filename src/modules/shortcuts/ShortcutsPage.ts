@@ -176,8 +176,53 @@ export class ShortcutsPage extends BasePage {
     await this.waitReady();
   }
 
-  async waitReady(): Promise<void> {
+  async waitReady(paletteKey: PaletteKey = 'Control+k'): Promise<void> {
     await this.waitForRendered(this.headerPaletteButton(), 'header palette-key hint (button.global-search__palette)');
+    await this.waitForKeyListener(paletteKey);
+  }
+
+  /**
+   * The header hint is visible BEFORE the app attaches its keydown listener (a React effect). Live on QA 2026-12-07 with the CPU slowed
+   * 4x to 12x: a chord pressed right after the hint was dropped in 4 of 6 loads, and the palette key first worked 190 to 660 ms after
+   * it (the palette's rows are complete as soon as it opens, so only the listener lags). QA trace 2026-12-04 (KS6b): `g` was pressed
+   * 0.1 s after the hint, 1.4 s before the page's own `POST /v1/search/deal`; KS4, KS11a and KSR3 show the palette open with its input
+   * never focused (22 polls "inactive"). The listener is not in the DOM, so the app's own answer to the palette key is the signal:
+   * the key is pressed until the palette opens AND takes focus (bounded), then closed again.
+   * Hardened under CPU throttling and the trace above; that this explains every staging KS6/KS8 failure of 2026-12-04 is not confirmed.
+   */
+  private async waitForKeyListener(paletteKey: PaletteKey): Promise<void> {
+    let presses = 0;
+    await this.withSessionExpiryRecovery(() =>
+      expect
+        .poll(
+          async () => {
+            await this.focusBody();
+            presses += 1;
+            await this.page.keyboard.press(paletteKey);
+            const opened = await this.palette().waitFor({ state: 'visible', timeout: 1000 }).then(
+              () => true,
+              () => false
+            );
+            if (!opened) return false;
+            const focused = await this.page
+              .waitForFunction(() => document.activeElement?.matches('.command-palette[role="dialog"] input[role="combobox"]') === true, undefined, { timeout: 500 })
+              .then(
+                () => true,
+                () => false
+              );
+            if (focused) return true;
+            await this.pressEscape();
+            await this.palette().waitFor({ state: 'hidden', timeout: 1000 }).catch(() => undefined);
+            return false;
+          },
+          { timeout: config.timeouts.navigation, message: `the app answering ${paletteKey}: palette open with its input focused (key listener attached)` }
+        )
+        .toBe(true)
+    );
+    if (presses > 1) logger.warn(`The app needed ${presses} ${paletteKey} presses to open the palette with focus (key listener attached late)`);
+    else logger.info(`The app answered the first ${paletteKey} press`);
+    await this.pressEscape();
+    await this.expectPaletteClosed();
   }
 
   // ───────────────────────────────────────────────────────
@@ -550,10 +595,10 @@ export class ShortcutsPage extends BasePage {
     await this.page.reload({ waitUntil: 'domcontentloaded' });
   }
 
-  async reloadAndWaitReady(): Promise<void> {
+  async reloadAndWaitReady(paletteKey: PaletteKey = 'Control+k'): Promise<void> {
     logger.info('Reloading the page');
     await this.page.reload({ waitUntil: 'domcontentloaded' });
-    await this.waitReady();
+    await this.waitReady(paletteKey);
   }
 
   // ───────────────────────────────────────────────────────
