@@ -1793,7 +1793,11 @@ export class LeadsPage extends BasePage {
   // Search & Open
   // ──────────────────────────────────────────────────────────
 
-  async searchAndOpenLead(firstName: string, leadId?: number): Promise<void> {
+  // `options.skipDriftReload` (shortcuts j/k, hardening; mechanism inferred, late-arm timing not captured): the caller has armed the lead's own
+  // GET BEFORE the row click and awaits it, so the details wait here only needs the URL and the DOM. The default wait
+  // (`waitForLeadDetailsPage`) arms its GET wait after the URL match and reloads the page when it sees no response; a reloaded details
+  // page loses the list context `j` and `k` need (live QA 2026-12-07: `j` unchanged 4 of 4 after a reload, moved 2 of 2 without).
+  async searchAndOpenLead(firstName: string, leadId?: number, options: { skipDriftReload?: boolean } = {}): Promise<void> {
     logger.info(`Opening lead: ${firstName}`);
 
     if (leadId) {
@@ -1812,7 +1816,12 @@ export class LeadsPage extends BasePage {
 
     await this.leadRowNameCell(firstName).click();
 
-    await this.waitForLeadDetailsPage();
+    if (options.skipDriftReload) {
+      await this.waitForUrl(/sales\/leads\/details\//, 20000);
+      await this.page.waitForLoadState('domcontentloaded');
+    } else {
+      await this.waitForLeadDetailsPage();
+    }
 
     logger.success(`Lead opened: ${firstName}`);
   }

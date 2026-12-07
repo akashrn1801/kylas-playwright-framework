@@ -3,7 +3,7 @@
 > **Purpose:** The only list of OPEN problems in this repo — one short entry each. Resolved history lives in [known-issues/](./known-issues/README.md); real Kylas product bugs are tracked outside this repo.
 > **Read when:** triaging a failure ("is this already known?"), picking up follow-up work, or closing/adding an issue at the end of a task (Definition of Done step 3).
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-12-07 @ 860b596
+> **Last verified:** 2026-12-07 @ 0853149
 
 **Rules.** Open items only. Entry ≤ 8 lines: Status · Since · What · Evidence / next check · History link. IDs (`KI-nn`) are stable — never renumber. When an item is closed, move a ≤15-line summary to its topic file (template in [CONTRIBUTING_TESTS.md](./CONTRIBUTING_TESTS.md#size-policy)) and delete the entry here. Status: **open** (confirmed, not fixed) · **inconclusive** (investigated, no root cause; do not re-close without new evidence) · **unverified** (carried over, not re-checked against the repo on the date above).
 
@@ -11,13 +11,13 @@
 
 ## A. Failing / flaky tests
 
-### KI-83 — Shortcuts: keys dropped before the app's key listener attaches; QA shell 404s; staging start-up 429s (QA 2026-12-07, staging run 2026-12-04)
-- **Status:** open, part app/env, part hardened (`ShortcutsPage.waitReady()`) · **Since:** 2026-12-04 (staging 11:53-12:40Z, 28 shortcuts tests) · **Evidence:** live QA 2026-12-07, QA trace KS6b, staging log + `misc-errors.json`
-- **What (1, app):** the header hint (`button.global-search__palette`) shows 190-660 ms (CPU slowed 6x) before the key listener attaches. Repro: throttle CPU 4x, open `/sales/deals/list`, press `g` `l` the moment the hint is visible: dropped 4 of 6 loads; Ctrl+K polled from the hint worked 190-658 ms later. KS6b trace: `g` pressed 0.1 s after the hint, 1.4 s before the page's own `POST /v1/search/deal`. KS4/KS11a/KSR3: palette open, input never focused (22 polls "inactive").
-- **What (2, env):** QA `/` served index bundles that 404 as `text/html` (blank page): 2026-12-07 05:13:22Z build 167060d5 (404), 05:13:48Z 56bedef7 (404), 05:14:04Z 167060d5 (404), 05:14:20Z clean; a third hash f82503ba later. Two backends on different deploys is a guess.
-- **What (3, env):** staging 429 bursts 11:54-11:55, 11:58, 12:19-12:25Z on `users/me`, `users/me/settings`, `users/me/permissions`, `tenants`, `entities/label` render ForbiddenHome (KS2b, KS5c, KS9, KS10a, KS10e, KS13a); `createLead` 429 (KS14, KSR2). Not a test problem.
-- **Not explained:** KS6a-h and KS8a-e failed through 12:37Z with 0-2 429s a minute; the failing page ends with "Loading..." in the list and the profile button disabled. KS10c/KS10e: option list never attached on a first attempt (`ArrowDown` in `chooseFromSelect`), cause not confirmed.
-- **Next check:** probe staging live; re-run the shortcuts job with the `waitReady()` probe.
+### KI-83 — Shortcuts: keys dropped before the key listener attaches; QA shell 404s; staging 429s; j/k lose list context on reload (QA 2026-12-07, staging 2026-12-04)
+- **Status:** open, part app/env, part hardened (`waitReady()`, KS13 gates) · **Since:** 2026-12-04 · **Evidence:** live QA 2026-12-07, KS6b trace, staging log
+- **What (1, app):** the header hint (`button.global-search__palette`) shows 190-660 ms (CPU 6x) before the key listener attaches: `g` `l` at the hint dropped 4 of 6 loads (CPU 4x, deals list). KS6b trace: `g` 0.1 s after the hint, 1.4 s before `POST /v1/search/deal`. KS4/KS11a/KSR3: palette open, input never focused (22 polls).
+- **What (2-3, env):** QA bundle 404s (2026-12-07 05:13-05:14Z) and staging start-up 429 bursts that render ForbiddenHome (KS2b, KS5c, KS9, KS10a, KS10e, KS13a) or fail `createLead` (KS14, KSR2): times and endpoints in [known-issues/keyboard-shortcuts.md](known-issues/keyboard-shortcuts.md).
+- **What (4, app + core race):** `j` on a list-opened lead is dropped until its `notes/relation` and `tasks/relation` responses are in (0/3 before, 3/3 after) and after any details-page reload (unchanged 4/4; moved 2/2 without). `BasePage.waitForEntityDetailPage` reloads once on no lead GET after arming post-URL; a reload after the response had arrived drops the list context (KS13a/b: 2 of 5 QA runs, both with that warning). Mechanism inferred, late-arm timing not captured (traces overwritten). Test hardened (`skipDriftReload`); a core fix needs a ripple check and a full regression.
+- **Not explained:** KS6a-h, KS8a-e failed through 12:37Z with 0-2 429s a minute ("Loading..." list, profile disabled). KS5f, KS10c, KS10e, KS2 first attempts: not reproduced on QA 2026-12-07.
+- **Next check:** probe staging live; re-run the shortcuts job.
 
 ### KI-82 — A role's display name missing from userNames.json: tests read the wrong page (qa run 47276248898, shard 2, 2026-12-04)
 - **Status:** fixed in code, not verified live (no CI run yet) · **Since:** 2026-12-04

@@ -422,13 +422,42 @@ export class ShortcutsPage extends BasePage {
   }
 
   /**
+   * Arms the wait for a panel call the lead's details page makes (`GET /v1/<panel>/relation?targetEntityId=<id>`), for either of our lead ids.
+   * Hardening; inferred from live QA evidence 2026-12-07: `j` pressed right after the lead's own GET and heading was dropped 0 of 3,
+   * and worked 3 of 3 once the notes and tasks relation responses were in. Not the CI cause of KS13a on staging (429s, KI-83).
+   */
+  private armLeadPanelResponse(panel: 'notes' | 'tasks', leadIds: number[]): Promise<Response> {
+    return this.armResponseWaitWithRecovery(
+      (res) => {
+        const url = new URL(res.url());
+        return (
+          res.request().method() === 'GET' &&
+          url.pathname === `/v1/${panel}/relation` &&
+          url.searchParams.get('targetEntityType') === 'LEAD' &&
+          leadIds.includes(Number(url.searchParams.get('targetEntityId')))
+        );
+      },
+      `GET /v1/${panel}/relation of the lead opened from the list`,
+      config.timeouts.navigation
+    );
+  }
+
+  /**
    * Opens one of our leads FROM THE LIST: the existing LeadsPage search (list search box, then a click on the row), which is what
-   * gives `j` and `k` their list context. The gate is armed first, for either of our lead ids; returns the id that was opened.
+   * gives `j` and `k` their list context. The gates are armed first, for either of our lead ids: the lead's own GET, then the notes and
+   * tasks panel calls (the details page ignores `j` until they are in); returns the id that was opened.
    */
   async openLeadFromListSearch(firstName: string, leadIds: number[]): Promise<number> {
     const gate = this.armLeadResponse((leadId) => leadIds.includes(leadId), 'GET /v1/leads/<id> of the lead opened from the list');
-    await new LeadsPage(this.page).searchAndOpenLead(firstName);
+    const notesGate = this.armLeadPanelResponse('notes', leadIds);
+    const tasksGate = this.armLeadPanelResponse('tasks', leadIds);
+    // a failing step must not leave these rejections unhandled
+    notesGate.catch(() => undefined);
+    tasksGate.catch(() => undefined);
+    await new LeadsPage(this.page).searchAndOpenLead(firstName, undefined, { skipDriftReload: true });
     const id = this.idFromLeadResponse(await gate);
+    await notesGate;
+    await tasksGate;
     await this.expectLeadHeadingContains(firstName);
     return id;
   }
