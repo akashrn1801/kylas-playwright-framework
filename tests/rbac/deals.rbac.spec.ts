@@ -1098,29 +1098,11 @@ test.describe('Deals RBAC', () => {
     await restrictedDealsPage.goToDealDetailsById(dealId);
     await restrictedDealsPage.clickRightPanelIcon('Notes');
 
-    // WHY: Confirmed live — the generic `div.row.pt-2.pl-2.pr-2` class combo
-    // also matches unrelated elements elsewhere on the deal detail page (0 of
-    // 3 page-wide matches were actually inside the Notes card on an empty-notes
-    // deal). Scope to the Notes card specifically, and target the stable
-    // `.note.card` per-note wrapper instead of the ambiguous inner row class.
-    const notesCard = restrictedPage
-      .locator('.card')
-      .filter({ has: restrictedPage.locator('h2').filter({ hasText: 'Notes' }) })
-      .first();
-    const noteRow = notesCard.locator('.note.card');
-    // WHY: Adding/deleting a note briefly re-renders skeleton placeholder rows
-    // (react-loading-skeleton) before settling — wait for those to clear so the
-    // count reflects real, final content instead of a mid-fetch transient state.
-    const waitForSkeletonsToClear = () =>
-      expect(notesCard.locator('.react-loading-skeleton')).toHaveCount(0, { timeout: 15000 });
-
-    // WHY: Confirmed live — the INITIAL notes fetch after opening the panel also
-    // briefly renders 3 skeleton placeholder rows (sharing the same .note.card
-    // wrapper as real notes) before settling. Capturing the baseline without
-    // waiting for this to clear caught the transient skeleton count (3) instead
-    // of the true starting count (0 on a fresh deal) — never assert an absolute
-    // count, but also never capture a baseline mid-fetch.
-    await waitForSkeletonsToClear();
+    // QA 2026-12-07 (the notes redesign): the Notes card is a tab group over `article.note-item`; the shared helper selects the deal's own tab
+    // ("Deals"), waits for the tabs to be enabled and the skeleton to clear, and deletes through the note's trash button and inline prompt.
+    const { rows: noteRow, waitForSettled, deleteFirstNote } = restrictedDealsPage.notesPanel('Deals');
+    // WHY: never capture a baseline mid-fetch (the initial fetch also shows skeleton rows) — never assert an absolute count either
+    await waitForSettled();
     const baselineCount = await noteRow.count();
 
     // Add first note (to keep)
@@ -1129,39 +1111,21 @@ test.describe('Deals RBAC', () => {
     await richTextEditor.waitFor({ state: 'visible', timeout: 10000 });
     await richTextEditor.fill('Note to keep');
     await restrictedPage.getByText('Add', { exact: true }).click();
-    await waitForSkeletonsToClear();
-    await expect(noteRow, 'Note count should be baseline + 1 after first add').toHaveCount(
-      baselineCount + 1,
-      { timeout: 10000 }
-    );
+    await waitForSettled();
+    await expect(noteRow, 'Note count should be baseline + 1 after first add').toHaveCount(baselineCount + 1, { timeout: 10000 });
 
     // Add second note (to delete)
     await restrictedPage.locator('textarea.notes-textarea').click();
     await richTextEditor.waitFor({ state: 'visible', timeout: 10000 });
     await richTextEditor.fill('Note to delete');
     await restrictedPage.getByText('Add', { exact: true }).click();
-    await waitForSkeletonsToClear();
-    await expect(noteRow, 'Note count should be baseline + 2 after second add').toHaveCount(
-      baselineCount + 2,
-      { timeout: 10000 }
-    );
+    await waitForSettled();
+    await expect(noteRow, 'Note count should be baseline + 2 after second add').toHaveCount(baselineCount + 2, { timeout: 10000 });
 
     // Delete the newest note (notes are newest-first)
-    const lastNoteEllipsis = noteRow.first().locator('button[data-toggle="dropdown"]');
-    await lastNoteEllipsis.click();
-    const deleteMenuItem = restrictedPage
-      .locator('.dropdown-menu.show .dropdown-item')
-      .filter({ hasText: 'Delete' });
-    await deleteMenuItem.waitFor({ state: 'visible', timeout: 5000 });
-    await deleteMenuItem.click();
-    const confirmDeleteButton = restrictedPage.locator('button#confirm.btn-danger');
-    await confirmDeleteButton.waitFor({ state: 'visible', timeout: 5000 });
-    await confirmDeleteButton.click();
-    await waitForSkeletonsToClear();
-    await expect(noteRow, 'Note count should be baseline + 1 after deleting one note').toHaveCount(
-      baselineCount + 1,
-      { timeout: 10000 }
-    );
+    await deleteFirstNote();
+    await waitForSettled();
+    await expect(noteRow, 'Note count should be baseline + 1 after deleting one note').toHaveCount(baselineCount + 1, { timeout: 10000 });
 
     // WHY: Verify note TEXT via CKEditor iframe (skip the active editor) — confirms
     // real content state, not just a row-count coincidence

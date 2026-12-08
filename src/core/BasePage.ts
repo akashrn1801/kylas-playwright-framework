@@ -1716,42 +1716,65 @@ export class BasePage {
 
   // ─── Notes Panel Helpers (generic — the Notes card is a shared component) ──
 
-  // WHY this exists (2026-10-16, sandbox run 38855451748 shard 3/5,
-  // companies.rbac.spec.ts COR17): the generic `div.row.pt-2.pl-2.pr-2` combo
-  // also matches the react-loading-skeleton placeholder rows the Notes card
-  // renders during its initial fetch and after every add/delete. COR17 read
-  // that selector's count once, 500ms after opening the panel, and got the 3
-  // transient skeleton rows as its "baseline" — the final page snapshot of the
-  // failed attempt shows exactly 2 real notes ("Note to delete", "Note to
-  // keep"), so `expected 5 (3+2), received 2` was the baseline being wrong,
-  // not the notes. Deals (D25) and Leads had already found and fixed this
-  // exact race inline ("Confirmed live ... 3 skeleton placeholder rows");
-  // this is the same fix kept in one place for the entities still on the old
-  // selector. Scoped to the Notes card and the stable `.note.card` wrapper.
-  // Purely additive — no existing caller changes.
-  notesPanel(): { card: Locator; rows: Locator; waitForSettled: () => Promise<void> } {
+  // QA 2026-12-07 (the notes redesign): a parent's Notes card (company, contact, lead, deal) is now a tab group
+  // (`div[role="group"][aria-label="Filter notes by entity"]`, one `button.notes-chip` per tab, state in `aria-pressed`) over a list of
+  // `article.note-item`. The FIRST tab is the entity's own notes (Companies / Contacts / Deals ...), the others list the notes added on
+  // its meetings, tasks and call logs. The tab buttons are `disabled` until the panel has loaded; while it loads the list shows
+  // `.note-skeleton__item` rows. The old `.note.card` rows and `.react-loading-skeleton` no longer exist there, so a count of
+  // `.note.card` is always 0. Callers pass the own tab's name; the helper selects it explicitly (never relies on the default).
+  // History: the baseline must be read from the settled card (sandbox run 38855451748, COR17: skeleton rows were counted as notes).
+  // Ripple (rule 9): every caller (CompaniesPage/ContactsPage/DealsPage.addNoteFromPanel and the specs that call notesPanel() directly)
+  // is listed in docs/known-issues/watch-items.md; `ownTab` is required so a caller cannot silently count another tab.
+  notesPanel(ownTab: string): {
+    card: Locator;
+    rows: Locator;
+    waitForSettled: () => Promise<void>;
+    deleteFirstNote: () => Promise<void>;
+  } {
     const card = this.page
-      .locator('.card')
+      .locator('.card.note-container')
       .filter({ has: this.page.locator('h2').filter({ hasText: 'Notes' }) })
       .first();
-    const rows = card.locator('.note.card');
+    const rows = card.locator('article.note-item');
+    const tabs = card.getByRole('group', { name: 'Filter notes by entity' });
+    const ownTabButton = tabs.getByRole('button', { name: ownTab, exact: true });
+    // Ready = the tab group is there, its buttons are enabled (the panel has loaded), the own tab is the selected one and no
+    // skeleton rows remain. Selecting the tab is idempotent: it is clicked only when it is not already pressed.
     const waitForSettled = (): Promise<void> =>
-      this.withSessionExpiryRecovery(() =>
-        expect(
-          card.locator('.react-loading-skeleton'),
+      this.withSessionExpiryRecovery(async () => {
+        await expect(tabs, `Notes panel should show its tabs (own tab "${ownTab}")`).toBeVisible({ timeout: 15000 });
+        await expect(card.locator('.notes-chip:disabled'), 'Notes panel tabs should be enabled (the panel has finished loading)').toHaveCount(0, {
+          timeout: 15000,
+        });
+        if ((await ownTabButton.getAttribute('aria-pressed', { timeout: config.timeouts.expect })) !== 'true') {
+          await ownTabButton.click({ timeout: config.timeouts.expect });
+        }
+        await expect(ownTabButton, `The Notes tab "${ownTab}" should be the selected one`).toHaveAttribute('aria-pressed', 'true', {
+          timeout: config.timeouts.expect,
+        });
+        await expect(
+          card.locator('.note-skeleton__item'),
           'Notes panel should finish loading (no skeleton placeholder rows) before its note count is read'
-        ).toHaveCount(0, { timeout: 15000 })
-      );
-    return { card, rows, waitForSettled };
+        ).toHaveCount(0, { timeout: 15000 });
+      });
+    // Deletes the first listed note through the row's own trash button and its inline "Delete this note?" prompt.
+    const deleteFirstNote = async (): Promise<void> => {
+      const row = rows.first();
+      await this.click(row.locator('button.note-item__delete'), 'note delete button');
+      const confirm = row.locator('.note-item__confirm');
+      await this.withSessionExpiryRecovery(() => expect(confirm, 'The delete prompt should open on the note').toBeVisible({ timeout: config.timeouts.expect }));
+      await this.click(confirm.locator('button.note-item__confirm-button--delete'), 'note delete confirmation');
+    };
+    return { card, rows, waitForSettled, deleteFirstNote };
   }
 
   // B6: one Notes-panel add for Contacts, Companies and Deals (was three copies, Deals' without a baseline: any
   // existing note row passed). The caller opens the Notes panel (`clickRightPanelIcon` is per module). Baseline
-  // from the settled Notes card, add, then the card must hold exactly one more note; the Add button is scoped to
-  // the Notes card. Leads keeps its own `addNote()` (it also reports the record).
-  protected async addNoteInOpenPanel(noteText: string): Promise<void> {
-    logger.info(`Adding note from the detail panel: "${noteText}"`);
-    const { card, rows, waitForSettled } = this.notesPanel();
+  // from the settled Notes card on the entity's own tab, add, then that tab must hold exactly one more note; the Add
+  // button is scoped to the Notes card. Leads keeps its own `addNote()` (it also reports the record).
+  protected async addNoteInOpenPanel(noteText: string, ownTab: string): Promise<void> {
+    logger.info(`Adding note from the detail panel (tab "${ownTab}"): "${noteText}"`);
+    const { card, rows, waitForSettled } = this.notesPanel(ownTab);
     await waitForSettled();
     const baseline = await rows.count();
     // WHY: Click textarea first to activate CKEditor initialisation

@@ -493,7 +493,7 @@ test.describe('Companies RBAC', () => {
     // old page-wide `div.row.pt-2.pl-2.pr-2` count also matched the 3
     // loading-skeleton rows shown during the initial fetch. Counts are asserted
     // with the retrying toHaveCount(), never a one-shot count() + toBe().
-    const { rows: noteRows, waitForSettled } = restrictedCompaniesPage.notesPanel();
+    const { rows: noteRows, waitForSettled, deleteFirstNote } = restrictedCompaniesPage.notesPanel('Companies');
     await waitForSettled();
     // WHY: Capture baseline before adding notes — entity may have pre-existing notes from prior runs
     const baselineCount = await noteRows.count();
@@ -520,16 +520,8 @@ test.describe('Companies RBAC', () => {
       { timeout: 10000 }
     );
     // WHY: Delete the first note (newest first display) — "Note to delete" was added last so appears first
-    await noteRows.first().locator('button[data-toggle="dropdown"]').click();
-    const deleteMenuItem = restrictedPage
-      .locator('.dropdown-menu.show .dropdown-item')
-      .filter({ hasText: 'Delete' });
-    await deleteMenuItem.waitFor({ state: 'visible', timeout: 5000 });
-    await deleteMenuItem.click();
-    // WHY: Confirm delete in modal
-    const confirmDeleteButton = restrictedPage.locator('button#confirm.btn-danger');
-    await confirmDeleteButton.waitFor({ state: 'visible', timeout: 5000 });
-    await confirmDeleteButton.click();
+    // (QA 2026-12-07: the note's own trash button and its inline "Delete this note?" prompt replace the dropdown and the modal)
+    await deleteFirstNote();
     await waitForSettled();
     // WHY: Verify count dropped by 1 relative to baseline
     await expect(noteRows, 'Note count should be baseline + 1 after deleting one note').toHaveCount(

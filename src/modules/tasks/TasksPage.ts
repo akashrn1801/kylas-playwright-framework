@@ -1451,20 +1451,25 @@ export class TasksPage extends BasePage {
 
   async assertNoteAdded(expectedNoteText: string): Promise<void> {
     logger.info(`Asserting note added with text: "${expectedNoteText}"`);
-    // WHY: Click "View Task Notes" to expand the notes section first
-    const viewNotesCta = this.page.locator('.view-notes-cta .cursor-pointer').first();
-    await viewNotesCta.waitFor({ state: 'visible', timeout: 10000 });
-    await viewNotesCta.scrollIntoViewIfNeeded();
+    // QA 2026-12-07 (the notes redesign): the task's notes are a collapsed accordion ("View Task Notes"): its toggle
+    // (`.notes-accordion__toggle`, `aria-expanded`) replaces the old `.view-notes-cta` row, and the refresh control is
+    // `.notes-accordion__refresh` (shown once expanded). The list itself is unchanged: GET /v1/tasks/{id}/notes, items in
+    // `.note-text-container iframe`.
+    const toggle = this.page.locator('.notes-accordion__toggle').first();
+    await toggle.waitFor({ state: 'visible', timeout: 10000 });
+    await toggle.scrollIntoViewIfNeeded();
     // B6 (staging trace 2026-11-17: expanding the notes loads GET /v1/tasks/{id}/notes): the answer is armed
     // before each click and awaited instead of 1.5 s pauses
     const notesLoaded = (): RegExp => /^\/v1\/tasks\/\d+\/notes\/?$/;
-    await this.saveAndAwait(() => viewNotesCta.click(), {
-      method: 'GET',
-      urlRe: notesLoaded(),
-      description: 'Task notes list (GET /v1/tasks/{id}/notes) after expanding',
-    });
+    if ((await toggle.getAttribute('aria-expanded')) !== 'true') {
+      await this.saveAndAwait(() => toggle.click(), {
+        method: 'GET',
+        urlRe: notesLoaded(),
+        description: 'Task notes list (GET /v1/tasks/{id}/notes) after expanding',
+      });
+    }
     // WHY: After expanding, refresh to load latest notes
-    const refreshBtn = this.page.locator('.view-notes-cta .fa-sync-alt');
+    const refreshBtn = this.page.locator('.notes-accordion__refresh');
     if (await refreshBtn.isVisible().catch(() => false)) {
       await this.saveAndAwait(() => refreshBtn.click(), {
         method: 'GET',

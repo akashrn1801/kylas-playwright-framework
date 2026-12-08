@@ -1300,7 +1300,7 @@ export class ContactsPage extends BasePage {
   // Opens the Notes panel and adds the note with the shared BasePage flow (baseline + exactly one more note).
   async addNoteFromPanel(noteText: string): Promise<void> {
     await this.clickRightPanelIcon('Notes');
-    await this.addNoteInOpenPanel(noteText);
+    await this.addNoteInOpenPanel(noteText, 'Contacts');
   }
 
   // WHY delegates to QuotationsPage.fillAndSaveQuotationFromPanel() (2026-07-29

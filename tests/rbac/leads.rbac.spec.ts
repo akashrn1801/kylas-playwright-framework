@@ -970,29 +970,12 @@ test.describe('Leads RBAC', () => {
     // click, matching every other module with this concept.
     await restrictedLeadsPage.assertRightPanelIconVisible('Notes');
     await restrictedLeadsPage.clickRightPanelIcon('Notes');
-    // WHY: Confirmed live on Deals' identical Notes component — the generic
-    // `div.row.pt-2.pl-2.pr-2` class combo also matches unrelated elements
-    // elsewhere on the detail page (0 of 3 page-wide matches were actually
-    // inside the Notes card on an empty-notes entity). Scope to the Notes card
-    // specifically and target the stable `.note.card` per-note wrapper instead
-    // — this is the same shared Notes UI component Deals already fixed, not a
-    // Leads-specific pattern.
-    const notesCard = restrictedPage
-      .locator('.card')
-      .filter({ has: restrictedPage.locator('h2').filter({ hasText: 'Notes' }) })
-      .first();
-    const noteRow = notesCard.locator('.note.card');
-    // WHY: Adding/deleting a note (and the initial fetch after opening the panel)
-    // briefly renders react-loading-skeleton placeholder rows sharing the same
-    // .note.card wrapper as real notes, before settling. Capturing counts
-    // without waiting for these to clear catches a transient mid-fetch state
-    // instead of the true count — never assert an absolute count, but also
-    // never read mid-skeleton.
-    const waitForSkeletonsToClear = () =>
-      expect(notesCard.locator('.react-loading-skeleton')).toHaveCount(0, { timeout: 15000 });
-    await waitForSkeletonsToClear();
+    // QA 2026-12-07 (the notes redesign): the Notes card is a tab group over `article.note-item`; the shared helper selects the lead's own tab
+    // ("Leads"), waits for the tabs to be enabled and the skeleton to clear, and deletes through the note's trash button and inline prompt.
+    const { rows: noteRows, waitForSettled, deleteFirstNote } = restrictedLeadsPage.notesPanel('Leads');
+    await waitForSettled();
     // WHY: Capture baseline before adding notes — entity may have pre-existing notes from prior runs
-    const baselineCount = await noteRow.count();
+    const baselineCount = await noteRows.count();
     // B6: the editor appears once the textarea is clicked; wait for it, then fill and Add (same sequence as
     // LeadsPage.addNote(), no pauses: fill and click wait for an editable, enabled target)
     const noteEditor = restrictedPage.getByRole('textbox', { name: 'Rich Text Editor, main' });
@@ -1001,43 +984,21 @@ test.describe('Leads RBAC', () => {
     await expect(noteEditor).toBeVisible({ timeout: config.timeouts.expect });
     await noteEditor.fill('Note to keep');
     await restrictedPage.getByText('Add', { exact: true }).click();
-    await waitForSkeletonsToClear();
-    await expect(noteRow, 'Note count should be baseline + 1 after first add').toHaveCount(
-      baselineCount + 1,
-      { timeout: 10000 }
-    );
+    await waitForSettled();
+    await expect(noteRows, 'Note count should be baseline + 1 after first add').toHaveCount(baselineCount + 1, { timeout: 10000 });
     // WHY: Add second note — this note will be deleted
     await restrictedPage.locator('textarea.notes-textarea').click();
     await expect(noteEditor).toBeVisible({ timeout: config.timeouts.expect });
     await noteEditor.fill('Note to delete');
     await restrictedPage.getByText('Add', { exact: true }).click();
-    await waitForSkeletonsToClear();
-    // WHY: Verify both new notes were added on top of baseline — auto-retrying
-    // toHaveCount (not a single .count() snapshot) gives a safety margin beyond
-    // the skeleton wait, matching Deals' more robust assertion style
-    await expect(noteRow, 'Note count should be baseline + 2 after second add').toHaveCount(
-      baselineCount + 2,
-      { timeout: 10000 }
-    );
+    await waitForSettled();
+    // WHY: Verify both new notes were added on top of baseline — auto-retrying toHaveCount (not a single .count() snapshot)
+    await expect(noteRows, 'Note count should be baseline + 2 after second add').toHaveCount(baselineCount + 2, { timeout: 10000 });
     // WHY: Delete the first note (newest first display) — "Note to delete" was added last so appears first
-    const lastNoteEllipsis = noteRow.first().locator('button[data-toggle="dropdown"]');
-    await lastNoteEllipsis.click();
-    // B6: no pauses: the menu item click waits for the item, the confirm button is waited for below
-    await restrictedPage
-      .locator('.dropdown-menu.show .dropdown-item')
-      .filter({ hasText: 'Delete' })
-      .click();
-    // WHY: Confirm delete in modal
-    await restrictedPage
-      .locator('button#confirm.btn-danger')
-      .waitFor({ state: 'visible', timeout: 5000 });
-    await restrictedPage.locator('button#confirm.btn-danger').click();
-    await waitForSkeletonsToClear();
+    await deleteFirstNote();
+    await waitForSettled();
     // WHY: Verify count dropped by 1 relative to baseline
-    await expect(noteRow, 'Note count should be baseline + 1 after deleting one note').toHaveCount(
-      baselineCount + 1,
-      { timeout: 10000 }
-    );
+    await expect(noteRows, 'Note count should be baseline + 1 after deleting one note').toHaveCount(baselineCount + 1, { timeout: 10000 });
     // WHY: Note text lives in CKEditor iframes — skip the active editor iframe (title="Rich Text Editor, main")
     // and use innerText (excludes hidden/removed nodes) to check only saved-note display iframes
     const checkNoteText = async (text: string): Promise<boolean> =>

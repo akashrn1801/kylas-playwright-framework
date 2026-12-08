@@ -169,7 +169,7 @@ test.describe('Companies', () => {
     // then 1 after the add — the 3 were loading-skeleton rows, not notes (same
     // race as COR17, see BasePage.notesPanel()). Counts are asserted with the
     // retrying toHaveCount(), never a one-shot count() + toBe().
-    const { rows: noteRows, waitForSettled } = companiesPage.notesPanel();
+    const { rows: noteRows, waitForSettled } = companiesPage.notesPanel('Companies');
     await waitForSettled();
     // WHY: Capture baseline before adding notes — entity may have pre-existing notes from prior runs
     const baselineCount = await noteRows.count();

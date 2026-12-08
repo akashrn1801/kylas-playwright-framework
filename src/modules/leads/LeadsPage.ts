@@ -102,15 +102,6 @@ export class LeadsPage extends BasePage {
   private readonly selectedLeadsBanner = (count: number): Locator =>
     this.page.getByText(`${count} Lead${count === 1 ? '' : 's'} selected`, { exact: true });
 
-  // ── Notes card (right panel) ──
-  private readonly notesCard = (): Locator =>
-    this.page
-      .locator('.card')
-      .filter({ has: this.page.locator('h2').filter({ hasText: /^\s*Notes\s*$/ }) })
-      .first();
-
-  private readonly noteItems = (): Locator => this.notesCard().locator('.note.card');
-
   // ── Convert confirmation (shown only when nothing is ticked) ──
   private readonly convertConfirmModal = (): Locator => this.page.locator('#confirmModal');
 
@@ -3725,29 +3716,18 @@ export class LeadsPage extends BasePage {
       .toBe(true);
   }
 
+  // QA 2026-12-07 (the notes redesign): the Notes card is a tab group over `article.note-item`; the lead's own notes are the first tab, "Leads".
+  // Both methods use the shared BasePage helper (own tab selected, tabs enabled, no skeleton) instead of this page's own `.note.card` count.
   async getNoteCount(): Promise<number> {
-    await this.withSessionExpiryRecovery(() =>
-      expect(this.notesCard().locator('.react-loading-skeleton')).toHaveCount(0, { timeout: 15000 })
-    );
-    return this.noteItems().count();
+    const { rows, waitForSettled } = this.notesPanel('Leads');
+    await waitForSettled();
+    return rows.count();
   }
 
-  // WHY counts inside the Notes card: a generic row selector also matched unrelated elements, so the
-  // note is proven saved by the card holding exactly one more note than before (skeleton rows that
-  // share the note wrapper are waited out first).
+  // WHY counts inside the Notes card on the lead's own tab: the note is proven saved by that list holding exactly one more note than before.
   async addNote(text: string): Promise<void> {
     logger.info('Adding a note from the lead detail panel');
-    const baseline = await this.getNoteCount();
-    await this.click(this.notesCard().locator('textarea.notes-textarea'), 'notes textarea');
-    const editor = this.notesCard().getByRole('textbox', { name: 'Rich Text Editor, main' });
-    await editor.waitFor({ state: 'visible', timeout: config.timeouts.expect });
-    await editor.fill(text, { timeout: config.timeouts.expect });
-    await this.click(this.notesCard().getByText('Add', { exact: true }), 'add note');
-    await this.withSessionExpiryRecovery(() =>
-      expect(this.noteItems(), 'Note count after adding').toHaveCount(baseline + 1, {
-        timeout: config.timeouts.navigation,
-      })
-    );
+    await this.addNoteInOpenPanel(text, 'Leads');
     const leadId = this.page.url().match(/\/leads\/details\/(\d+)/)?.[1];
     // a note has no id of its own here: report it against the lead it sits on
     reportCreatedRecord('note', leadId ? `on lead ${leadId}` : null, leadId ? `${config.appUrl}/sales/leads/details/${leadId}` : undefined);

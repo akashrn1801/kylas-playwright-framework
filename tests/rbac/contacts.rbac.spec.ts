@@ -666,7 +666,7 @@ test.describe('Contacts RBAC', () => {
     // BasePage.notesPanel()). Counts are asserted with the retrying
     // toHaveCount(), never a one-shot count() + toBe().
     await restrictedContactsPage.clickRightPanelIcon('Notes');
-    const { rows: noteRows, waitForSettled } = restrictedContactsPage.notesPanel();
+    const { rows: noteRows, waitForSettled, deleteFirstNote } = restrictedContactsPage.notesPanel('Contacts');
     await waitForSettled();
     // WHY: Capture baseline before adding notes — entity may have pre-existing notes from prior runs
     const baselineCount = await noteRows.count();
@@ -693,15 +693,8 @@ test.describe('Contacts RBAC', () => {
       { timeout: 10000 }
     );
     // WHY: Delete the first note (newest first display) — "Note to delete" was added last so appears first
-    await noteRows.first().locator('button[data-toggle="dropdown"]').click();
-    await restrictedPage
-      .locator('.dropdown-menu.show .dropdown-item')
-      .filter({ hasText: 'Delete' })
-      .click();
-    // WHY: Confirm delete in modal
-    const confirmDelete = restrictedPage.locator('button#confirm.btn-danger');
-    await confirmDelete.waitFor({ state: 'visible', timeout: 5000 });
-    await confirmDelete.click();
+    // (QA 2026-12-07: the note's own trash button and its inline "Delete this note?" prompt replace the dropdown and the modal)
+    await deleteFirstNote();
     await waitForSettled();
     // WHY: Verify count dropped by 1 relative to baseline
     await expect(noteRows, 'Note count should be baseline + 1 after the delete').toHaveCount(
