@@ -3,7 +3,7 @@
 > **Purpose:** How this repo's CI is built — the four sharded GitHub workflows, the shard planner, the formFields carve-out and its sequencing, the Jenkins pipelines (environments, triggers, locks, the sharded engine), required secrets, and timeouts.
 > **Read when:** Editing any `.github/workflows/*`, `Jenkinsfile*` or `scripts/plan-shards.ts`; judging whether "CI is green" actually covers your change; adding a shared-config test suite.
 > **Size budget:** 40k chars (hard cap 60k)
-> **Last verified:** 2026-12-07 @ 6f01da4
+> **Last verified:** 2026-12-08 @ 543eebe
 
 All figures in tables below are generated (`npm run docs:refresh`), never hand-typed. If a number looks wrong, refresh; do not edit it.
 
@@ -98,13 +98,13 @@ flowchart LR
 
 ### 4.1 Shard planner (`scripts/plan-shards.ts`)
 
-Replaces Playwright's blind `--shard=N/M`: runs `playwright test --list --reporter=json`, drops the shared-config suites' files, then first-fit-decreasing bin-packs the remaining spec FILES into bins of at most 125 tests <!-- doc-figure-ok --> (`--tests-per-shard`, from measured throughput at 2 workers, ~90 min per shard). A file is never split. Output (`shard_total`, `shards_json`, `test_count`) goes to `$GITHUB_OUTPUT`, or to stdout locally. Current plan:
+Replaces Playwright's blind `--shard=N/M`: runs `playwright test --list --reporter=json`, drops the shared-config suites' files, then computes `shards = ceil(tests / capacity)` from the real list (capacity 125 tests <!-- doc-figure-ok -->, the single constant `SHARD_CAPACITY`, overridable per call with `--tests-per-shard`; from measured throughput at 2 workers, ~90 min per shard) and fills the spec FILES largest-first into the lightest shard, so shards differ by a few tests ([ADR 0023](./adr/0023-shortcuts-tests-run-as-their-own-ci-stage.md) amendment 2026-12-08; `npm run check:shard-plan`). A file is never split; capacity is a target, not a limit. Output (`shard_total`, `shards_json`, `test_count`) goes to `$GITHUB_OUTPUT`, or to stdout locally. Current plan:
 
 <!-- GEN:shard-plan:START -->
 | Scope | Core shards (file-atomic) | Tests per core shard | Shortcuts stage tests (own job) | formFields shards (fixed, one per entity) |
 |---|---:|---|---:|---:|
-| `--grep @regression` (qa, escalated sandbox) | 6 | 70 / 125 / 125 / 123 / 124 / 4 | 57 | 6 |
-| full suite (stage, main) | 6 | 70 / 125 / 125 / 123 / 124 / 4 | 57 | 6 |
+| `--grep @regression` (qa, escalated sandbox) | 5 | 113 / 113 / 116 / 115 / 114 | 57 | 6 |
+| full suite (stage, main) | 5 | 113 / 113 / 116 / 115 / 114 | 57 | 6 |
 <!-- GEN:shard-plan:END -->
 
 Locally: `npx ts-node scripts/plan-shards.ts --grep @regression` (read-only). Decision record: [ADR 0003](./adr/0003-file-atomic-shard-planner.md).
@@ -123,7 +123,7 @@ Decision record: [ADR 0002](./adr/0002-formfields-carve-out-from-sharding.md); l
 
 The Keyboard shortcuts specs (`tests/ui/shortcuts`, `tests/rbac/shortcuts`) run as their own job after the core shards: they are keyboard-driven and run alone, so other tests keep their shard and a failure here does not touch one. They hold no account-wide state, so this is **not** a shared-config suite; its directories live in `config/stageSuites.json`.
 
-- **Planner:** qa, stage and main call `plan-shards.ts --split-stage-suites` (packs as before, then removes the stage's files from their bins, shard ids kept); sandbox does it in `detect` via `.github/scripts/split-shortcuts-target.sh`. The 4.1 figures are the core plan after the carve-out.
+- **Planner:** qa, stage and main call `plan-shards.ts --split-stage-suites` (removes the stage's files first, then packs and balances the rest; the shard count follows the tests the shards really run); sandbox does it in `detect` via `.github/scripts/split-shortcuts-target.sh`. The 4.1 figures are the core plan after the carve-out.
 - **Job:** `needs: [renew-session, run-tests]` in qa and stage, `[run-tests]` in main, `[detect, renew-session, run-tests, rerun-failed]` in sandbox (only when `run_shortcuts_track` is true). One job, no matrix, `timeout-minutes: 180`, `--workers=2` (sandbox: the `detect` value), no `--retries`, `SESSION_ENFORCE_WINDOW=1` in qa and stage. `run-formfields-tests` needs it.
 - **Reporting:** artifacts `blob-report-<env>-shortcuts`, `misc-errors-<env>-shortcuts` and the capacity files, merged like a shard; the formFields attempt gate (ADR 0015) skips it when it already passed (the step is still named "Run formFields tests for shortcuts": the gate matches that name). No rerun for it in sandbox.
 

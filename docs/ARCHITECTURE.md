@@ -216,8 +216,8 @@ With `fullyParallel: true`, same-file tests are **not** guaranteed to share a sh
 <!-- GEN:shard-plan:START -->
 | Scope | Core shards (file-atomic) | Tests per core shard | Shortcuts stage tests (own job) | formFields shards (fixed, one per entity) |
 |---|---:|---|---:|---:|
-| `--grep @regression` (qa, escalated sandbox) | 6 | 70 / 125 / 125 / 123 / 124 / 4 | 57 | 6 |
-| full suite (stage, main) | 6 | 70 / 125 / 125 / 123 / 124 / 4 | 57 | 6 |
+| `--grep @regression` (qa, escalated sandbox) | 5 | 113 / 113 / 116 / 115 / 114 | 57 | 6 |
+| full suite (stage, main) | 5 | 113 / 113 / 116 / 115 / 114 | 57 | 6 |
 <!-- GEN:shard-plan:END -->
 
 ```mermaid

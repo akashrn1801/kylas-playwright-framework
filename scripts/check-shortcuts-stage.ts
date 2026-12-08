@@ -10,7 +10,7 @@
  *   b  a workflow WITHOUT the job passes the flag (shortcuts would run nowhere)
  *   c  a Jenkinsfile passes the flag (Jenkins has no shortcuts stage, it keeps them in the core shards)
  *   d  the planner with the flag plus the stage's own paths is not exactly the full selection, for
- *      `--grep @regression` and for no arguments (nothing run twice, nothing dropped, no other file changes shard)
+ *      `--grep @regression` and for no arguments (nothing run twice, nothing dropped, nothing invented; the shard count and the files per shard may differ: the flagged plan packs the remaining files afresh, ADR 0023 amendment 2026-12-08)
  *   e  the job graph is wrong: the formFields job does not need the shortcuts job, merge-and-report does not need
  *      it, or, on sandbox.yml, the shortcuts job does not need rerun-failed
  *   Additions to the list above, same family (drop them here if unwanted):
@@ -210,18 +210,18 @@ export function checkJenkinsfile(file: string, text: string): Violation[] {
 // Rule d (the real planner and `playwright --list`)
 // ---------------------------------------------------------------------------------------------------------------
 
-interface PlanShard {
+export interface PlanShard {
   shardId: number;
   files: string[];
   testCount: number;
 }
 
-interface Plan {
+export interface Plan {
   shards: PlanShard[];
   testCount: number;
 }
 
-function runPlanner(args: string[], withFlag: boolean): Plan {
+export function runPlanner(args: string[], withFlag: boolean): Plan {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'check-shortcuts-stage-'));
   const out = path.join(dir, 'github-output');
   try {
@@ -244,7 +244,7 @@ interface ListSuite {
 }
 
 // Same dotenv-banner-brace rule as plan-shards.ts's extractJson(): the JSON root starts a line.
-function listFiles(args: string[]): Map<string, number> {
+export function listFiles(args: string[]): Map<string, number> {
   const raw = execSync(`npx playwright test --project=chromium --list --reporter=json ${args.join(' ')}`, { cwd: REPO_ROOT, encoding: 'utf-8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
   const match = raw.match(/(?:^|\n)(\{[\s\S]*)/);
   if (!match) throw new Error(`no JSON in playwright --list output:\n${raw}`);
@@ -257,7 +257,7 @@ function listFiles(args: string[]): Map<string, number> {
   return counts;
 }
 
-function stageDirs(): string[] {
+export function stageDirs(): string[] {
   const parsed = JSON.parse(fs.readFileSync(STAGE_SUITES_PATH, 'utf-8')) as Record<string, { uiDir: string; rbacDir: string }>;
   return Object.values(parsed).flatMap((e) => [e.uiDir, e.rbacDir]);
 }
@@ -295,14 +295,6 @@ export function comparePlans(label: string, without: Plan, withFlag: Plan, stage
   if (withFlag.testCount !== sum(withFlag.shards.map((s) => s.testCount))) {
     out.push(v(`flagged test_count ${withFlag.testCount} != the sum of its shards (${sum(withFlag.shards.map((s) => s.testCount))})`));
   }
-  if (withFlag.shards.length !== without.shards.length) {
-    out.push(v(`shard count changed: ${without.shards.length} without the flag, ${withFlag.shards.length} with it`));
-  }
-  const shardOf = (p: Plan): Map<string, number> => new Map(p.shards.flatMap((s) => s.files.map((f) => [f, s.shardId] as const)));
-  const before = shardOf(without);
-  const after = shardOf(withFlag);
-  const moved = [...after].filter(([f, id]) => before.get(f) !== undefined && before.get(f) !== id).map(([f, id]) => `${f} (${before.get(f)} -> ${id})`);
-  if (moved.length > 0) out.push(v(`non-stage file(s) changed shard: ${moved.join(', ')}`));
   return out;
 }
 

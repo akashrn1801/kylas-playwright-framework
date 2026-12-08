@@ -27,27 +27,34 @@
  * the fixed formFields workflow matrix — not two independently-maintained lists
  * that could drift apart.
  *
- * Usage: npx ts-node scripts/plan-shards.ts [--tests-per-shard 125] [--split-stage-suites] [<extra playwright --list args, e.g. --grep @regression>]
+ * Usage: npx ts-node scripts/plan-shards.ts [--tests-per-shard N (default SHARD_CAPACITY)] [--split-stage-suites] [<extra playwright --list args, e.g. --grep @regression>]
  * Writes shard_total/shards_json/test_count to $GITHUB_OUTPUT when set
  * (mirrors the inline-bash "compute"/"decide" steps this replaces); prints
  * the same JSON to stdout otherwise, for local testing.
  *
- * --split-stage-suites (opt-in, default off; no caller passes it yet): for the
- * suites listed in config/stageSuites.json (today: shortcuts) that get their OWN
- * CI stage after the core shards. The planner packs EXACTLY as without the flag
- * (those files included, so no other file changes shard), then removes the stage's
- * files from their bins, recomputes each shard's testCount and test_count, and
- * keeps the shard ids. It fails loudly if a configured directory matches no
- * discovered file, a stage file is in no bin, or a bin ends up empty. Without the
- * flag nothing here runs and the output is unchanged. config/stageSuites.json is
- * NOT config/sharedConfigSuites.json: a stage suite is not a shared-config suite
- * (no account-wide state), and several consumers treat the shared file as
+ * --split-stage-suites (opt-in, default off; qa, stage, main and sandbox pass it): for the suites listed in
+ * config/stageSuites.json (today: shortcuts) that get their OWN CI stage after the core shards. Their files are taken
+ * out of the selection BEFORE packing, so the core shards are balanced over the tests they really run (packing first
+ * and removing afterwards left shard 1 with 54 fewer tests and shard 6 with 3, staging run 48043499497). It fails
+ * loudly if a configured directory matches no discovered file or nothing is left to pack. Without the flag nothing
+ * here runs and the output is unchanged. config/stageSuites.json is NOT config/sharedConfigSuites.json: a stage
+ * suite is not a shared-config suite (no account-wide state), and several consumers treat the shared file as
  * formFields-only. Jenkins never passes the flag, so it keeps these tests in core.
+ *
+ * Balance: the only weight a spec file has offline is its test count (the repo keeps no per-file durations; the
+ * capacity is "tests per shard from measured throughput", ADR 0003). Every run computes the shard count from the
+ * real list: shards = ceil(tests / SHARD_CAPACITY) (never more than there are files); files then go largest first
+ * into the lightest shard, so shards differ by at most the size of one small file. Capacity is a sizing target, not
+ * a hard limit: a file is never split, so a shard may end a few tests above it.
  */
 import { execSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { logger } from '../src/utils/logger';
+
+// The one place the per-shard capacity lives (tests per shard, derived from measured throughput: ADR 0003, CI_PIPELINES.md).
+// `--tests-per-shard` overrides it for a single call; nothing else hardcodes it.
+export const SHARD_CAPACITY = 125;
 
 interface SharedConfigSuiteEntry {
   description?: string;
@@ -98,12 +105,12 @@ function loadSharedConfigSuiteExclusionPrefixes(): string[] {
   return prefixes;
 }
 
-interface FileEntry {
+export interface FileEntry {
   file: string;
   testCount: number;
 }
 
-interface Shard {
+export interface Shard {
   shardId: number;
   files: string[];
   testCount: number;
@@ -163,12 +170,8 @@ function loadStageSuitePrefixes(): StageSuitePrefix[] {
   return prefixes;
 }
 
-// `packed` is the plan exactly as binPack made it. Removes the stage's files from their bins and keeps every shard id and every other file where it was.
-function splitStageSuiteFiles(
-  packed: Shard[],
-  included: FileEntry[],
-  stagePrefixes: StageSuitePrefix[]
-): { shards: Shard[]; testCount: number; fileCount: number; removed: FileEntry[] } {
+// Takes the stage's files out of the selection; they run in their own stage, never in a core shard.
+function removeStageSuiteFiles(included: FileEntry[], stagePrefixes: StageSuitePrefix[]): { kept: FileEntry[]; removed: FileEntry[] } {
   const removedFiles = new Set<string>();
   for (const { suite, prefix } of stagePrefixes) {
     const matches = included.filter((e) => e.file.startsWith(prefix));
@@ -179,37 +182,15 @@ function splitStageSuiteFiles(
     }
     matches.forEach((e) => removedFiles.add(e.file));
   }
-  const removed = included.filter((e) => removedFiles.has(e.file));
-  const countOf = new Map(included.map((e) => [e.file, e.testCount] as const));
-
-  const inBins = packed.flatMap((shard) => shard.files).filter((file) => removedFiles.has(file));
-  if (inBins.length !== removedFiles.size) {
-    fail(
-      `--split-stage-suites: ${removedFiles.size} stage file(s) were discovered but ${inBins.length} were found in the packed shards — a stage file is in no bin, or in two.`
-    );
+  const kept = included.filter((e) => !removedFiles.has(e.file));
+  if (kept.length === 0) {
+    fail('--split-stage-suites: only stage files were selected, so no core shard would be left — refusing to guess.');
   }
-
-  const shards: Shard[] = packed.map((shard) => {
-    const kept = shard.files.filter((file) => !removedFiles.has(file));
-    const goneTests = shard.files.filter((file) => removedFiles.has(file)).reduce((a, file) => a + (countOf.get(file) ?? 0), 0);
-    return { shardId: shard.shardId, files: kept, testCount: shard.testCount - goneTests };
-  });
-  const emptyBins = shards.filter((shard) => shard.files.length === 0).map((shard) => shard.shardId);
-  if (emptyBins.length > 0) {
-    fail(
-      `--split-stage-suites: shard(s) ${emptyBins.join(', ')} hold only stage files and would be empty — refusing to change the shard count silently.`
-    );
-  }
-  return {
-    shards,
-    testCount: shards.reduce((a, shard) => a + shard.testCount, 0),
-    fileCount: shards.reduce((a, shard) => a + shard.files.length, 0),
-    removed,
-  };
+  return { kept, removed: included.filter((e) => removedFiles.has(e.file)) };
 }
 
 function parseArgs(argv: string[]): { testsPerShard: number; playwrightArgs: string[]; splitStageSuites: boolean } {
-  let testsPerShard = 125;
+  let testsPerShard = SHARD_CAPACITY;
   let splitStageSuites = false;
   const playwrightArgs: string[] = [];
   for (let i = 0; i < argv.length; i++) {
@@ -264,31 +245,25 @@ function collectFileCounts(report: PlaywrightListReport): Map<string, number> {
   return counts;
 }
 
-// First-fit-decreasing bin packing, targeting `targetPerShard` tests/shard —
-// same budget derivation as qa.yml's own top-of-file WHY comment (125,
-// derived from real measured throughput). A single file whose own test count
-// exceeds the target is never dropped or split — it's placed alone in its
-// own (over-budget) shard, logged loudly, never silently absorbed elsewhere.
-function binPack(entries: FileEntry[], targetPerShard: number): Shard[] {
-  const sorted = [...entries].sort((a, b) => b.testCount - a.testCount);
-  const shards: Omit<Shard, 'shardId'>[] = [];
-
+// shards = ceil(tests / capacity), at most one per file; each file, largest first, goes into the currently lightest shard
+// (ties: the lowest id). A file whose own test count exceeds the capacity is never dropped or split — it ends up alone in
+// an over-capacity shard, logged loudly.
+export function binPack(entries: FileEntry[], capacity: number): Shard[] {
+  const sorted = [...entries].sort((a, b) => b.testCount - a.testCount || a.file.localeCompare(b.file));
+  const total = sorted.reduce((a, e) => a + e.testCount, 0);
+  const shardCount = Math.max(1, Math.min(Math.ceil(total / capacity), sorted.length));
+  const shards: Shard[] = Array.from({ length: shardCount }, (_, i) => ({ shardId: i + 1, files: [], testCount: 0 }));
   for (const entry of sorted) {
-    const fit = shards.find((shard) => shard.testCount + entry.testCount <= targetPerShard);
-    if (fit) {
-      fit.files.push(entry.file);
-      fit.testCount += entry.testCount;
-      continue;
-    }
-    shards.push({ files: [entry.file], testCount: entry.testCount });
-    if (entry.testCount > targetPerShard) {
-      logger.warn(
-        `[plan-shards] File ${entry.file} alone has ${entry.testCount} test(s), exceeding the ${targetPerShard}/shard target — placed in its own shard anyway (never dropped or split), but that shard's real runtime will exceed the norm.`
-      );
-    }
+    const lightest = shards.reduce((min, shard) => (shard.testCount < min.testCount ? shard : min));
+    lightest.files.push(entry.file);
+    lightest.testCount += entry.testCount;
   }
-
-  return shards.map((shard, i) => ({ shardId: i + 1, ...shard }));
+  if (sorted.length > 0 && sorted[0].testCount > capacity) {
+    logger.warn(
+      `[plan-shards] File ${sorted[0].file} alone has ${sorted[0].testCount} test(s), exceeding the ${capacity}/shard capacity — placed in its own shard anyway (never dropped or split), but that shard's real runtime will exceed the norm.`
+    );
+  }
+  return shards;
 }
 
 function fail(message: string): never {
@@ -349,21 +324,21 @@ function main(): void {
     fail(`After excluding shared-config suites, zero test files remain for target "${playwrightArgs.join(' ')}" — this planner has nothing to shard.`);
   }
 
-  const packedShards = binPack(included, testsPerShard);
-  const stageSplit = splitStageSuites ? splitStageSuiteFiles(packedShards, included, loadStageSuitePrefixes()) : null;
-  const shards = stageSplit ? stageSplit.shards : packedShards;
-  const totalTestCount = stageSplit ? stageSplit.testCount : included.reduce((a, e) => a + e.testCount, 0);
-  const plannedFileCount = stageSplit ? stageSplit.fileCount : included.length;
+  const stageSplit = splitStageSuites ? removeStageSuiteFiles(included, loadStageSuitePrefixes()) : null;
+  const planned = stageSplit ? stageSplit.kept : included;
+  const shards = binPack(planned, testsPerShard);
+  const totalTestCount = planned.reduce((a, e) => a + e.testCount, 0);
+  const plannedFileCount = planned.length;
 
   if (stageSplit) {
     logger.info(
-      `[plan-shards] --split-stage-suites: packed ${packedShards.length} shard(s) as without the flag, then removed ${stageSplit.removed.length} stage file(s) / ${stageSplit.removed.reduce((a, e) => a + e.testCount, 0)} test(s) (config/stageSuites.json) — they run in their own stage, not in a core shard.`,
+      `[plan-shards] --split-stage-suites: removed ${stageSplit.removed.length} stage file(s) / ${stageSplit.removed.reduce((a, e) => a + e.testCount, 0)} test(s) (config/stageSuites.json) before packing — they run in their own stage, not in a core shard.`,
       stageSplit.removed.map((e) => e.file)
     );
   }
 
   logger.info(
-    `[plan-shards] Planned ${shards.length} shard(s) for ${totalTestCount} test(s) across ${plannedFileCount} file(s) (target ~${testsPerShard}/shard):`
+    `[plan-shards] Planned ${shards.length} shard(s) for ${totalTestCount} test(s) across ${plannedFileCount} file(s) (capacity ${testsPerShard}/shard):`
   );
   for (const shard of shards) {
     logger.info(`  shard ${shard.shardId}: ${shard.testCount} test(s) across ${shard.files.length} file(s)`, shard.files);
@@ -381,4 +356,4 @@ function main(): void {
   }
 }
 
-main();
+if (require.main === module) main();
