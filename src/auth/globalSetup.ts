@@ -113,7 +113,7 @@ async function globalSetup(_playwrightConfig: FullConfig): Promise<void> {
     );
     if (need.needed) {
       console.log(`[globalSetup] Product fixtures: creating — ${need.reason}`);
-      await ensureProductFixtures();
+      await ensureProductFixtures(browser);
     } else {
       console.log(`[globalSetup] Product fixtures: SKIPPED — ${need.reason}`);
       // WHY remove any stale file: a fixture file left by an EARLIER run on a
@@ -394,12 +394,81 @@ async function withTransientRetry<T>(description: string, fn: () => Promise<T>):
   throw new Error(`[globalSetup] ${description}: exhausted retries with no error captured`);
 }
 
+// KI-92 (sandbox run 48043499497, shard 4; hardened, root cause not confirmed): the fixture POST answered
+// `400 {"code":"001002","message":"Uhoh! We are not able to recognize you..."}` once, while the same admin token was accepted
+// 0.3 s before (capacity gate, reference-data reads) and 0.3 s after (teardown); no other shard logged a 001002. The refusal
+// happens at authentication, before the create, so one repeat is allowed, but only after a CHECK (ADR 0017): the fixture's
+// unique name must not exist yet, and the owner's token is tested (rejected = fresh login, accepted = a 1 s pause).
+// Two attempts in all; a second 001002, an unprovable "not written", or any other answer fails by name at once.
+const FIXTURE_TOKEN_REFUSAL_PATTERN = /could not be created: HTTP 400 — .*"code"\s*:\s*"001002"/s;
+
+export function isFixtureTokenRefusal(error: unknown): boolean {
+  return FIXTURE_TOKEN_REFUSAL_PATTERN.test(error instanceof Error ? error.message : String(error));
+}
+
+export interface FixtureRecoveryDeps {
+  /** One POST attempt (the 429/5xx retry of withTransientRetry lives inside it). */
+  create: () => Promise<ProductFixtureRecord>;
+  /** Whether a product with the fixture's unique name exists now; null = the lookup could not be made. */
+  nameExists: () => Promise<boolean | null>;
+  tokenAccepted: () => Promise<boolean>;
+  relogin: () => Promise<void>;
+  pause: (ms: number) => Promise<void>;
+  onRecovery: (detail: string) => void;
+}
+
+export async function createFixtureRecovering(key: ProductFixtureKey, deps: FixtureRecoveryDeps): Promise<ProductFixtureRecord> {
+  try {
+    return await deps.create();
+  } catch (first) {
+    if (!isFixtureTokenRefusal(first)) throw first;
+    const firstMessage = first instanceof Error ? first.message : String(first);
+    const exists = await deps.nameExists().catch(() => null);
+    if (exists !== false) {
+      throw new Error(
+        `[globalSetup] Fixture "${key}": the create answered 001002 and it cannot be shown that nothing was written ` +
+          `(lookup by name: ${exists === true ? 'the product exists' : 'unavailable'}) — not repeating it. First answer: ${firstMessage}`
+      );
+    }
+    let accepted: boolean;
+    try {
+      accepted = await deps.tokenAccepted();
+    } catch (checkError) {
+      throw new Error(`[globalSetup] Fixture "${key}": the create answered 001002 and the token check failed (${String(checkError)}) — not repeating it. First answer: ${firstMessage}`);
+    }
+    deps.onRecovery(
+      `fixture ${key}: create answered 001002, nothing written; token ${accepted ? 'still accepted, pausing 1 s' : 'rejected, logging in again'} — attempt 1/2`
+    );
+    if (accepted) await deps.pause(1000);
+    else await deps.relogin();
+    try {
+      return await deps.create();
+    } catch (second) {
+      throw new Error(`${second instanceof Error ? second.message : String(second)} (attempt 2/2, after one recovery from 001002; first answer: ${firstMessage})`);
+    }
+  }
+}
+
+// Read-only: GET /v1/products/lookup?q=name:<name> (the lookup the app's own product fields use, network-captured 2026-08-10;
+// see BasePage.selectLookupOptionByName's comment). The index and the lookup may miss an inactive or just-written product, so a
+// "no" is best effort. null = no usable answer.
+async function productNameExists(apiContext: APIRequestContext, token: string, name: string): Promise<boolean | null> {
+  const response = await apiContext.get(buildApiUrl(`/products/lookup?q=${encodeURIComponent(`name:${name}`)}`), {
+    headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+  });
+  if (!response.ok()) return null;
+  const body = (await response.json().catch(() => null)) as unknown;
+  const rows = Array.isArray(body) ? body : (body as { content?: unknown } | null)?.content;
+  if (!Array.isArray(rows)) return null;
+  return rows.some((row) => (row as { name?: unknown } | null)?.name === name);
+}
+
 // WHY failure here is the SAME severity as a login failure (hard stop, not a
 // caught-and-continue): per the design doc's guardrail #4 — a silently
 // missing/wrong fixture would otherwise surface many specs later as a
 // confusing "product not found" error with no obvious connection to its real
 // cause.
-async function ensureProductFixtures(): Promise<void> {
+async function ensureProductFixtures(browser: PwBrowser): Promise<void> {
   fs.mkdirSync(PRODUCT_FIXTURES_DIR, { recursive: true });
 
   const adminToken = await getAccessTokenForRole('admin');
@@ -420,10 +489,21 @@ async function ensureProductFixtures(): Promise<void> {
       console.log(
         `[globalSetup] Creating fresh product fixture: ${fixture.key} ("${fixture.data.name}")`
       );
-      records[fixture.key] = await withTransientRetry(
-        `createOneProductFixture(${fixture.key})`,
-        () => createOneProductFixture(apiContext, adminToken, fixture, referenceData)
-      );
+      // The token is read per attempt: a recovery from 001002 may have replaced the saved state (KI-92).
+      records[fixture.key] = await createFixtureRecovering(fixture.key, {
+        create: () =>
+          withTransientRetry(`createOneProductFixture(${fixture.key})`, async () =>
+            createOneProductFixture(apiContext, await getAccessTokenForRole('admin'), fixture, referenceData)
+          ),
+        nameExists: async () => productNameExists(apiContext, await getAccessTokenForRole(fixture.owner), fixture.data.name),
+        tokenAccepted: async () => tokenAcceptedByApi(fixture.owner, await getAccessTokenForRole(fixture.owner)),
+        relogin: () => establishRole(fixture.owner, browser, true),
+        pause: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        onRecovery: (detail) => {
+          ErrorCollector.recordRecoveryEvent({ kind: 'globalsetup-transient-retry', outcome: 'retrying', detail });
+          console.warn(`[globalSetup] ${detail}`);
+        },
+      });
     }
 
     fs.writeFileSync(PRODUCT_FIXTURES_FILE, JSON.stringify(records, null, 2));

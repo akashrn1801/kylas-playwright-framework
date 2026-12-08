@@ -16,6 +16,40 @@ function stripAnsi(text: string): string {
   return text.replace(ANSI_PATTERN, '');
 }
 
+// Module directory names, read from the disk next to this source tree (tests/ui/<dir>, tests/rbac/<dir>, tests/rbac/<name>.rbac.spec.ts). The shared
+// formFields directory is the Field-Limit feature, not a module. Cached for the default root only; an unreadable root gives [].
+let moduleDirCache: string[] | null = null;
+export function moduleDirNames(testsRoot?: string): string[] {
+  if (!testsRoot && moduleDirCache) return moduleDirCache;
+  const root = testsRoot ?? path.join(__dirname, '..', '..', 'tests');
+  const names = new Set<string>();
+  for (const side of ['ui', 'rbac']) {
+    try {
+      for (const e of fs.readdirSync(path.join(root, side), { withFileTypes: true })) {
+        if (e.isDirectory()) names.add(e.name);
+        else if (/\.(rbac\.)?spec\.ts$/.test(e.name)) names.add(e.name.replace(/\.(rbac\.)?spec\.ts$/, ''));
+      }
+    } catch {
+      /* no such side: nothing to add */
+    }
+  }
+  names.delete('formFields');
+  const list = [...names];
+  if (!testsRoot) moduleDirCache = list;
+  return list;
+}
+
+/** The module directory a Field-Limit entity belongs to: the entity itself, its plural (+s) or its -y -> -ies plural, compared without case; null when none exists. */
+export function resolveFieldLimitEntity(entity: string, dirs: string[]): string | null {
+  const e = entity.toLowerCase();
+  const candidates = [e, `${e}s`, ...(e.endsWith('y') ? [`${e.slice(0, -1)}ies`] : [])];
+  for (const c of candidates) {
+    const hit = dirs.find((d) => d.toLowerCase() === c);
+    if (hit) return hit;
+  }
+  return null;
+}
+
 // WHY extracted as its own exported function (2026-09-03): this was
 // previously inlined directly inside parse()'s moduleMap-building loop —
 // the ONLY place a test's module name/type ever got derived. The new
@@ -24,7 +58,7 @@ function stripAnsi(text: string): string {
 // Module Analytics already labels every other test — reusing this function
 // keeps both in agreement by construction instead of risking two
 // independently-maintained copies of the same regex drifting apart.
-export function deriveModuleFromFile(file: string): { name: string; type: 'UI' | 'RBAC' | 'Other' } {
+export function deriveModuleFromFile(file: string, dirs: string[] = moduleDirNames()): { name: string; type: 'UI' | 'RBAC' | 'Other' } {
   const fp = file || '';
   const type: 'UI' | 'RBAC' | 'Other' = fp.includes('rbac') ? 'RBAC' : fp.includes('ui') ? 'UI' : 'Other';
   const match = fp.match(/(?:tests\/)?(ui|rbac)\/([^/]+)/);
@@ -53,27 +87,11 @@ export function deriveModuleFromFile(file: string): { name: string; type: 'UI' |
   // two sides of one entity would still show as separate module rows.
   rawName = rawName.replace(/(FieldLimits|FormFields)$/i, '');
 
-  // WHY this map (2026-09-28, confirmed live via a real notification email):
-  // this feature's per-entity filenames use the entity's SINGULAR name
-  // (leadFieldLimits.spec.ts -> "lead"), while every pre-existing module's
-  // own directory — and therefore this function's directory-derived name
-  // for every other test in the suite — uses the PLURAL form
-  // (tests/ui/leads/ -> "leads", tests/ui/companies/ -> "companies").
-  // Company/Companies is even irregular (y -> ies), so a generic
-  // trailing-"s" rule can't bridge this. Left unmapped, Module Analytics
-  // shows this feature's tests as an entirely separate, unrelated-looking
-  // module ("Lead") from the entity's real, existing module ("Leads").
-  // Products & Services is deliberately absent — its Field-Limit filename
-  // ("productsAndServicesFieldLimits") already matches its directory name
-  // exactly, so no mapping is needed there.
-  const SINGULAR_TO_CANONICAL_MODULE_NAME: Record<string, string> = {
-    lead: 'leads',
-    contact: 'contacts',
-    company: 'companies',
-    task: 'tasks',
-    deal: 'deals',
-  };
-  rawName = SINGULAR_TO_CANONICAL_MODULE_NAME[rawName.toLowerCase()] ?? rawName;
+  // WHY a rule read from the disk, not a hand-kept map (2026-12-08): the per-entity Field-Limit filenames use the SINGULAR entity name
+  // (leadFieldLimits.spec.ts -> "lead") while every module directory is the plural (tests/ui/leads/), irregular for company -> companies. The entity
+  // is resolved against the module directories that exist under tests/ (resolveFieldLimitEntity), so a new entity needs no code edit. When nothing
+  // matches the raw name is kept (the email still goes out) and `npm run check:modules` fails with the file and the names it tried.
+  if (isFieldLimitFile) rawName = resolveFieldLimitEntity(rawName, dirs) ?? rawName;
 
   // KNOWN, DELIBERATELY-NOT-FIXED DISPLAY QUIRKS (documented here 2026-09-30
   // after being surfaced for the first time by docs/CONTRIBUTING_TESTS.md's
@@ -103,7 +121,7 @@ export function deriveModuleFromFile(file: string): { name: string; type: 'UI' |
   //
   // WHY left as documented quirks, not fixed, despite being easy to
   // mechanically patch (a display-name lookup table, the same shape as
-  // SINGULAR_TO_CANONICAL_MODULE_NAME above): this function's OUTPUT is
+  // a display-name lookup table): this function's OUTPUT is
   // persisted verbatim into `ci/reporting-history`'s per-run records
   // (`RunHistoryRecord.modules[]`), and every trend/recurring-flaky/
   // stability computation in `RunHistory.ts` keys off `${type}:${name}`.

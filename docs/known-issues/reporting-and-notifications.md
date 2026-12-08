@@ -3,7 +3,7 @@
 > **Purpose:** Resolved incidents and durable findings for the email/notification pipeline, the `ci/reporting-history` ledger, suite-drift detection and the reporting-phase enhancements.
 > **Read when:** changing anything under `src/notifications/`, `src/reporters/`, `scripts/merge-misc-errors.ts`; an email shows a wrong delta, a false "Suite Drift", a "No Tests Executed" verdict or an empty trend.
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-10-06 @ 1bd03cc
+> **Last verified:** 2026-12-08 @ 9e1612c
 
 How the system works: [../REPORTING.md](../REPORTING.md). Open reporting items: [../KNOWN_ISSUES_ACTIVE.md](../KNOWN_ISSUES_ACTIVE.md) (KI-18). Template: [../CONTRIBUTING_TESTS.md](../CONTRIBUTING_TESTS.md#size-policy).
 
@@ -59,8 +59,8 @@ How the system works: [../REPORTING.md](../REPORTING.md). Open reporting items: 
 ### Module Analytics showed one entity as two modules — 2026-09-28
 - **Symptom:** Form Field Limit specs appeared as a separate module instead of grouping under their entity (e.g. Leads).
 - **Root cause:** `deriveModuleFromFile()` derives the name from the directory, but specs are named with the singular (`leadFieldLimits.spec.ts`) while directories are plural.
-- **Fix:** `SINGULAR_TO_CANONICAL_MODULE_NAME` map in `src/notifications/ReportParser.ts` (needed by five entities; Products & Services' filename already matches).
-- **Revert:** remove the map entries (modules split again).
+- **Fix:** `SINGULAR_TO_CANONICAL_MODULE_NAME` map in `src/notifications/ReportParser.ts` (needed by five entities; Products & Services' filename already matches). **Replaced 2026-12-08** (`9e1612c`) by matching the entity to its module folder on the disk, `resolveFieldLimitEntity()`, checked by `npm run check:modules` ([ADR 0028](../adr/0028-module-analytics-rows-per-side-and-modules-from-disk.md)).
+- **Revert:** n/a — superseded by ADR 0028 (reverting restores the hand map).
 - **Commit:** `253afc3`
 
 ### Module display-name quirks deliberately NOT fixed — 2026-09-30

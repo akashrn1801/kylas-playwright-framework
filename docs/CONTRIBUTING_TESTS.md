@@ -3,7 +3,7 @@
 > **Purpose:** Task-shaped checklists for changing this suite — existing module, new module, shared account-wide config feature — plus the touch / don't-touch list, pre-commit checklist, Definition of Done and the docs size policy.
 > **Read when:** before adding or changing anything under `tests/` or `src/modules/`, before closing out any task, and before adding or growing a doc.
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-10-27 @ a9f5372
+> **Last verified:** 2026-12-08 @ 1be54cf
 
 Rule numbers (R1–R25) refer to the 25 standing rules in [CLAUDE.md](../CLAUDE.md); mechanics for each pattern are in [PATTERNS.md](./PATTERNS.md). Every citation below names a real file — if it looks wrong the file moved; trust the file (rule 12).
 
@@ -25,6 +25,7 @@ Rule numbers (R1–R25) refer to the 25 standing rules in [CLAUDE.md](../CLAUDE.
 8. **Test labels**: per-module prefix + next free number — grep the file *and its UI/RBAC sibling* before choosing ([PATTERNS.md](./PATTERNS.md) test-label rule).
 9. **Extra Playwright flags**: call `npx playwright test <paths> <flags>` directly; `npm run test:<module> -- <flags>` appends the flags to the trailing `npm run notify` instead.
 10. **Never trust one green run** (R8) — 3–5 isolated runs for a fix; for load-dependent suspects, remember R21.
+11. **Notes only through `NotesPage`** (`src/modules/notes/NotesPage.ts`): add, count, delete and read note text with its methods; a spec or page object with its own notes locator, `notesPanel()` call or iframe scan fails `check:conventions` (rule `notes-dom-only-in-notes-page`; `CallLogsPage` is a temporary exception). Report-list helpers that search a list take the report type — the list is per entity tab.
 
 ---
 
@@ -35,10 +36,10 @@ Start with `npm run new:module` (`scripts/new-module.ts` scaffolds factory + pag
 1. **Factory** — `src/data/factories/<module>Factory.ts` with the three generators. **Name TypeScript properties after the real API field** (inspect the DOM `name`/`id`), not the on-screen label (a Reports incident swapped two labels — [PATTERNS.md](./PATTERNS.md)).
 2. **Page object** — extends `BasePage`, fixed 10-section order, locators as lazy arrow functions ([ARCHITECTURE.md](./ARCHITECTURE.md)).
 3. **Specs** — `tests/ui/<module>/<module>.spec.ts` and `tests/rbac/<module>.rbac.spec.ts` (or a `tests/rbac/<module>/` folder; a change under `src/modules/<module>/` selects both the UI folder and whichever of these RBAC forms exists). Read `.github/scripts/detect-tests.sh` before naming files: it is the live source of truth for what sandbox CI auto-selects, including a singular→plural table for `src/data/factories/<Entity>Factory.ts`.
-4. **Module display name** — `deriveModuleFromFile()` in `src/notifications/ReportParser.ts` capitalizes only the first letter of the directory name. If spec filenames use the singular while the directory is plural (Form-Field-Limit style), add a `SINGULAR_TO_CANONICAL_MODULE_NAME` entry or Module Analytics shows a phantom module.
+4. **Module display name** — `deriveModuleFromFile()` in `src/notifications/ReportParser.ts` names the module from the directory (first letter capitalized); Module Analytics shows one row per module and side ("Leads (UI)", "Leads (RBAC)"). A Form-Field-Limit file (`<entity>FieldLimits.spec.ts`, singular entity) needs no code edit: the entity is matched to the module folder on the disk (`resolveFieldLimitEntity()`: itself, +s, y→ies, case-insensitive). Run `npm run check:modules`: it fails, naming the file and the names tried, when an entity matches no folder, when two folders or files collapse into one row, when a spec is missing from the email's table or from `config/expected-test-counts.json`, or when a `src/modules/<m>` folder has no spec of its own and no importing spec ([ADR 0028](./adr/0028-module-analytics-rows-per-side-and-modules-from-disk.md)).
 5. **`package.json`** — add `test:<module>` following the existing pattern.
 6. **Docs** — no hand edits to counts: run `npm run generate:test-counts` then `npm run docs:refresh`. Add a topic section in `docs/known-issues/` only if the module has a real incident; if it is structurally different from every other module (like Products & Services), record every deliberate deviation in [known-issues/products-and-services.md](./known-issues/products-and-services.md)-style form so nobody "normalizes" it back.
-7. `npm run check:conventions`, `npm run check:test-counts`, `npx tsc --noEmit`, `npm run lint` all clean.
+7. `npm run check:conventions`, `npm run check:test-counts`, `npm run check:modules`, `npx tsc --noEmit`, `npm run lint` all clean.
 
 ---
 
@@ -71,7 +72,7 @@ Also not yours to widen without the live-evidence bar: `errorFilters.ts`'s "know
 Run in this order; all must be clean before you ask for a commit.
 
 1. `npx tsc --noEmit` · `npm run lint` · `npm run check:conventions`
-2. `npm run check:test-counts` (regenerate with `npm run generate:test-counts` after a deliberate suite change)
+2. `npm run check:test-counts` (regenerate with `npm run generate:test-counts` after a deliberate suite change) and, when a spec file or module folder was added, `npm run check:modules`
 3. The specific tests you touched, isolated, 3× (R8); `--list` before/after for structural changes
 4. Definition of Done below, ending with `npm run check:docs`
 

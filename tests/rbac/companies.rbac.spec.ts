@@ -13,6 +13,7 @@ import { generateDealData } from '../../src/data/factories/dealFactory';
 import { TasksPage } from '../../src/modules/tasks/TasksPage';
 import { generateTaskData } from '../../src/data/factories/taskFactory';
 import { MeetingsPage } from '../../src/modules/meetings/MeetingsPage';
+import { NotesPage } from '../../src/modules/notes/NotesPage';
 import { logger } from '../../src/utils/logger';
 
 test.describe('Companies RBAC', () => {
@@ -176,8 +177,10 @@ test.describe('Companies RBAC', () => {
     const noteText = `Test note from restricted user ${Date.now()}`;
     // B6: the shared helper adds the note and waits for the count; the note TEXT is then asserted (the old
     // check only looked for the first note row, which any pre-existing note satisfies)
-    await restrictedCompaniesPage.addNoteFromPanel(noteText);
-    await restrictedCompaniesPage.assertNoteTextPresent(noteText);
+    await restrictedCompaniesPage.clickRightPanelIcon('Notes');
+    const notes = new NotesPage(restrictedPage);
+    await notes.addOwnNote(noteText, 'Companies');
+    await notes.expectNoteText(noteText);
     logger.success('COR8 passed');
   });
 
@@ -361,8 +364,10 @@ test.describe('Companies RBAC', () => {
 
     // WHY: Verify Note — actually create one, not just check icon
     const noteText = `Note-${Date.now()}`;
-    await restrictedCompaniesPage.addNoteFromPanel(noteText);
-    await restrictedCompaniesPage.assertNoteTextPresent(noteText);
+    await restrictedCompaniesPage.clickRightPanelIcon('Notes');
+    const notes = new NotesPage(restrictedPage);
+    await notes.addOwnNote(noteText, 'Companies');
+    await notes.expectNoteText(noteText);
     logger.success('Note created via combined permissions');
 
     // WHY: Verify Task — actually create one
@@ -487,67 +492,19 @@ test.describe('Companies RBAC', () => {
     // click): same helpers COR8 uses on this exact panel.
     await restrictedCompaniesPage.assertRightPanelIconVisible('Notes');
     await restrictedCompaniesPage.clickRightPanelIcon('Notes');
-    // WHY the Notes card is scoped and its skeleton rows awaited before ANY count
-    // is read (2026-10-16, run 38855451748 shard 3/5: baseline read 3, final
-    // snapshot showed exactly 2 real notes — see BasePage.notesPanel()): the
-    // old page-wide `div.row.pt-2.pl-2.pr-2` count also matched the 3
-    // loading-skeleton rows shown during the initial fetch. Counts are asserted
-    // with the retrying toHaveCount(), never a one-shot count() + toBe().
-    const { rows: noteRows, waitForSettled } = restrictedCompaniesPage.notesPanel();
-    await waitForSettled();
+    // The adds, the counts, the delete and the text checks all go through NotesPage (the one notes API); the own tab is "Companies".
+    const notes = new NotesPage(restrictedPage);
     // WHY: Capture baseline before adding notes — entity may have pre-existing notes from prior runs
-    const baselineCount = await noteRows.count();
-    const richTextEditor = restrictedPage.getByRole('textbox', { name: 'Rich Text Editor, main' });
-    // WHY: Add first note — this note will be kept
-    await restrictedPage.locator('textarea.notes-textarea').click();
-    await richTextEditor.waitFor({ state: 'visible', timeout: 10000 });
-    await richTextEditor.fill('Note to keep');
-    await restrictedPage.getByText('Add', { exact: true }).click();
-    await waitForSettled();
-    await expect(noteRows, 'Note count should be baseline + 1 after the first add').toHaveCount(
-      baselineCount + 1,
-      { timeout: 10000 }
-    );
-    // WHY: Add second note — this note will be deleted
-    await restrictedPage.locator('textarea.notes-textarea').click();
-    await richTextEditor.waitFor({ state: 'visible', timeout: 10000 });
-    await richTextEditor.fill('Note to delete');
-    await restrictedPage.getByText('Add', { exact: true }).click();
-    await waitForSettled();
-    // WHY: Verify both new notes were added on top of baseline
-    await expect(noteRows, 'Note count should be baseline + 2 after the second add').toHaveCount(
-      baselineCount + 2,
-      { timeout: 10000 }
-    );
-    // WHY: Delete the first note (newest first display) — "Note to delete" was added last so appears first
-    await noteRows.first().locator('button[data-toggle="dropdown"]').click();
-    const deleteMenuItem = restrictedPage
-      .locator('.dropdown-menu.show .dropdown-item')
-      .filter({ hasText: 'Delete' });
-    await deleteMenuItem.waitFor({ state: 'visible', timeout: 5000 });
-    await deleteMenuItem.click();
-    // WHY: Confirm delete in modal
-    const confirmDeleteButton = restrictedPage.locator('button#confirm.btn-danger');
-    await confirmDeleteButton.waitFor({ state: 'visible', timeout: 5000 });
-    await confirmDeleteButton.click();
-    await waitForSettled();
-    // WHY: Verify count dropped by 1 relative to baseline
-    await expect(noteRows, 'Note count should be baseline + 1 after deleting one note').toHaveCount(
-      baselineCount + 1,
-      { timeout: 10000 }
-    );
-    // WHY: Note text lives in CKEditor iframes — skip the active editor iframe
-    // and use innerText to check only saved-note display iframes
-    const checkNoteText = async (text: string): Promise<boolean> =>
-      restrictedPage.evaluate((t) => {
-        for (const iframe of Array.from(document.querySelectorAll('iframe'))) {
-          if (iframe.title && iframe.title.includes('Rich Text Editor')) continue;
-          try { if (iframe.contentDocument?.body?.innerText?.includes(t)) return true; } catch {}
-        }
-        return false;
-      }, text);
-    expect(await checkNoteText('Note to delete')).toBe(false);
-    expect(await checkNoteText('Note to keep')).toBe(true);
+    const baselineCount = await notes.ownNoteCount('Companies');
+    await notes.addOwnNote('Note to keep', 'Companies');
+    // WHY: the second note is the one deleted ("newest first": it is listed first)
+    await notes.addOwnNote('Note to delete', 'Companies');
+    await notes.expectOwnNoteCount('Companies', baselineCount + 2, 'Note count should be baseline + 2 after the two adds');
+    await notes.deleteFirstOwnNote('Companies');
+    await notes.expectOwnNoteCount('Companies', baselineCount + 1, 'Note count should be baseline + 1 after deleting one note');
+    // WHY: the text proves WHICH note went (a count alone would also pass if the wrong one were removed)
+    await notes.expectNoteTextAbsent('Note to delete');
+    await notes.expectNoteText('Note to keep');
     logger.success('COR17 passed');
   });
 

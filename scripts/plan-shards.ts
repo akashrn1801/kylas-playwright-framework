@@ -27,15 +27,34 @@
  * the fixed formFields workflow matrix — not two independently-maintained lists
  * that could drift apart.
  *
- * Usage: npx ts-node scripts/plan-shards.ts [--tests-per-shard 125] [<extra playwright --list args, e.g. --grep @regression>]
+ * Usage: npx ts-node scripts/plan-shards.ts [--tests-per-shard N (default SHARD_CAPACITY)] [--split-stage-suites] [<extra playwright --list args, e.g. --grep @regression>]
  * Writes shard_total/shards_json/test_count to $GITHUB_OUTPUT when set
  * (mirrors the inline-bash "compute"/"decide" steps this replaces); prints
  * the same JSON to stdout otherwise, for local testing.
+ *
+ * --split-stage-suites (opt-in, default off; qa, stage, main and sandbox pass it): for the suites listed in
+ * config/stageSuites.json (today: shortcuts) that get their OWN CI stage after the core shards. Their files are taken
+ * out of the selection BEFORE packing, so the core shards are balanced over the tests they really run (packing first
+ * and removing afterwards left shard 1 with 54 fewer tests and shard 6 with 3, staging run 48043499497). It fails
+ * loudly if a configured directory matches no discovered file or nothing is left to pack. Without the flag nothing
+ * here runs and the output is unchanged. config/stageSuites.json is NOT config/sharedConfigSuites.json: a stage
+ * suite is not a shared-config suite (no account-wide state), and several consumers treat the shared file as
+ * formFields-only. Jenkins never passes the flag, so it keeps these tests in core.
+ *
+ * Balance: the only weight a spec file has offline is its test count (the repo keeps no per-file durations; the
+ * capacity is "tests per shard from measured throughput", ADR 0003). Every run computes the shard count from the
+ * real list: shards = ceil(tests / SHARD_CAPACITY) (never more than there are files); files then go largest first
+ * into the lightest shard, so shards differ by at most the size of one small file. Capacity is a sizing target, not
+ * a hard limit: a file is never split, so a shard may end a few tests above it.
  */
 import { execSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { logger } from '../src/utils/logger';
+
+// The one place the per-shard capacity lives (tests per shard, derived from measured throughput: ADR 0003, CI_PIPELINES.md).
+// `--tests-per-shard` overrides it for a single call; nothing else hardcodes it.
+export const SHARD_CAPACITY = 125;
 
 interface SharedConfigSuiteEntry {
   description?: string;
@@ -86,12 +105,12 @@ function loadSharedConfigSuiteExclusionPrefixes(): string[] {
   return prefixes;
 }
 
-interface FileEntry {
+export interface FileEntry {
   file: string;
   testCount: number;
 }
 
-interface Shard {
+export interface Shard {
   shardId: number;
   files: string[];
   testCount: number;
@@ -115,8 +134,64 @@ function isSharedConfigSuiteFile(file: string, exclusionPrefixes: string[]): boo
   return exclusionPrefixes.some((prefix) => file.startsWith(prefix));
 }
 
-function parseArgs(argv: string[]): { testsPerShard: number; playwrightArgs: string[] } {
-  let testsPerShard = 125;
+interface StageSuiteEntry {
+  description?: string;
+  uiDir: string;
+  rbacDir: string;
+}
+
+interface StageSuitePrefix {
+  suite: string;
+  prefix: string;
+}
+
+const STAGE_SUITES_PATH = path.join(__dirname, '../config/stageSuites.json');
+
+// Only read with --split-stage-suites. Same "tests/" stripping as the shared-config reader above: --list reports paths relative to the tests root.
+function loadStageSuitePrefixes(): StageSuitePrefix[] {
+  let parsed: Record<string, StageSuiteEntry>;
+  try {
+    parsed = JSON.parse(fs.readFileSync(STAGE_SUITES_PATH, 'utf-8'));
+  } catch (err) {
+    fail(`--split-stage-suites needs ${STAGE_SUITES_PATH} to exist and be valid JSON: ${(err as Error).message}`);
+  }
+  const prefixes: StageSuitePrefix[] = [];
+  for (const [suite, entry] of Object.entries(parsed)) {
+    if (!entry.uiDir || !entry.rbacDir) {
+      fail(`${STAGE_SUITES_PATH}'s "${suite}" entry is missing uiDir/rbacDir`);
+    }
+    for (const dir of [entry.uiDir, entry.rbacDir]) {
+      prefixes.push({ suite, prefix: `${dir.replace(/^tests\//, '').replace(/\/+$/, '')}/` });
+    }
+  }
+  if (prefixes.length === 0) {
+    fail(`${STAGE_SUITES_PATH} lists no stage suite, but --split-stage-suites was given`);
+  }
+  return prefixes;
+}
+
+// Takes the stage's files out of the selection; they run in their own stage, never in a core shard.
+function removeStageSuiteFiles(included: FileEntry[], stagePrefixes: StageSuitePrefix[]): { kept: FileEntry[]; removed: FileEntry[] } {
+  const removedFiles = new Set<string>();
+  for (const { suite, prefix } of stagePrefixes) {
+    const matches = included.filter((e) => e.file.startsWith(prefix));
+    if (matches.length === 0) {
+      fail(
+        `--split-stage-suites: ${STAGE_SUITES_PATH}'s "${suite}" entry matches no discovered test file under "${prefix}" — a stale path, or a selection without these tests; refusing to guess.`
+      );
+    }
+    matches.forEach((e) => removedFiles.add(e.file));
+  }
+  const kept = included.filter((e) => !removedFiles.has(e.file));
+  if (kept.length === 0) {
+    fail('--split-stage-suites: only stage files were selected, so no core shard would be left — refusing to guess.');
+  }
+  return { kept, removed: included.filter((e) => removedFiles.has(e.file)) };
+}
+
+function parseArgs(argv: string[]): { testsPerShard: number; playwrightArgs: string[]; splitStageSuites: boolean } {
+  let testsPerShard = SHARD_CAPACITY;
+  let splitStageSuites = false;
   const playwrightArgs: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--tests-per-shard') {
@@ -126,11 +201,13 @@ function parseArgs(argv: string[]): { testsPerShard: number; playwrightArgs: str
       }
       testsPerShard = Number(value);
       i++;
+    } else if (argv[i] === '--split-stage-suites') {
+      splitStageSuites = true;
     } else {
       playwrightArgs.push(argv[i]);
     }
   }
-  return { testsPerShard, playwrightArgs };
+  return { testsPerShard, playwrightArgs, splitStageSuites };
 }
 
 // WHY matching a '{' that STARTS A LINE, not just the first '{' anywhere
@@ -168,31 +245,25 @@ function collectFileCounts(report: PlaywrightListReport): Map<string, number> {
   return counts;
 }
 
-// First-fit-decreasing bin packing, targeting `targetPerShard` tests/shard —
-// same budget derivation as qa.yml's own top-of-file WHY comment (125,
-// derived from real measured throughput). A single file whose own test count
-// exceeds the target is never dropped or split — it's placed alone in its
-// own (over-budget) shard, logged loudly, never silently absorbed elsewhere.
-function binPack(entries: FileEntry[], targetPerShard: number): Shard[] {
-  const sorted = [...entries].sort((a, b) => b.testCount - a.testCount);
-  const shards: Omit<Shard, 'shardId'>[] = [];
-
+// shards = ceil(tests / capacity), at most one per file; each file, largest first, goes into the currently lightest shard
+// (ties: the lowest id). A file whose own test count exceeds the capacity is never dropped or split — it ends up alone in
+// an over-capacity shard, logged loudly.
+export function binPack(entries: FileEntry[], capacity: number): Shard[] {
+  const sorted = [...entries].sort((a, b) => b.testCount - a.testCount || a.file.localeCompare(b.file));
+  const total = sorted.reduce((a, e) => a + e.testCount, 0);
+  const shardCount = Math.max(1, Math.min(Math.ceil(total / capacity), sorted.length));
+  const shards: Shard[] = Array.from({ length: shardCount }, (_, i) => ({ shardId: i + 1, files: [], testCount: 0 }));
   for (const entry of sorted) {
-    const fit = shards.find((shard) => shard.testCount + entry.testCount <= targetPerShard);
-    if (fit) {
-      fit.files.push(entry.file);
-      fit.testCount += entry.testCount;
-      continue;
-    }
-    shards.push({ files: [entry.file], testCount: entry.testCount });
-    if (entry.testCount > targetPerShard) {
-      logger.warn(
-        `[plan-shards] File ${entry.file} alone has ${entry.testCount} test(s), exceeding the ${targetPerShard}/shard target — placed in its own shard anyway (never dropped or split), but that shard's real runtime will exceed the norm.`
-      );
-    }
+    const lightest = shards.reduce((min, shard) => (shard.testCount < min.testCount ? shard : min));
+    lightest.files.push(entry.file);
+    lightest.testCount += entry.testCount;
   }
-
-  return shards.map((shard, i) => ({ shardId: i + 1, ...shard }));
+  if (sorted.length > 0 && sorted[0].testCount > capacity) {
+    logger.warn(
+      `[plan-shards] File ${sorted[0].file} alone has ${sorted[0].testCount} test(s), exceeding the ${capacity}/shard capacity — placed in its own shard anyway (never dropped or split), but that shard's real runtime will exceed the norm.`
+    );
+  }
+  return shards;
 }
 
 function fail(message: string): never {
@@ -207,7 +278,7 @@ function fail(message: string): never {
 }
 
 function main(): void {
-  const { testsPerShard, playwrightArgs } = parseArgs(process.argv.slice(2));
+  const { testsPerShard, playwrightArgs, splitStageSuites } = parseArgs(process.argv.slice(2));
   const command = `npx playwright test --project=chromium --list --reporter=json ${playwrightArgs.join(' ')}`.trim();
   logger.info(`[plan-shards] Discovering tests: ${command}`);
 
@@ -253,11 +324,21 @@ function main(): void {
     fail(`After excluding shared-config suites, zero test files remain for target "${playwrightArgs.join(' ')}" — this planner has nothing to shard.`);
   }
 
-  const shards = binPack(included, testsPerShard);
-  const totalTestCount = included.reduce((a, e) => a + e.testCount, 0);
+  const stageSplit = splitStageSuites ? removeStageSuiteFiles(included, loadStageSuitePrefixes()) : null;
+  const planned = stageSplit ? stageSplit.kept : included;
+  const shards = binPack(planned, testsPerShard);
+  const totalTestCount = planned.reduce((a, e) => a + e.testCount, 0);
+  const plannedFileCount = planned.length;
+
+  if (stageSplit) {
+    logger.info(
+      `[plan-shards] --split-stage-suites: removed ${stageSplit.removed.length} stage file(s) / ${stageSplit.removed.reduce((a, e) => a + e.testCount, 0)} test(s) (config/stageSuites.json) before packing — they run in their own stage, not in a core shard.`,
+      stageSplit.removed.map((e) => e.file)
+    );
+  }
 
   logger.info(
-    `[plan-shards] Planned ${shards.length} shard(s) for ${totalTestCount} test(s) across ${included.length} file(s) (target ~${testsPerShard}/shard):`
+    `[plan-shards] Planned ${shards.length} shard(s) for ${totalTestCount} test(s) across ${plannedFileCount} file(s) (capacity ${testsPerShard}/shard):`
   );
   for (const shard of shards) {
     logger.info(`  shard ${shard.shardId}: ${shard.testCount} test(s) across ${shard.files.length} file(s)`, shard.files);
@@ -275,4 +356,4 @@ function main(): void {
   }
 }
 
-main();
+if (require.main === module) main();

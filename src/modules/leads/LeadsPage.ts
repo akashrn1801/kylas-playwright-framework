@@ -96,20 +96,13 @@ export class LeadsPage extends BasePage {
       .filter({ hasText: new RegExp(`^\\s*${this.escapeRegExp(label)}\\s*$`) })
       .first();
 
+  private readonly bulkActionBar = (): Locator => this.page.locator('.bulk-actions').first();
+
   // The lead's name in the detail header: empty until the lead has loaded (confirmed live, QA)
   private readonly leadHeaderName = (): Locator => this.page.locator('.d-flex.min-width-0 > .text-truncate').first();
 
   private readonly selectedLeadsBanner = (count: number): Locator =>
     this.page.getByText(`${count} Lead${count === 1 ? '' : 's'} selected`, { exact: true });
-
-  // ── Notes card (right panel) ──
-  private readonly notesCard = (): Locator =>
-    this.page
-      .locator('.card')
-      .filter({ has: this.page.locator('h2').filter({ hasText: /^\s*Notes\s*$/ }) })
-      .first();
-
-  private readonly noteItems = (): Locator => this.notesCard().locator('.note.card');
 
   // ── Convert confirmation (shown only when nothing is ticked) ──
   private readonly convertConfirmModal = (): Locator => this.page.locator('#confirmModal');
@@ -1793,7 +1786,11 @@ export class LeadsPage extends BasePage {
   // Search & Open
   // ──────────────────────────────────────────────────────────
 
-  async searchAndOpenLead(firstName: string, leadId?: number): Promise<void> {
+  // `options.skipDriftReload` (shortcuts j/k, hardening; mechanism inferred, late-arm timing not captured): the caller has armed the lead's own
+  // GET BEFORE the row click and awaits it, so the details wait here only needs the URL and the DOM. The default wait
+  // (`waitForLeadDetailsPage`) arms its GET wait after the URL match and reloads the page when it sees no response; a reloaded details
+  // page loses the list context `j` and `k` need (live QA 2026-12-07: `j` unchanged 4 of 4 after a reload, moved 2 of 2 without).
+  async searchAndOpenLead(firstName: string, leadId?: number, options: { skipDriftReload?: boolean } = {}): Promise<void> {
     logger.info(`Opening lead: ${firstName}`);
 
     if (leadId) {
@@ -1812,7 +1809,12 @@ export class LeadsPage extends BasePage {
 
     await this.leadRowNameCell(firstName).click();
 
-    await this.waitForLeadDetailsPage();
+    if (options.skipDriftReload) {
+      await this.waitForUrl(/sales\/leads\/details\//, 20000);
+      await this.page.waitForLoadState('domcontentloaded');
+    } else {
+      await this.waitForLeadDetailsPage();
+    }
 
     logger.success(`Lead opened: ${firstName}`);
   }
@@ -3537,14 +3539,18 @@ export class LeadsPage extends BasePage {
     );
   }
 
-  async assertBulkActionsVisible(labels: string[]): Promise<void> {
-    for (const label of labels) {
-      await this.withSessionExpiryRecovery(() =>
-        expect(this.bulkActionButton(label), `Bulk action "${label}"`).toBeVisible({
+  // WHY exact, in the bar's own order (QA 2026-12-08, admin and restricted user both): the bulk bar lists Email, Update, Whatsapp, Run Campaign,
+  // Export, Delete. The old presence-only check passed without "Run Campaign" in its list, so a new or removed action went unnoticed;
+  // this fails on any difference, like the row menu check.
+  async assertBulkActions(expected: string[]): Promise<void> {
+    await this.withSessionExpiryRecovery(() =>
+      expect
+        .poll(async () => (await this.bulkActionBar().locator('button').allInnerTexts()).map((text) => text.trim()), {
           timeout: config.timeouts.expect,
+          message: 'Bulk action bar buttons',
         })
-      );
-    }
+        .toEqual(expected)
+    );
   }
 
   async assertBulkBarHidden(): Promise<void> {
@@ -3716,29 +3722,18 @@ export class LeadsPage extends BasePage {
       .toBe(true);
   }
 
+  // QA 2026-12-07 (the notes redesign): the Notes card is a tab group over `article.note-item`; the lead's own notes are the first tab, "Leads".
+  // Both methods use the shared BasePage helper (own tab selected, tabs enabled, no skeleton) instead of this page's own `.note.card` count.
   async getNoteCount(): Promise<number> {
-    await this.withSessionExpiryRecovery(() =>
-      expect(this.notesCard().locator('.react-loading-skeleton')).toHaveCount(0, { timeout: 15000 })
-    );
-    return this.noteItems().count();
+    const { rows, waitForSettled } = this.notesPanel('Leads');
+    await waitForSettled();
+    return rows.count();
   }
 
-  // WHY counts inside the Notes card: a generic row selector also matched unrelated elements, so the
-  // note is proven saved by the card holding exactly one more note than before (skeleton rows that
-  // share the note wrapper are waited out first).
+  // WHY counts inside the Notes card on the lead's own tab: the note is proven saved by that list holding exactly one more note than before.
   async addNote(text: string): Promise<void> {
     logger.info('Adding a note from the lead detail panel');
-    const baseline = await this.getNoteCount();
-    await this.click(this.notesCard().locator('textarea.notes-textarea'), 'notes textarea');
-    const editor = this.notesCard().getByRole('textbox', { name: 'Rich Text Editor, main' });
-    await editor.waitFor({ state: 'visible', timeout: config.timeouts.expect });
-    await editor.fill(text, { timeout: config.timeouts.expect });
-    await this.click(this.notesCard().getByText('Add', { exact: true }), 'add note');
-    await this.withSessionExpiryRecovery(() =>
-      expect(this.noteItems(), 'Note count after adding').toHaveCount(baseline + 1, {
-        timeout: config.timeouts.navigation,
-      })
-    );
+    await this.addNoteInOpenPanel(text, 'Leads');
     const leadId = this.page.url().match(/\/leads\/details\/(\d+)/)?.[1];
     // a note has no id of its own here: report it against the lead it sits on
     reportCreatedRecord('note', leadId ? `on lead ${leadId}` : null, leadId ? `${config.appUrl}/sales/leads/details/${leadId}` : undefined);

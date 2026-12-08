@@ -109,7 +109,8 @@ test.describe('Reports', () => {
 
     const { id, name } = await reportsPage.createReport(reportData);
     await reportsPage.assertReportSaved(id);
-    await reportsPage.assertReportVisibleInList(name);
+    // the Reports list shows one entity type per tab (Lead is the default): a Deal report is listed under the Deal tab
+    await reportsPage.assertReportVisibleInList(name, reportData.reportType);
     logger.success('R3 passed');
   });
 
@@ -569,12 +570,9 @@ test.describe('Reports', () => {
     // confirmed methodology: "determined precisely by removing fields one
     // at a time," never all at once.
 
-    // Step 1: everything empty — confirmed live (2026-08-21) the Save
-    // button is genuinely HTML-disabled while Name is empty (Kylas gates
-    // Save on Name alone), so there is no click-then-inline-error flow to
-    // exercise here — the disabled state itself IS the "Name is required"
-    // signal.
-    await reportsPage.assertSaveButtonDisabled();
+    // Step 1: everything empty — QA 2026-12-07: Save is enabled (it was HTML-disabled on 2026-08-21) and clicking it sends nothing and shows
+    // the validation: "/3" messages, the first "Report  Name is a required field".
+    await reportsPage.assertSaveRejectedWhileFormIsEmpty();
 
     // Step 2: Name filled, Dimensions/Metrics still empty — Dimensions
     // remains independently required.
@@ -786,7 +784,7 @@ test.describe('Reports', () => {
     const { id, name } = await reportsPage.createReport(generateReportData({ reportType: 'Lead' }));
 
     await reportsPage.deleteReport(id);
-    await reportsPage.assertReportNotVisibleInList(name);
+    await reportsPage.assertReportNotVisibleInList(name, 'Lead');
     logger.success('R30 passed');
   });
 
@@ -853,8 +851,7 @@ test.describe('Reports', () => {
     const reportsPage = new ReportsPage(adminPage);
 
     for (const entityType of ['Lead', 'Deal', 'Company', 'Call log'] as const) {
-      await reportsPage.goToCreateReport();
-      await reportsPage.selectEntityType(entityType);
+      await reportsPage.goToCreateReport(entityType);
       await reportsPage.selectDimension(0, REPORT_OWNER_DIMENSION_BY_ENTITY[entityType]);
       await reportsPage.selectMetric(0, REPORT_COUNT_METRIC_BY_ENTITY[entityType]);
       const response = await reportsPage.assertReportApiEndpointForEntityType(entityType);

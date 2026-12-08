@@ -19,14 +19,19 @@
  *
  * Endpoint shapes below were each proven live on QA (2026-10-30).
  */
-import { Page } from '@playwright/test';
+import { expect, Page } from '@playwright/test';
 import { ApiClient, ApiJsonRule, ApiResult, readAccessToken, redactTokens } from './apiClient';
+import { config } from '@config/config';
 import { logger } from './logger';
 import { reportCreatedRecord } from './createdRecords';
 import { uniqueEmail } from '../data/factories/uniqueValues';
 
 export type { ApiJsonRule, ApiResult };
 export { readAccessToken };
+
+// Pauses before the 2nd and 3rd attempt of createMeetingOnLead (about 0.5 s then 1 s, the createLead 429 retry's style)
+const MEETING_LAG_RETRY_INTERVALS_MS = [500, 1000];
+const MEETING_LAG_MAX_ATTEMPTS = 3;
 
 export interface ApiLead {
   id: number;
@@ -367,12 +372,22 @@ export class LeadApi extends ApiClient {
     return result;
   }
 
+  /**
+   * WHY the one retry (owner decision 2026-12-07, exception to ADR 0014 section 1; ADR 0014 amendment): right after a lead is
+   * created, `POST /meetings` answers HTTP 422 {"errorCode":"01503001","message":"Invalid lead summary response."} about 1 time in 3
+   * on QA and the same body sent ~700 ms later answers 201. No client-side read predicts readiness (`GET /leads/{id}` was 200
+   * during the 422; the lead lookup and `/leads/summary` did not line up either), so the POST itself is repeated. Safe: a 422
+   * writes nothing (ADR 0017). ONLY that status and code is repeated; any other answer is returned as today. Cap 3 attempts,
+   * paced by the poll intervals (no sleep). Every repeat is logged ("recovered from 01503001") so the runs that needed one can be
+   * counted; after the cap the last answer is returned (the callers assert on `ok`, the log line carries the body).
+   * The UI path's equivalent is MeetingsPage.saveMeetingRetryOnEntitySummaryLag (it waits on page responses, so it does not fit here).
+   */
   async createMeetingOnLead(
     lead: { id: number; name: string },
     user: { id: number; name: string }
   ): Promise<ApiResult<{ id?: number }>> {
     const from = new Date(Date.now() + 2 * 24 * 3600 * 1000);
-    const result = await this.send<{ id?: number }>('POST', '/meetings', {
+    const payload = {
       owner: user,
       title: `${lead.name} meeting`,
       allDay: false,
@@ -388,9 +403,30 @@ export class LeadApi extends ApiClient {
       ],
       from: from.toISOString(),
       to: new Date(from.getTime() + 15 * 60 * 1000).toISOString(),
-    });
-    if (result.ok) reportCreatedRecord('meeting', result.body?.id);
-    return result;
+    };
+    let attempt = 0;
+    let result: ApiResult<{ id?: number }> | undefined;
+    await expect
+      .poll(
+        async () => {
+          attempt += 1;
+          result = await this.send<{ id?: number }>('POST', '/meetings', payload);
+          const lag = result.status === 422 && (result.body as { errorCode?: string } | undefined)?.errorCode === '01503001';
+          if (lag && attempt < MEETING_LAG_MAX_ATTEMPTS) {
+            logger.warn(`createMeetingOnLead answered 422/01503001 (attempt ${attempt} of ${MEETING_LAG_MAX_ATTEMPTS}): trying again`);
+            return 'lag';
+          }
+          return 'answered';
+        },
+        { message: 'createMeetingOnLead (repeated on 422/01503001 only)', intervals: [...MEETING_LAG_RETRY_INTERVALS_MS], timeout: config.timeouts.navigation }
+      )
+      .toBe('answered');
+    const final = result as ApiResult<{ id?: number }>;
+    if (final.ok) {
+      if (attempt > 1) logger.warn(`recovered from 01503001 on createMeetingOnLead, attempt ${attempt}`);
+      reportCreatedRecord('meeting', final.body?.id);
+    } else logger.warn(`createMeetingOnLead rejected: HTTP ${final.status} ${JSON.stringify(final.body).slice(0, 600)}`);
+    return final;
   }
 
   async createCallLogOnLead(lead: { id: number; name: string; phoneId: number }): Promise<ApiResult<{ id?: number }>> {

@@ -1470,7 +1470,7 @@ test.describe('Leads', () => {
 
     await leadsPage.selectLeadRow(leadId);
     await leadsPage.assertSelectedLeadCount(1);
-    await leadsPage.assertBulkActionsVisible(['Email', 'Update', 'Whatsapp', 'Export', 'Delete']);
+    await leadsPage.assertBulkActions(['Email', 'Update', 'Whatsapp', 'Run Campaign', 'Export', 'Delete']);
     await leadsPage.deselectLeadRow(leadId);
     await leadsPage.assertBulkBarHidden();
     logger.success('L66 passed');

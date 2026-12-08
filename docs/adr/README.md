@@ -3,7 +3,7 @@
 > **Purpose:** Index of ADRs and the template to write a new one.
 > **Read when:** You made or reversed a design decision (Definition of Done step 4).
 > **Size budget:** 8k chars (hard cap 60k)
-> **Last verified:** 2026-12-03 @ c562351
+> **Last verified:** 2026-12-08 @ 9e1612c
 
 One page per decision, max about 3.5k chars. Never edit an accepted ADR's decision silently: add a new ADR and mark the old one Superseded.
 
@@ -31,6 +31,12 @@ One page per decision, max about 3.5k chars. Never edit an accepted ADR's decisi
 | [0020](0020-intro-popup-at-source-and-context-handler.md) | Ctrl K intro pop-up: `seen` in every saved state plus a context-level locator handler | Accepted |
 | [0021](0021-keyboard-shortcuts-module.md) | Keyboard shortcuts module: auto-detection, clean-state contexts, absence proofs, a lead per test | Accepted |
 | [0022](0022-ci-session-window-renew-guard-and-state-replace.md) | CI starts on a session that lasts the run: renew in qa/stage (480 min), opt-in guard, a rejected state is replaced not unlinked | Accepted (written, not yet run in CI) |
+| [0023](0023-shortcuts-tests-run-as-their-own-ci-stage.md) | Shortcuts tests run as their own CI stage, carved out of the core shards | Accepted |
+| [0024](0024-shortcuts-bounded-429-recovery-exception-to-no-retries.md) | Shortcuts tests: a bounded recovery from start-up 429s, the one exception to "no retries" | Accepted |
+| [0025](0025-hardening-evidence-2026-11.md) | Evidence moved from ADR 0016: CO12 quotation card, session-expiry buffer | Accepted (evidence) |
+| [0026](0026-hardening-evidence-2026-11-b2-b3.md) | Evidence moved from ADR 0016: B2 lock/action budgets, B3 armed waits | Accepted (evidence) |
+| [0027](0027-adr-0017-amendments-evidence.md) | Evidence moved from ADR 0017: CallLogs permission retry removed, one token refresher per role | Accepted (evidence) |
+| [0028](0028-module-analytics-rows-per-side-and-modules-from-disk.md) | Module Analytics: one row per module and side, modules read from the spec files on the disk, no module list | Accepted |
 
 ## Template
 ```

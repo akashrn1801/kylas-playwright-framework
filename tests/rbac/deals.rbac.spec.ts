@@ -14,6 +14,7 @@ import { waitForRecordAction } from '../../src/utils/recordActionsApi';
 import { generateCallLogData } from '../../src/data/factories/callLogFactory';
 import { ContactsPage } from '../../src/modules/contacts/ContactsPage';
 import { CompaniesPage } from '../../src/modules/companies/CompaniesPage';
+import { NotesPage } from '../../src/modules/notes/NotesPage';
 import { generateContactData } from '../../src/data/factories/contactFactory';
 import { generateCompanyData } from '../../src/data/factories/companyFactory';
 import { logger } from '../../src/utils/logger';
@@ -577,8 +578,9 @@ test.describe('Deals RBAC', () => {
     await restrictedDealsPage.goToDealDetailsById(dealId);
     await restrictedDealsPage.assertRightPanelIconVisible('Notes');
     const noteText = `D18 note ${Date.now()}`;
-    // WHY: addNoteFromPanel already asserts the note row becomes visible — real end-state
-    await restrictedDealsPage.addNoteFromPanel(noteText);
+    // WHY: addOwnNote already asserts the own tab lists one more note — real end-state
+    await restrictedDealsPage.clickRightPanelIcon('Notes');
+    await new NotesPage(restrictedPage).addOwnNote(noteText, 'Deals');
     logger.success('D18 passed');
   });
 
@@ -1033,7 +1035,8 @@ test.describe('Deals RBAC', () => {
 
     // Note
     await restrictedDealsPage.assertRightPanelIconVisible('Notes');
-    await restrictedDealsPage.addNoteFromPanel(`D24a note ${Date.now()}`);
+    await restrictedDealsPage.clickRightPanelIcon('Notes');
+    await new NotesPage(restrictedPage).addOwnNote(`D24a note ${Date.now()}`, 'Deals');
 
     // Task
     await restrictedDealsPage.assertRightPanelIconVisible('Tasks');
@@ -1098,92 +1101,19 @@ test.describe('Deals RBAC', () => {
     await restrictedDealsPage.goToDealDetailsById(dealId);
     await restrictedDealsPage.clickRightPanelIcon('Notes');
 
-    // WHY: Confirmed live — the generic `div.row.pt-2.pl-2.pr-2` class combo
-    // also matches unrelated elements elsewhere on the deal detail page (0 of
-    // 3 page-wide matches were actually inside the Notes card on an empty-notes
-    // deal). Scope to the Notes card specifically, and target the stable
-    // `.note.card` per-note wrapper instead of the ambiguous inner row class.
-    const notesCard = restrictedPage
-      .locator('.card')
-      .filter({ has: restrictedPage.locator('h2').filter({ hasText: 'Notes' }) })
-      .first();
-    const noteRow = notesCard.locator('.note.card');
-    // WHY: Adding/deleting a note briefly re-renders skeleton placeholder rows
-    // (react-loading-skeleton) before settling — wait for those to clear so the
-    // count reflects real, final content instead of a mid-fetch transient state.
-    const waitForSkeletonsToClear = () =>
-      expect(notesCard.locator('.react-loading-skeleton')).toHaveCount(0, { timeout: 15000 });
-
-    // WHY: Confirmed live — the INITIAL notes fetch after opening the panel also
-    // briefly renders 3 skeleton placeholder rows (sharing the same .note.card
-    // wrapper as real notes) before settling. Capturing the baseline without
-    // waiting for this to clear caught the transient skeleton count (3) instead
-    // of the true starting count (0 on a fresh deal) — never assert an absolute
-    // count, but also never capture a baseline mid-fetch.
-    await waitForSkeletonsToClear();
-    const baselineCount = await noteRow.count();
-
-    // Add first note (to keep)
-    await restrictedPage.locator('textarea.notes-textarea').click();
-    const richTextEditor = restrictedPage.getByRole('textbox', { name: 'Rich Text Editor, main' });
-    await richTextEditor.waitFor({ state: 'visible', timeout: 10000 });
-    await richTextEditor.fill('Note to keep');
-    await restrictedPage.getByText('Add', { exact: true }).click();
-    await waitForSkeletonsToClear();
-    await expect(noteRow, 'Note count should be baseline + 1 after first add').toHaveCount(
-      baselineCount + 1,
-      { timeout: 10000 }
-    );
-
-    // Add second note (to delete)
-    await restrictedPage.locator('textarea.notes-textarea').click();
-    await richTextEditor.waitFor({ state: 'visible', timeout: 10000 });
-    await richTextEditor.fill('Note to delete');
-    await restrictedPage.getByText('Add', { exact: true }).click();
-    await waitForSkeletonsToClear();
-    await expect(noteRow, 'Note count should be baseline + 2 after second add').toHaveCount(
-      baselineCount + 2,
-      { timeout: 10000 }
-    );
-
-    // Delete the newest note (notes are newest-first)
-    const lastNoteEllipsis = noteRow.first().locator('button[data-toggle="dropdown"]');
-    await lastNoteEllipsis.click();
-    const deleteMenuItem = restrictedPage
-      .locator('.dropdown-menu.show .dropdown-item')
-      .filter({ hasText: 'Delete' });
-    await deleteMenuItem.waitFor({ state: 'visible', timeout: 5000 });
-    await deleteMenuItem.click();
-    const confirmDeleteButton = restrictedPage.locator('button#confirm.btn-danger');
-    await confirmDeleteButton.waitFor({ state: 'visible', timeout: 5000 });
-    await confirmDeleteButton.click();
-    await waitForSkeletonsToClear();
-    await expect(noteRow, 'Note count should be baseline + 1 after deleting one note').toHaveCount(
-      baselineCount + 1,
-      { timeout: 10000 }
-    );
-
-    // WHY: Verify note TEXT via CKEditor iframe (skip the active editor) — confirms
-    // real content state, not just a row-count coincidence
-    const checkNoteText = async (text: string): Promise<boolean> =>
-      restrictedPage.evaluate((t) => {
-        for (const iframe of Array.from(document.querySelectorAll('iframe'))) {
-          if (iframe.title?.includes('Rich Text Editor')) continue;
-          try {
-            if (iframe.contentDocument?.body?.innerText?.includes(t)) return true;
-          } catch {
-            /* cross-origin iframe — skip */
-          }
-        }
-        return false;
-      }, text);
-    expect(
-      await checkNoteText('Note to delete'),
-      'Deleted note text should no longer be present'
-    ).toBe(false);
-    expect(await checkNoteText('Note to keep'), 'Kept note text should still be present').toBe(
-      true
-    );
+    // The adds, the counts, the delete and the text checks all go through NotesPage (the one notes API); the own tab is "Deals".
+    const notes = new NotesPage(restrictedPage);
+    // WHY: Capture baseline before adding notes — entity may have pre-existing notes from prior runs
+    const baselineCount = await notes.ownNoteCount('Deals');
+    await notes.addOwnNote('Note to keep', 'Deals');
+    // WHY: the second note is the one deleted ("newest first": it is listed first)
+    await notes.addOwnNote('Note to delete', 'Deals');
+    await notes.expectOwnNoteCount('Deals', baselineCount + 2, 'Note count should be baseline + 2 after the two adds');
+    await notes.deleteFirstOwnNote('Deals');
+    await notes.expectOwnNoteCount('Deals', baselineCount + 1, 'Note count should be baseline + 1 after deleting one note');
+    // WHY: the text proves WHICH note went (a count alone would also pass if the wrong one were removed)
+    await notes.expectNoteTextAbsent('Note to delete');
+    await notes.expectNoteText('Note to keep');
 
     logger.success('D25 passed');
   });

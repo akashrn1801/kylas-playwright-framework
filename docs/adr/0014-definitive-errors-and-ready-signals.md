@@ -2,8 +2,8 @@
 
 > **Purpose:** Records three test-framework rules fixed on 2026-11-02 after the sandbox flake review.
 > **Read when:** You add a retry, a click-then-verify loop, or a dropdown/panel interaction.
-> **Size budget:** 4k chars (hard cap 60k)
-> **Last verified:** 2026-11-02 @ 9e8a738
+> **Size budget:** 6k chars (hard cap 60k)
+> **Last verified:** 2026-12-07 @ 6f01da4
 
 ## Status
 Accepted — 2026-11-02 (proven locally on QA and staging; sandbox CI not yet run)
@@ -25,3 +25,7 @@ Accepted — 2026-11-02 (proven locally on QA and staging; sandbox CI not yet ru
 
 ## Revert
 Restore the per-page classifiers and the old click-verify; not advised.
+
+## Amendment 2026-12-07 — exception: `createMeetingOnLead` repeats a 422 / `01503001` (owner decision)
+`POST /v1/meetings` right after a lead is created answers 422 `{"errorCode":"01503001","message":"Invalid lead summary response."}` on the first try and 201 about 0.7-2 s later (QA, KI-84). No client-side read signals readiness (`GET /leads/{id}` is 200 during the 422), so a ready-signal poll is not possible. `LeadApi.createMeetingOnLead` therefore repeats the POST ONLY on that status and code: 3 attempts, `expect.poll` intervals 500 / 1000 ms (no sleep), warning "recovered from 01503001" per repeat, any other answer returned as before. Safe because a 422 writes nothing (ADR 0017; checked: 8 runs, one meeting each). Not the `MeetingsPage.saveMeetingRetryOnEntitySummaryLag` code (it waits on page responses, so it cannot serve an API call); same rule, same code.
+

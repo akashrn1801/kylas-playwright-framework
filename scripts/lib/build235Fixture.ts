@@ -21,6 +21,7 @@ import { RenewalFailure } from '../../src/auth/renewalFailure';
 import { RunHistoryRecord, computeHistoryDeltaOutput, parseHistory } from '../../src/notifications/RunHistory';
 import { buildCurrentRecord } from '../../src/notifications/scripts/syncHistory';
 import { locateKnownIssues } from '../../src/notifications/KnownIssuesIndex';
+import { listSpecModules } from '../../src/notifications/SpecModules';
 
 export const FIXTURE_DIR = path.resolve(__dirname, '../fixtures/build-235');
 const REPO_ROOT = path.resolve(__dirname, '../..');
@@ -112,6 +113,27 @@ export function loadFixture(dir: string = FIXTURE_DIR): Build235Fixture {
       'rerun-summary.original.json': fs.existsSync(path.join(dir, 'rerun-summary.original.json')) ? read('rerun-summary.original.json') : read('rerun-summary.real.json'),
     },
   };
+}
+
+// ── today's full suite in build #235's shape (2026-12-08) ──────────────────────────────────
+/**
+ * Build #235's own tests (including its failures, flaky tests and background errors) plus one passed-test module for every (module, side) the spec files on
+ * the disk have and #235 did not (Billing, Shortcuts, Notes: the modules added since). The sides, their files and their test counts are read from the disk
+ * and from config/expected-test-counts.json, never listed here. It answers: how big is a run like #235 on today's suite (39 rows instead of 34)?
+ */
+export function buildFullSuiteFixture(): Build235Fixture {
+  const fx = loadFixture();
+  const counts = (JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../config/expected-test-counts.json'), 'utf8')) as { perFile: Record<string, number> }).perFile;
+  const have = new Set(fx.modules.map((m) => `${m.type}:${m.name}`));
+  const extra: FixtureModule[] = [];
+  for (const mod of listSpecModules()) {
+    for (const side of mod.sides) {
+      if (have.has(`${side}:${mod.name}`)) continue;
+      const files = mod.files.filter((f) => (f.startsWith('rbac/') ? 'RBAC' : 'UI') === side);
+      extra.push({ name: mod.name, type: side, file: files[0], total: files.reduce((n, f) => n + (counts[f] ?? 1), 0) });
+    }
+  }
+  return { ...fx, modules: [...fx.modules, ...extra] };
 }
 
 // ── worst case, for the email size check ───────────────────────────────────────────────────────────────────────
