@@ -14,6 +14,7 @@
 | [CI_PIPELINES.md](./CI_PIPELINES.md) | Workflows, shard planner, formFields sequencing, secrets, timeouts | Touching CI, or judging what "green" covers |
 | [REPORTING.md](./REPORTING.md) | Email, history ledger, error reports | Touching `src/notifications/` or debugging an email |
 | [REPORTING_HISTORY.md](./REPORTING_HISTORY.md) | Reporting sections 4-5: run history ledger, suite drift and scope (moved out of REPORTING.md, unchanged) | Touching RunHistory.ts / syncHistory.ts or a drift banner |
+| [REPORTING_EMAIL_REVIEWS.md](./REPORTING_EMAIL_REVIEWS.md) | Fix lists of the 2026-11 email reviews (builds #235, #239, #240), moved out of REPORTING.md unchanged | Asking why a counting or wording rule in the email exists |
 | [KNOWN_ISSUES_ACTIVE.md](./KNOWN_ISSUES_ACTIVE.md) | Open issues only | Before investigating a flake or failure |
 | [known-issues/README.md](./known-issues/README.md) | Resolved history by topic | Looking for how a past bug was fixed |
 | [known-issues/watch-items.md](./known-issues/watch-items.md) | Open watch items moved out of the active list (unchanged text, IDs stable) | A KI id in the active list's pointer table |
@@ -22,6 +23,7 @@
 | [CHANGELOG_ARCHIVE_3.md](./CHANGELOG_ARCHIVE_3.md) | Changelog entries 2026-11-23 to 2026-11-25, verbatim | You need the full wording of a change from those days |
 | [CHANGELOG_ARCHIVE_4.md](./CHANGELOG_ARCHIVE_4.md) | Changelog entries dated 2026-11-25 (second part), verbatim | You need the full wording of a change from that day |
 | [CHANGELOG_ARCHIVE_5.md](./CHANGELOG_ARCHIVE_5.md) | Changelog entries dated 2026-11-26 (email alignment audit, tags fix, email #242 piece 1), verbatim | You need the full wording of one of those changes |
+| [CHANGELOG_ARCHIVE_6.md](./CHANGELOG_ARCHIVE_6.md) | Changelog entries 2026-11-26 to 2026-12-01 (billing, email run times, Ctrl K pop-up, shortcuts piece 1), verbatim | You need the full wording of one of those changes |
 | [adr/README.md](./adr/README.md) | Architecture decision records | Asking why something is built this way |
 | [BRANCH_STATUS.md](./BRANCH_STATUS.md) | Dated snapshot of the current branch: PR, CI result, follow-ups | Starting a session on a feature branch |
 | [GLOSSARY.md](./GLOSSARY.md) | Terms and abbreviations | A term is unfamiliar |

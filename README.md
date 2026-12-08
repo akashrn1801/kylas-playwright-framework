@@ -10,7 +10,7 @@ End-to-end tests for **Kylas Sales CRM**, built on Playwright and TypeScript (st
 Current suite size (generated; do not edit by hand):
 
 <!-- GEN:suite-totals:START -->
-**1022 tests** in **39 spec files** (UI 585 · RBAC 437)
+**1045 tests** in **41 spec files** (UI 608 · RBAC 437)
 <!-- GEN:suite-totals:END -->
 
 <!-- GEN:module-table:START -->
@@ -28,20 +28,21 @@ Current suite size (generated; do not edit by hand):
 | Leads | 40 | 40 | 80 |
 | Leads — Field Limits | 42 | 25 | 67 |
 | Meetings | 19 | 12 | 31 |
+| Notes | 9 | — | 9 |
 | ProductsAndServices | 9 | 7 | 16 |
 | ProductsAndServices — Field Limits | 39 | 31 | 70 |
 | Quotations | 24 | 17 | 41 |
-| Reports | 38 | 27 | 65 |
+| Reports | 52 | 27 | 79 |
 | Shortcuts | 54 | 3 | 57 |
 | Tasks | 18 | 16 | 34 |
 | Tasks — Field Limits | 39 | 31 | 70 |
-| **Total** | **585** | **437** | **1022** |
+| **Total** | **608** | **437** | **1045** |
 <!-- GEN:module-table:END -->
 
 Tag counts:
 
 <!-- GEN:tag-counts:START -->
-`@smoke` 54 · `@regression` 1004 · `@prodSafe` 62
+`@smoke` 54 · `@regression` 1027 · `@prodSafe` 75
 <!-- GEN:tag-counts:END -->
 
 Module names in the table come from `deriveModuleFromFile()` (the same labels the notification email uses). Login's spec lives in `tests/ui/dashboard/` and is counted under Dashboard.
