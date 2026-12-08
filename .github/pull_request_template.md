@@ -31,7 +31,7 @@ comment); never check a box you have not verified.
 
 - [ ] Factory property names match the real API field names, not UI labels
 - [ ] Page object follows the 10-section order and extends `BasePage`
-- [ ] Spec naming matches `.github/scripts/detect-tests.sh`; `deriveModuleFromFile()` yields the expected module name (`SINGULAR_TO_CANONICAL_MODULE_NAME` entry added if needed)
+- [ ] Spec naming matches `.github/scripts/detect-tests.sh`; `deriveModuleFromFile()` yields the expected module name and `npm run check:modules` passes
 - [ ] `test:<module>` npm script added
 - [ ] `npm run check:conventions` and `npm run check:test-counts` pass
 

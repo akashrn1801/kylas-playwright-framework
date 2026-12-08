@@ -3,12 +3,13 @@
 > **Purpose:** Newest-first, one line per significant change to the framework, CI and docs.
 > **Read when:** You need to know when something changed, or you finished work (Definition of Done step 2: add one line).
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-12-07 @ 6f01da4
+> **Last verified:** 2026-12-08 @ 9e1612c
 
 Format: `- YYYY-MM-DD — <type>: <what> (<hash>)`. Detail lives in git history and in `docs/known-issues/`, `docs/adr/`. Older months are compressed to one line per theme; entries rotated out of Unreleased are in [docs/CHANGELOG_ARCHIVE.md](docs/CHANGELOG_ARCHIVE.md) and [docs/CHANGELOG_ARCHIVE_2.md](docs/CHANGELOG_ARCHIVE_2.md), [docs/CHANGELOG_ARCHIVE_3.md](docs/CHANGELOG_ARCHIVE_3.md), [docs/CHANGELOG_ARCHIVE_4.md](docs/CHANGELOG_ARCHIVE_4.md), [docs/CHANGELOG_ARCHIVE_5.md](docs/CHANGELOG_ARCHIVE_5.md), [docs/CHANGELOG_ARCHIVE_6.md](docs/CHANGELOG_ARCHIVE_6.md) (2026-11-26 to 2026-12-01: billing, email run times, Ctrl K pop-up, shortcuts piece 1).
 
 ## Unreleased
 
+- 2026-12-08 — feat(reporting): Module Analytics is built from the data, not a list (ADR 0028): one row per module and side ("Leads (UI)"/"Leads (RBAC)", history keys unchanged), muted "not in this run" rows for module sides found in the spec files on the disk (complete, unscoped runs with a baseline), totals line "N tests, M modules, R rows[, K not in this run]", the hand map `SINGULAR_TO_CANONICAL_MODULE_NAME` replaced by matching a Field-Limit entity to its folder, new `npm run check:modules` (5 checks + self-tests); "Slowest Tests by Module" is one block per module (3 slowest across sides), #235's shape on today's 39 rows 99.79 → 91.2 KiB (new 95 KiB check); follow-ups KI-87/88/89 (9e1612c)
 - 2026-12-07 — fix(leads.rbac): L70's expected row-menu list of the restricted user's own lead gains "Trigger Sequence" (the app added it to the row menu on QA and staging; the detail menu in the same test already listed it) (uncommitted)
 - 2026-12-07 — fix(reports): the validation-carousel walk waits for the app's focus hand-off ("next" loses focus ~130 ms after the counter changes, then the Dimensions menu and its full-viewport overlay open) before closing any open menu; `reports.spec:556` was 2/2 red on QA, 2/3 on staging with an instant check (uncommitted)
 - 2026-12-07 — fix(notes tests): `NotesPage.selectTasksTab()` presence-checks `POST /v1/notes/tasks/related/search`; staging answers 404 NOT_FOUND (KI-85), so NT5 skips there with a log line and NT3 omits its Tasks empty-state check (annotation) instead of passing on the 404's "No notes found"; QA runs both for real (uncommitted)

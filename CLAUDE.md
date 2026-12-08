@@ -3,7 +3,7 @@
 > **Purpose:** The only file loaded into every session: standing rules, key commands, a "task → read this" table, the Definition of Done.
 > **Read when:** always (it is auto-loaded). Keep it a router — detail belongs in `docs/`.
 > **Size budget:** 10k chars (hard cap 60k)
-> **Last verified:** 2026-12-07 @ 6f01da4
+> **Last verified:** 2026-12-08 @ 9e1612c
 
 Playwright + TypeScript E2E suite for Kylas Sales CRM. Branches: `feature/* → dev → qa → stage → prod → main` (+ `sandbox` pre-PR). Claude Code and every agent never run `git` or `gh` (rule 13; ask the user). Project scripts that call git internally (e.g. `npm run check:docs`) still run.
 
@@ -33,7 +33,7 @@ Playwright + TypeScript E2E suite for Kylas Sales CRM. Branches: `feature/* → 
 
 ## Key commands
 
-`npx tsc --noEmit` · `npm run lint` · `npm run check:conventions` · `npm run check:rerun` · `npm run check:build235` / `check:build239` / `check:build240` (email replays of real builds) · `npm run check:scenarios` (reporting scenario matrix; `-- --out <dir>`) · `npm run check:email-units` · `check:app-time` · `check:failed-write-tracker` · `check:user-display-name` · `check:email-size` (under Gmail's 100 KB) · `check:donut` · `check:email-safety` · `check:email-preview` · `npm run email:screens` / `email:preview` (docs/REPORTING.md) · `npm run check:fail-fast` · `npm run check:test-counts` (baseline: `npm run generate:test-counts`) · `npm run docs:refresh` · `npm run check:docs` · `ENV=qa npx playwright test <path> --project=chromium --workers=1` · `npm run new:module`. Use `npx playwright test <paths> <flags>` — not `npm run test:<module> -- <flags>` (args attach to the trailing `npm run notify`).
+`npx tsc --noEmit` · `npm run lint` · `npm run check:conventions` · `npm run check:rerun` · `npm run check:build235` / `check:build239` / `check:build240` (email replays of real builds) · `npm run check:scenarios` (reporting scenario matrix; `-- --out <dir>`) · `npm run check:email-units` · `npm run check:modules` (every spec module and side has its email row) · `check:app-time` · `check:failed-write-tracker` · `check:user-display-name` · `check:email-size` (under Gmail's 100 KB) · `check:donut` · `check:email-safety` · `check:email-preview` · `npm run email:screens` / `email:preview` (docs/REPORTING.md) · `npm run check:fail-fast` · `npm run check:test-counts` (baseline: `npm run generate:test-counts`) · `npm run docs:refresh` · `npm run check:docs` · `ENV=qa npx playwright test <path> --project=chromium --workers=1` · `npm run new:module`. Use `npx playwright test <paths> <flags>` — not `npm run test:<module> -- <flags>` (args attach to the trailing `npm run notify`).
 
 **Verification runs stop at the first failure:** always `--max-failures=1 --retries=0` (max 4 workers). On any failure stop, find the root cause from the trace (a 429 during a failing step is reported with that step, not dismissed), fix, then re-run.
 
