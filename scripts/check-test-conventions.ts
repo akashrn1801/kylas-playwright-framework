@@ -371,6 +371,89 @@ function checkSourceFileForSwallowedMenuWait(filePath: string): Violation[] {
   return violations;
 }
 
+// WHY this rule (2026-12-08, the notes redesign): the notes DOM changed twice in one week (tab group over `article.note-item`, inline delete
+// prompt), and five specs had their own copy of the old selectors, so each change broke five places at once. The notes panel is now read and
+// written ONLY through src/modules/notes/NotesPage.ts (which builds on the shared BasePage.notesPanel helper). Any string/regex literal naming
+// the notes DOM in another file is a violation, as is a spec reading note text from the page's iframes, calling notesPanel() itself, or using
+// the old dropdown/modal delete locators (`data-toggle="dropdown"`, `button#confirm.btn-danger`) in a spec.
+const NOTES_DOM_PATTERNS: RegExp[] = [
+  /notes-textarea/,
+  /\.note\.card/,
+  /note-item/,
+  /note-container/,
+  /note-skeleton/,
+  /note-text-container/,
+  /notes-chip/,
+  /notes-accordion/,
+  /Filter notes by entity/,
+  /Rich Text Editor/,
+];
+const NOTES_DOM_OWNER_FILES = new Set(['src/modules/notes/NotesPage.ts', 'src/core/BasePage.ts']);
+// TEMPORARY (2026-12-08): the call log's own create/detail note panels. Their add-note flows pass live on QA (CL13) and their DOM did not change in
+// the redesign, so they stay as they are; remove this entry if they are ever moved onto NotesPage.
+const NOTES_DOM_TEMPORARY_ALLOWLIST = new Set(['src/modules/call-logs/CallLogsPage.ts']);
+const TEST_ONLY_RAW_LOCATORS: RegExp[] = [/data-toggle="dropdown"/, /button#confirm\.btn-danger/];
+
+function checkNotesDomOutsideNotesPage(filePath: string): Violation[] {
+  const rel = toRepoRelative(filePath);
+  if (NOTES_DOM_OWNER_FILES.has(rel) || NOTES_DOM_TEMPORARY_ALLOWLIST.has(rel)) return [];
+  const violations: Violation[] = [];
+  const text = fs.readFileSync(filePath, 'utf-8');
+  const sourceFile = ts.createSourceFile(filePath, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const inTests = rel.startsWith('tests/');
+  forEachDescendant(sourceFile, (n) => {
+    const literal =
+      ts.isStringLiteral(n) ||
+      ts.isNoSubstitutionTemplateLiteral(n) ||
+      ts.isTemplateHead(n) ||
+      ts.isTemplateMiddle(n) ||
+      ts.isTemplateTail(n) ||
+      ts.isRegularExpressionLiteral(n)
+        ? n.text
+        : null;
+    if (literal !== null) {
+      const hit = NOTES_DOM_PATTERNS.find((pattern) => pattern.test(literal));
+      if (hit) {
+        violations.push({
+          rule: 'notes-dom-only-in-notes-page',
+          file: rel,
+          line: lineOf(sourceFile, n),
+          message: `a literal names the notes DOM (${hit}) — read and write notes through NotesPage (src/modules/notes/NotesPage.ts), never with a locator of your own`,
+        });
+      }
+      const testOnly = inTests ? TEST_ONLY_RAW_LOCATORS.find((pattern) => pattern.test(literal)) : undefined;
+      if (testOnly) {
+        violations.push({
+          rule: 'notes-dom-only-in-notes-page',
+          file: rel,
+          line: lineOf(sourceFile, n),
+          message: `a spec uses the raw locator ${testOnly} — use the page object's / NotesPage's own method (the notes delete is NotesPage.deleteFirstOwnNote)`,
+        });
+      }
+    }
+    if (!inTests || !ts.isCallExpression(n)) return;
+    const callee = ts.isPropertyAccessExpression(n.expression) ? n.expression.name.text : '';
+    if (callee === 'notesPanel') {
+      violations.push({
+        rule: 'notes-dom-only-in-notes-page',
+        file: rel,
+        line: lineOf(sourceFile, n),
+        message: 'a spec calls notesPanel() itself — use NotesPage (ownNoteCount, expectOwnNoteCount, addOwnNote, deleteFirstOwnNote)',
+      });
+    }
+    const firstArg = n.arguments[0];
+    if (callee === 'querySelectorAll' && firstArg !== undefined && ts.isStringLiteral(firstArg) && firstArg.text === 'iframe') {
+      violations.push({
+        rule: 'notes-dom-only-in-notes-page',
+        file: rel,
+        line: lineOf(sourceFile, n),
+        message: "a spec scans the page's iframes — read a note's text with NotesPage.expectNoteText / expectNoteTextAbsent (scoped to the Notes card)",
+      });
+    }
+  });
+  return violations;
+}
+
 function loadSharedConfigDirs(): string[] {
   const raw = JSON.parse(fs.readFileSync(SHARED_CONFIG_SUITES_PATH, 'utf-8')) as Record<
     string,
@@ -394,6 +477,10 @@ function main(): void {
   const sourceFiles = findSourceFiles(SRC_ROOT);
   for (const file of sourceFiles) {
     allViolations.push(...checkSourceFileForSwallowedMenuWait(file));
+    allViolations.push(...checkNotesDomOutsideNotesPage(file));
+  }
+  for (const file of findSourceFiles(TESTS_ROOT)) {
+    allViolations.push(...checkNotesDomOutsideNotesPage(file));
   }
 
   if (allViolations.length === 0) {

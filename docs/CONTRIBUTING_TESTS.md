@@ -3,7 +3,7 @@
 > **Purpose:** Task-shaped checklists for changing this suite — existing module, new module, shared account-wide config feature — plus the touch / don't-touch list, pre-commit checklist, Definition of Done and the docs size policy.
 > **Read when:** before adding or changing anything under `tests/` or `src/modules/`, before closing out any task, and before adding or growing a doc.
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-12-08 @ 9e1612c
+> **Last verified:** 2026-12-08 @ 1be54cf
 
 Rule numbers (R1–R25) refer to the 25 standing rules in [CLAUDE.md](../CLAUDE.md); mechanics for each pattern are in [PATTERNS.md](./PATTERNS.md). Every citation below names a real file — if it looks wrong the file moved; trust the file (rule 12).
 
@@ -25,6 +25,7 @@ Rule numbers (R1–R25) refer to the 25 standing rules in [CLAUDE.md](../CLAUDE.
 8. **Test labels**: per-module prefix + next free number — grep the file *and its UI/RBAC sibling* before choosing ([PATTERNS.md](./PATTERNS.md) test-label rule).
 9. **Extra Playwright flags**: call `npx playwright test <paths> <flags>` directly; `npm run test:<module> -- <flags>` appends the flags to the trailing `npm run notify` instead.
 10. **Never trust one green run** (R8) — 3–5 isolated runs for a fix; for load-dependent suspects, remember R21.
+11. **Notes only through `NotesPage`** (`src/modules/notes/NotesPage.ts`): add, count, delete and read note text with its methods; a spec or page object with its own notes locator, `notesPanel()` call or iframe scan fails `check:conventions` (rule `notes-dom-only-in-notes-page`; `CallLogsPage` is a temporary exception). Report-list helpers that search a list take the report type — the list is per entity tab.
 
 ---
 

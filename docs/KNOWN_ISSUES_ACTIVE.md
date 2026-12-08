@@ -3,7 +3,7 @@
 > **Purpose:** The only list of OPEN problems in this repo — one short entry each. Resolved history lives in [known-issues/](./known-issues/README.md); real Kylas product bugs are tracked outside this repo.
 > **Read when:** triaging a failure ("is this already known?"), picking up follow-up work, or closing/adding an issue at the end of a task (Definition of Done step 3).
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-12-08 @ 9e1612c
+> **Last verified:** 2026-12-08 @ 1be54cf
 
 **Rules.** Open items only. Entry ≤ 8 lines: Status · Since · What · Evidence / next check · History link. IDs (`KI-nn`) are stable — never renumber. When an item is closed, move a ≤15-line summary to its topic file (template in [CONTRIBUTING_TESTS.md](./CONTRIBUTING_TESTS.md#size-policy)) and delete the entry here. Status: **open** (confirmed, not fixed) · **inconclusive** (investigated, no root cause; do not re-close without new evidence) · **unverified** (carried over, not re-checked against the repo on the date above).
 
@@ -11,11 +11,13 @@
 
 ## A. Failing / flaky tests
 
-### KI-86 — Later improvement, needs full regression: globalSetup/login finds the app signed out after login and says "localStorage has no userId" (QA, 2026-12-07)
-- **Status:** open, **not changed** (`src/auth` and `announcementPopup.ts` are core: ripple check + full regression first) · **Since:** 2026-12-07
-- **Evidence:** admin attempt 1 (trace `test-results/qa/global-setup-traces/admin-attempt1-1796663070065.zip`): login returned the old session's token with `expiresIn` 463 s; the app fired 4 parallel `GET /v1/tokens/refresh/` with one refresh token: 1 × 200, 3 × `400 001002`; then `tenants/usage` 401 and the page ended on `/signIn`; `users/me` was never requested. Not a late `userId`: the app's refresh window ([ADR 0027](adr/0027-adr-0017-amendments-evidence.md), the 654 s case). Attempt 2 passed (the loop retried).
-- **Proposed:** in `ensureIntroSeen` (`src/utils/announcementPopup.ts`) throw at once when `page.url()` is `/signIn` or `userId` is missing: "signed out by the app right after login (refresh window, token expiresIn <n> s)" instead of waiting 8 s and a misleading message; optional `userId` wait for the slow-`users/me` case (KS11b). Callers: `globalSetup.ts:753`, `authManager.ts:356`, `:751`; `stateGuard.ts:65` unchanged. Failure path only.
-- **Also possible:** check the saved token's remaining life before the login of a `SESSION_RENEW=1` run.
+### KI-91 — Three first-attempt setup failures, cause not established (QA 2026-12-08)
+- **Status:** open, **unexplained** (not labelled flakes; all passed on re-run) · **Since:** 2026-12-08
+- **Evidence:** (1) deals.rbac:559 07:15Z: Add Contact company lookup "returned no options after 1 attempt(s) — no transient network error was seen" 30 s after the company was saved; response status not logged. (2) contacts.rbac:469 08:02Z: `GET /v1/contacts/491527` not seen within 15 s on `goToContactDetailsById`, the reload retry failed too; the note, task and meeting before it were fine; no trace kept. (3) reports.rbac:336 08:23Z (class b, proven): `POST /v3/reports/search?page=0&size=10&sort=updatedAt,desc` answered HTTP 500 (n/a body); 6/6 on re-run. None is 01503001 or a start-up 429 (the 429s in those runs are Sentry `envelope` posts). **Next check:** keep `test-results/` before any re-run; on a recurrence read the trace's network for the lookup / detail GET.
+
+### KI-90 — QA custom-field Date picker changes with the frontend build; `selectDateCustomField` knows only the old one (class a, QA 2026-12-08)
+- **Status:** open, not fixed (outside the notes work; the helper needs to handle both widgets, a decision) · **Since:** 2026-12-08
+- **Evidence:** builds `index.973155bc916142e6` (6/6 fresh Add Lead loads), `55b17866537d8f20`, `7f4d52f9d3ca54bd` render `react-datepicker` + `moment-date-picker` (nav `aria-label` "Previous month"/"Next month", month/year dropdowns); `e3b386f48e136752` (46/46) and `bbf98e22433a8f40` (6/6) render the react-dates one the helper waits for (`getByLabel('Move forward to switch to the next month.')`, `BasePage.ts:3419`, 10 s). 9 failures at that line in one day (CO9, deals:559 and :977, leads.rbac:474, tasks.spec:129, tasks.rbac:214; build captured in 5 traces, all new picker). QA serves different builds within the hour. **Next check:** same probe (open Add Lead, click `customFieldValues.cfDate`).
 
 ### KI-85 — Staging: `POST /v1/notes/tasks/related/search` answers 404 `NOT_FOUND`; the lead's Tasks notes tab is empty (class b: staging backend lacks the endpoint)
 - **Status:** open (env/backend, for the stage owners); tests adapted · **Since:** 2026-12-07 (QA has the endpoint; the Meetings related endpoint works on staging, NT6 passes)
@@ -181,10 +183,7 @@
 - **Fix:** `renew-session` in qa and stage (sandbox too); opt-in `SESSION_ENFORCE_WINDOW=1`; a rejected state is replaced by a login, never unlinked. **Gaps:** `main.yml`, `prod.yml`, Jenkins have no renewal; a `dev.yml` smoke running while a qa start logs the account out can fail with `001002` (re-run it).
 - **Next check:** first qa/stage runs: `renew-session` "OK"/"renewed", no lone "Storage state cleared", any "replaced-same-token".
 
-### KI-79 — Sandbox selective targets assumed one shard (run 45942780971, 2026-11-27)
-- **Status:** open (fix applied, one real sandbox run still to confirm) · **Since:** 2026-11-27
-- **What:** a 16-spec (~450 tests) selective target ran as ONE shard (`--shard=1/1`) and hit the 3 h limit. Now a target above `SELECTIVE_ESCALATION_THRESHOLD` (150, `.github/scripts/escalate-selective-target.sh`) escalates to `--grep @regression` with every formFields entity; `check:selective-escalation` covers it.
-- **Next check:** the first real sandbox run with a >150-test selection (log line "selective target of N tests exceeds 150: escalated ..."). The escalated run is `@regression` only, so it can be fewer tests than selected.
+### KI-79 and KI-86: watch items in [watch-items.md](./known-issues/watch-items.md) (moved there verbatim on 2026-12-08 to keep this file inside 30k).
 
 ### KI-40 / KI-41 / KI-42 and the Call Logs re-open note: watch items in [reports-module.md](./known-issues/reports-module.md), [products-and-services.md](./known-issues/products-and-services.md) and [locators-and-timing.md](./known-issues/locators-and-timing.md).
 
