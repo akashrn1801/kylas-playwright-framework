@@ -1435,6 +1435,8 @@ test.describe('Leads RBAC', () => {
         'Edit',
         'Convert',
         'Clone',
+        // QA + staging 2026-12-07: the row menu gained "Trigger Sequence" (the detail menu above already lists it)
+        'Trigger Sequence',
         'Send WA Message',
         'Delete',
       ]);
