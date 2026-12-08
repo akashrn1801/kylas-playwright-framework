@@ -3,7 +3,7 @@
 > **Purpose:** The only list of OPEN problems in this repo — one short entry each. Resolved history lives in [known-issues/](./known-issues/README.md); real Kylas product bugs are tracked outside this repo.
 > **Read when:** triaging a failure ("is this already known?"), picking up follow-up work, or closing/adding an issue at the end of a task (Definition of Done step 3).
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-12-08 @ 543eebe
+> **Last verified:** 2026-12-08 @ ae57787
 
 **Rules.** Open items only. Entry ≤ 8 lines: Status · Since · What · Evidence / next check · History link. IDs (`KI-nn`) are stable — never renumber. When an item is closed, move a ≤15-line summary to its topic file (template in [CONTRIBUTING_TESTS.md](./CONTRIBUTING_TESTS.md#size-policy)) and delete the entry here. Status: **open** (confirmed, not fixed) · **inconclusive** (investigated, no root cause; do not re-close without new evidence) · **unverified** (carried over, not re-checked against the repo on the date above).
 
@@ -36,7 +36,8 @@
 - **1 (app, found):** the `g` chords exist only for items of the nav list (`GET /v1/ui/apps/settings`, or IndexedDB); until it is in, only `g s` works and the rest are silently ignored, while Ctrl+K already works (probe: `g l` before 0/6, after 6/6). App owners: inert while the nav loads, intended? "Profile disabled" and "Loading..." in aria snapshots are NOT signals.
 - **2-3 (env):** QA bundle 404s, staging 429 bursts (ForbiddenHome, `createLead`), slow staging start-up (KS11b ~14 s, no 429).
 - **4 (app + core race, inferred):** `j` on a list-opened lead is dropped until its `notes/relation` and `tasks/relation` responses are in, and after any details-page reload; `BasePage.waitForEntityDetailPage` can reload after the response had arrived, dropping the list context. Test hardened (`skipDriftReload`); a core fix needs a ripple check and a full regression.
-- **Staging 429 bursts again (2026-12-07 ~18:55Z and ~19:05Z, 2 workers, no retries beyond ADR 0024):** run 1 50/57 (5 ForbiddenHome after start-up 429s on all 3 attempts, 1 `createLead` 429 x3, 1 `users/me` never answered; 193 recovered); the 7 re-run 7/7 (3 recovered); run 2 48/57 (6 ForbiddenHome, 1 `createLead`, 1 `users/me`, KS7a on the app's own "Whoa! Too many requests at once!" page: 429 on `tenants/usage`, `score-rules/fields`, `search/lead`; 220 recovered). Different tests each run; a calm probe (3 list loads) had 0 x 429. Class b, not a test fault; no further retries.
+- **Staging 429 bursts again (2026-12-07 ~18:55Z and ~19:05Z, 2 workers, no retries beyond ADR 0024):** run 1 50/57 (5 ForbiddenHome after start-up 429s on all 3 attempts, 1 `createLead` 429 x3, 1 `users/me` never answered; 193 recovered); the 7 re-run 7/7 (3 recovered); run 2 48/57 (6 ForbiddenHome, 1 `createLead`, 1 `users/me`, KS7a on the app's own "Whoa! Too many requests at once!" page: 429 on `tenants/usage`, `score-rules/fields`, `search/lead`; 220 recovered). Different tests each run; a calm probe (3 list loads) had 0 x 429. Class b, not a test fault; the retry below is the answer to these runs.
+- **Burst-aware retry (2026-12-08, owner decision, [ADR 0024](adr/0024-shortcuts-bounded-429-recovery-exception-to-no-retries.md) amended; offline-proven, staging run pending):** the 3 attempts (1 s, 2 s) were used up inside bursts that lasted 1 to 6 minutes. Now every `ShortcutsApi` call and page load repeats on HTTP 429 ONLY: waits 2, 6, 15, 22, 28 s (Retry-After capped at 30 s on page loads; the API client exposes no headers), 5 retries, 75 s per test from its first 429, none that would leave under 30 s of the test; cleanup deletes 2 attempts 8 s apart, then a warning. Unproven: that real bursts end within 75 s. Also `waitForRecordSearchable` no longer reports a thrown 429 as KI-43. **Next check:** staging job: `rate-limit wait`, `recovered from`, `rate-limited` annotations; any "Rate limited (HTTP 429) and gave up" line gives the burst length.
 - **Not explained:** KS5f, KS10c, KS10e, KS2 first attempts; one 31 s "Loading..." in a probe. **Next check:** staging shortcuts job; `grep -c "recovered from"`.
 
 ### KI-82 — A role's display name missing from userNames.json: tests read the wrong page (qa run 47276248898, shard 2, 2026-12-04)
@@ -80,17 +81,7 @@
 - **Root cause:** globalSetup's login (`establishRole`) never dismissed the pop-up, so saved states lacked `kylas.keyboardShortcuts={"seen":[userId]}`; BasePage guards check once before a BasePage click and miss raw clicks. Live (QA): `div.shortcuts-intro[role=dialog]`; its buttons, Esc and Enter mark it seen; browser-only. Staging/prod unknown.
 - **Fix:** (1) `establishRole`, `AuthManager` UI logins and `reauthenticatePage` dismiss it (`ensureIntroSeen`, else write the user into `seen`); `saveGuardedStorageState(..., { requireIntroSeen: true })` refuses an unmarked state ([ADR 0020](./adr/0020-intro-popup-at-source-and-context-handler.md)); (2) `installIntroPopupGuard(context)` (opt-out `test.use({ introPopupGuard: false })`). Not covered: raw `page.keyboard.*`. **Next check:** one QA run: no "intercepts pointer events".
 
-### KI-77 — Billing usage has no refresh time, and live search totals differ from the billing counts (QA, 2026-11-26)
-- **Status:** open, observed on QA, not reported to Kylas · **Since:** 2026-11-26
-- **What:** `GET /v1/tenants/usage` `updatedAt` equals `renewalAt` on every read, so it is not a refresh time. Tasks, meetings, call logs, quotations: live search total = billing count; leads, deals, contacts, companies: 410, 1, 36, 40 lower; notes 2,805 against 561. The email therefore counts "created" as live-after minus live-before ([ADR 0019](./adr/0019-capacity-gate-before-any-test.md)); not confirmed: that creates reach billing only at the nightly refresh.
-
-### KI-76 — "Upgrade your plan" modal after Add: 57 tests "locator not found" (2026-11-26)
-- **Status:** open, account side; selectors **unverified** · **Since:** 2026-11-26
-- **What:** reported, not reproduced; `BasePage` names any open modal (signature `account-plan-limit`). **Next:** capture its DOM.
-
-### KI-75 — Restricted user reads `GET /v1/tenants/usage` (HTTP 200) (2026-11-26)
-- **Status:** open, Kylas bug, **not yet reported** · **Since:** 2026-11-26 (QA)
-- **Test:** `billing.rbac.spec.ts` BLR2 (`BILLING-USAGE:restricted-read`): accepted = expected failure.
+### KI-75, KI-76 and KI-77: open billing/account items in [reporting-and-notifications.md](./known-issues/reporting-and-notifications.md) (moved there verbatim on 2026-12-08 to keep this file inside 30k).
 
 ### KI-74 — Staging: `POST /v1/deals/` sent, then `net::ERR_FAILED` (2026-11-25)
 - **Status:** open, Kylas/environment side · **Since:** 2026-11-25

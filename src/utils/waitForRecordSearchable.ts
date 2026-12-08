@@ -19,12 +19,38 @@ export interface RecordSearchableOptions {
   timeoutMs?: number;
 }
 
+/**
+ * The error the poll ends with when the search callback itself threw (a 429, a 500, a transport error): that message, with its
+ * HTTP status when it carries one, and the original error as `cause`. Not a KI-43 message: the index was never shown to lag.
+ */
+function searchFailure(entity: string, id: number, request: string, error: unknown): Error {
+  const message = error instanceof Error ? error.message : String(error);
+  const status = /\bHTTP (\d{3})\b/.exec(message)?.[1];
+  return new Error(`${entity} created as id ${id}: the search in ${request} failed${status ? ` with HTTP ${status}` : ''}: ${message}`, { cause: error });
+}
+
 export async function waitForRecordSearchable(options: RecordSearchableOptions): Promise<void> {
   const { entity, id, request, search, timeoutMs = SEARCHABLE_TIMEOUT_MS } = options;
   const startedAt = Date.now();
+  // WHY the callback is wrapped: expect.poll stops at the first throw and reports it like a poll that ran out, and the old catch-all
+  // blamed KI-43 for both (a thrown 429 read as "search index lag"). The real error is kept here.
+  let thrown: { error: unknown } | undefined;
   try {
-    await expect.poll(search, { timeout: timeoutMs, intervals: SEARCHABLE_INTERVALS_MS }).toContain(id);
+    await expect
+      .poll(
+        async () => {
+          try {
+            return await search();
+          } catch (error) {
+            thrown = { error };
+            throw error;
+          }
+        },
+        { timeout: timeoutMs, intervals: SEARCHABLE_INTERVALS_MS }
+      )
+      .toContain(id);
   } catch {
+    if (thrown) throw searchFailure(entity, id, request, thrown.error);
     throw new Error(
       `${entity} created as id ${id} but not searchable after ${Math.round((Date.now() - startedAt) / 1000)} s (limit ${Math.round(timeoutMs / 1000)} s) in ${request}: search index lag, KI-43`
     );
