@@ -3,7 +3,7 @@
 > **Purpose:** Resolved incidents and durable findings for the email/notification pipeline, the `ci/reporting-history` ledger, suite-drift detection and the reporting-phase enhancements.
 > **Read when:** changing anything under `src/notifications/`, `src/reporters/`, `scripts/merge-misc-errors.ts`; an email shows a wrong delta, a false "Suite Drift", a "No Tests Executed" verdict or an empty trend.
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-12-08 @ 9e1612c
+> **Last verified:** 2026-12-08 @ ae57787
 
 How the system works: [../REPORTING.md](../REPORTING.md). Open reporting items: [../KNOWN_ISSUES_ACTIVE.md](../KNOWN_ISSUES_ACTIVE.md) (KI-18). Template: [../CONTRIBUTING_TESTS.md](../CONTRIBUTING_TESTS.md#size-policy).
 
@@ -104,3 +104,19 @@ How the system works: [../REPORTING.md](../REPORTING.md). Open reporting items: 
 - **Fix:** default to `span.update`.
 - **Revert:** n/a.
 - **Commit:** unknown — see `git log -S'span.update'`.
+
+## Open billing/account items (moved verbatim from the active list, 2026-12-08)
+
+Still OPEN; IDs unchanged. Closing one: move a ≤15-line summary under it as resolved history and delete the pointer in `KNOWN_ISSUES_ACTIVE.md`.
+
+### KI-77 — Billing usage has no refresh time, and live search totals differ from the billing counts (QA, 2026-11-26)
+- **Status:** open, observed on QA, not reported to Kylas · **Since:** 2026-11-26
+- **What:** `GET /v1/tenants/usage` `updatedAt` equals `renewalAt` on every read, so it is not a refresh time. Tasks, meetings, call logs, quotations: live search total = billing count; leads, deals, contacts, companies: 410, 1, 36, 40 lower; notes 2,805 against 561. The email therefore counts "created" as live-after minus live-before ([ADR 0019](../adr/0019-capacity-gate-before-any-test.md)); not confirmed: that creates reach billing only at the nightly refresh.
+
+### KI-76 — "Upgrade your plan" modal after Add: 57 tests "locator not found" (2026-11-26)
+- **Status:** open, account side; selectors **unverified** · **Since:** 2026-11-26
+- **What:** reported, not reproduced; `BasePage` names any open modal (signature `account-plan-limit`). **Next:** capture its DOM.
+
+### KI-75 — Restricted user reads `GET /v1/tenants/usage` (HTTP 200) (2026-11-26)
+- **Status:** open, Kylas bug, **not yet reported** · **Since:** 2026-11-26 (QA)
+- **Test:** `billing.rbac.spec.ts` BLR2 (`BILLING-USAGE:restricted-read`): accepted = expected failure.

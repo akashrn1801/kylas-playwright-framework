@@ -3,7 +3,7 @@
 > **Purpose:** The only list of OPEN problems in this repo — one short entry each. Resolved history lives in [known-issues/](./known-issues/README.md); real Kylas product bugs are tracked outside this repo.
 > **Read when:** triaging a failure ("is this already known?"), picking up follow-up work, or closing/adding an issue at the end of a task (Definition of Done step 3).
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-12-08 @ 543eebe
+> **Last verified:** 2026-12-08 @ ae57787
 
 **Rules.** Open items only. Entry ≤ 8 lines: Status · Since · What · Evidence / next check · History link. IDs (`KI-nn`) are stable — never renumber. When an item is closed, move a ≤15-line summary to its topic file (template in [CONTRIBUTING_TESTS.md](./CONTRIBUTING_TESTS.md#size-policy)) and delete the entry here. Status: **open** (confirmed, not fixed) · **inconclusive** (investigated, no root cause; do not re-close without new evidence) · **unverified** (carried over, not re-checked against the repo on the date above).
 
@@ -36,7 +36,8 @@
 - **1 (app, found):** the `g` chords exist only for items of the nav list (`GET /v1/ui/apps/settings`, or IndexedDB); until it is in, only `g s` works and the rest are silently ignored, while Ctrl+K already works (probe: `g l` before 0/6, after 6/6). App owners: inert while the nav loads, intended? "Profile disabled" and "Loading..." in aria snapshots are NOT signals.
 - **2-3 (env):** QA bundle 404s, staging 429 bursts (ForbiddenHome, `createLead`), slow staging start-up (KS11b ~14 s, no 429).
 - **4 (app + core race, inferred):** `j` on a list-opened lead is dropped until its `notes/relation` and `tasks/relation` responses are in, and after any details-page reload; `BasePage.waitForEntityDetailPage` can reload after the response had arrived, dropping the list context. Test hardened (`skipDriftReload`); a core fix needs a ripple check and a full regression.
-- **Staging 429 bursts again (2026-12-07 ~18:55Z and ~19:05Z, 2 workers, no retries beyond ADR 0024):** run 1 50/57 (5 ForbiddenHome after start-up 429s on all 3 attempts, 1 `createLead` 429 x3, 1 `users/me` never answered; 193 recovered); the 7 re-run 7/7 (3 recovered); run 2 48/57 (6 ForbiddenHome, 1 `createLead`, 1 `users/me`, KS7a on the app's own "Whoa! Too many requests at once!" page: 429 on `tenants/usage`, `score-rules/fields`, `search/lead`; 220 recovered). Different tests each run; a calm probe (3 list loads) had 0 x 429. Class b, not a test fault; no further retries.
+- **Staging 429 bursts again (2026-12-07 ~18:55Z and ~19:05Z, 2 workers, no retries beyond ADR 0024):** run 1 50/57 (5 ForbiddenHome after start-up 429s on all 3 attempts, 1 `createLead` 429 x3, 1 `users/me` never answered; 193 recovered); the 7 re-run 7/7 (3 recovered); run 2 48/57 (6 ForbiddenHome, 1 `createLead`, 1 `users/me`, KS7a on the app's own "Whoa! Too many requests at once!" page: 429 on `tenants/usage`, `score-rules/fields`, `search/lead`; 220 recovered). Different tests each run; a calm probe (3 list loads) had 0 x 429. Class b, not a test fault; the retry below is the answer to these runs.
+- **Burst-aware retry (2026-12-08, owner decision, [ADR 0024](adr/0024-shortcuts-bounded-429-recovery-exception-to-no-retries.md) amended; offline-proven, staging run pending):** the 3 attempts (1 s, 2 s) were used up inside bursts that lasted 1 to 6 minutes. Now every `ShortcutsApi` call and page load repeats on HTTP 429 ONLY: waits 2, 6, 15, 22, 28 s (Retry-After capped at 30 s on page loads; the API client exposes no headers), 5 retries, 75 s per test from its first 429, none that would leave under 30 s of the test; cleanup deletes 2 attempts 8 s apart, then a warning. Unproven: that real bursts end within 75 s. Also `waitForRecordSearchable` no longer reports a thrown 429 as KI-43. **Next check:** staging job: `rate-limit wait`, `recovered from`, `rate-limited` annotations; any "Rate limited (HTTP 429) and gave up" line gives the burst length.
 - **Not explained:** KS5f, KS10c, KS10e, KS2 first attempts; one 31 s "Loading..." in a probe. **Next check:** staging shortcuts job; `grep -c "recovered from"`.
 
 ### KI-82 — A role's display name missing from userNames.json: tests read the wrong page (qa run 47276248898, shard 2, 2026-12-04)
@@ -80,17 +81,7 @@
 - **Root cause:** globalSetup's login (`establishRole`) never dismissed the pop-up, so saved states lacked `kylas.keyboardShortcuts={"seen":[userId]}`; BasePage guards check once before a BasePage click and miss raw clicks. Live (QA): `div.shortcuts-intro[role=dialog]`; its buttons, Esc and Enter mark it seen; browser-only. Staging/prod unknown.
 - **Fix:** (1) `establishRole`, `AuthManager` UI logins and `reauthenticatePage` dismiss it (`ensureIntroSeen`, else write the user into `seen`); `saveGuardedStorageState(..., { requireIntroSeen: true })` refuses an unmarked state ([ADR 0020](./adr/0020-intro-popup-at-source-and-context-handler.md)); (2) `installIntroPopupGuard(context)` (opt-out `test.use({ introPopupGuard: false })`). Not covered: raw `page.keyboard.*`. **Next check:** one QA run: no "intercepts pointer events".
 
-### KI-77 — Billing usage has no refresh time, and live search totals differ from the billing counts (QA, 2026-11-26)
-- **Status:** open, observed on QA, not reported to Kylas · **Since:** 2026-11-26
-- **What:** `GET /v1/tenants/usage` `updatedAt` equals `renewalAt` on every read, so it is not a refresh time. Tasks, meetings, call logs, quotations: live search total = billing count; leads, deals, contacts, companies: 410, 1, 36, 40 lower; notes 2,805 against 561. The email therefore counts "created" as live-after minus live-before ([ADR 0019](./adr/0019-capacity-gate-before-any-test.md)); not confirmed: that creates reach billing only at the nightly refresh.
-
-### KI-76 — "Upgrade your plan" modal after Add: 57 tests "locator not found" (2026-11-26)
-- **Status:** open, account side; selectors **unverified** · **Since:** 2026-11-26
-- **What:** reported, not reproduced; `BasePage` names any open modal (signature `account-plan-limit`). **Next:** capture its DOM.
-
-### KI-75 — Restricted user reads `GET /v1/tenants/usage` (HTTP 200) (2026-11-26)
-- **Status:** open, Kylas bug, **not yet reported** · **Since:** 2026-11-26 (QA)
-- **Test:** `billing.rbac.spec.ts` BLR2 (`BILLING-USAGE:restricted-read`): accepted = expected failure.
+### KI-75, KI-76 and KI-77: open billing/account items in [reporting-and-notifications.md](./known-issues/reporting-and-notifications.md) (moved there verbatim on 2026-12-08 to keep this file inside 30k).
 
 ### KI-74 — Staging: `POST /v1/deals/` sent, then `net::ERR_FAILED` (2026-11-25)
 - **Status:** open, Kylas/environment side · **Since:** 2026-11-25
@@ -111,14 +102,9 @@
 - **What:** store-hook probe: passing opens (38/38) go FORM_SUCCESS(44) -> INITIALIZE(42) 3-21 ms later -> `CHANGE lastName "X Copy"`; the failing open (1 of 39) CHANGEs first (no field registered), then INITIALIZE(42) wipes it.
 - **Test:** `cloneLead(original)` must pass (form open, original first name, save gives a NEW id); a missing " Copy" only adds a `known-issue` annotation + warning.
 
-### KI-66 — Deal edit: Actual Total not recalculated after a product attach; 3 tests re-enabled with a runtime verdict (2026-11-18)
-- **Status:** open; PS14, PS11 and D51 re-enabled 2026-11-19 (stuck attach = expected failure with the KI-66 annotation, anything else red); app edit-form race, not reported to Kylas · **Since:** 2026-10-09 (QA), 2026-11-16, 2026-11-18
-- **Tests:** PS14 / PS11 (`:161`) and D51 (`deals.spec.ts`): attach the admin-owned product on a deal during edit, Distribute Equally -> "Yes, Proceed" -> Save. Kept: `DealsPage.updateDealAttachingProduct` (runtime verdict) and the `updateDeal` guard. At risk, same race: "admin should distribute unallocated amount equally after adding a product…".
-- **Issue:** when the cached layout and the deal GET land together, `formFieldIndex` is never built, so `isActualValueFieldPresent` is false: Actual Total and the banner do not update, Save -> 400 `01001091`. 4/4 stuck runs never saw `layoutLoading=true`; not reproduced manually.
+### KI-66: open, moved verbatim to [products-and-services.md](./known-issues/products-and-services.md) on 2026-12-08 to keep this file inside 30k.
 
-### KI-65 — `productFixtureNeed` skips product fixtures when a file filter carries a `:line` suffix (2026-11-16)
-- **Status:** open, not fixed (workaround below) · **Since:** found 2026-11-16 reproducing sandbox run 42064754304
-- **What:** `npx playwright test ...productsAndServices.spec.ts:264` logs `Product fixtures: SKIPPED — file filters [...:264 ...] match none of 16 fixture-needing specs` and the tests fail `getProductFixture: no fixture file found for ENV=staging` (`extractFileFilters` keeps the suffix: the unsafe "wrong skip" direction). **Next:** strip a trailing `:\d+` (and `:\d+:\d+`) in `extractFileFilters` + a unit-check case. Workaround: file path + `--grep`.
+### KI-65: open, moved verbatim to [products-and-services.md](./known-issues/products-and-services.md) on 2026-12-08 to keep this file inside 30k.
 
 ### KI-64 — `assertNoFormErrors` 1.5 s grace sleep and per-module sleeps remain (2026-11-05)
 - **Status:** open, deliberate leftover (ADR 0016, B3; sleeps go to B6) · **Since:** 2026-11-04 plan RC4
@@ -164,6 +150,11 @@
 ---
 
 ## B. Infrastructure and CI
+
+### KI-94 — An `upload-artifact` network timeout (ETIMEDOUT) failed a job after its tests passed; the merge said INCOMPLETE (2026-12-08)
+- **Status:** hardened in qa, stage, main, sandbox; **not yet seen in a run**; cause (runner to artifact service) is not ours · **Evidence:** reported by the owner: the formFields (task) job went red after its tests passed and `merge-and-report` reported the run INCOMPLETE (run 48048885037, job playwright-formFields (task), job id 147483390452: the `upload-artifact` step failed with ETIMEDOUT after its tests passed).
+- **Fix:** every upload has an `id`, `continue-on-error: true` and `overwrite: true`; the merge inputs (`blob-report`, `misc-errors`, `rerun-blob`, `rerun-manifest`) get an identical retry step that fails the job if it fails too. `npm run check:ci-uploads`. Sandbox downloads `rerun-misc-errors-sandbox` by `pattern`. See [CI_PIPELINES.md](CI_PIPELINES.md) §4.5.
+- **Unproven:** the retry path has not run; whether a timed-out first upload leaves a same-name artifact behind is not documented (`overwrite: true` covers both); zero-match `pattern` is read from the action's source, not seen. **Next check:** a run with an upload failure shows the first step red, "Retry upload of ..." green.
 
 ### KI-89 — `scripts/` is not type-checked: `npx tsc --noEmit` covers only `src`, `tests`, `config` (2026-12-08)
 - **Status:** open, deliberate (owner: tsconfig unchanged for now) · **Since:** 2026-12-08

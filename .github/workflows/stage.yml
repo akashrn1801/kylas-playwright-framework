@@ -262,9 +262,22 @@ jobs:
       # so the merged HTML report built from these still has fully working
       # trace-viewer links with no need to also merge raw test-results/ dirs.
       - uses: actions/upload-artifact@v6
+        id: upload_blob_report
         if: always()
+        continue-on-error: true
         with:
           name: blob-report-stage-${{ matrix.shard.shardId }}
+          overwrite: true
+          path: blob-report/
+          retention-days: 3
+          if-no-files-found: warn
+      # Same upload again when the first one failed (a network timeout): blob-report-stage is a merge input, so if this one fails too the job fails.
+      - name: Retry upload of blob-report-stage-${{ matrix.shard.shardId }} (first attempt failed)
+        if: always() && steps.upload_blob_report.outcome == 'failure'
+        uses: actions/upload-artifact@v6
+        with:
+          name: blob-report-stage-${{ matrix.shard.shardId }}
+          overwrite: true
           path: blob-report/
           retention-days: 3
           if-no-files-found: warn
@@ -274,9 +287,22 @@ jobs:
       # already correct for THIS shard's own workers — it just needs
       # combining with the other shards' files, not regenerating.
       - uses: actions/upload-artifact@v6
+        id: upload_misc_errors
         if: always()
+        continue-on-error: true
         with:
           name: misc-errors-stage-${{ matrix.shard.shardId }}
+          overwrite: true
+          path: reports/staging/misc-errors.json
+          retention-days: 3
+          if-no-files-found: warn
+      # Same upload again when the first one failed (a network timeout): misc-errors-stage is a merge input, so if this one fails too the job fails.
+      - name: Retry upload of misc-errors-stage-${{ matrix.shard.shardId }} (first attempt failed)
+        if: always() && steps.upload_misc_errors.outcome == 'failure'
+        uses: actions/upload-artifact@v6
+        with:
+          name: misc-errors-stage-${{ matrix.shard.shardId }}
+          overwrite: true
           path: reports/staging/misc-errors.json
           retention-days: 3
           if-no-files-found: warn
@@ -287,9 +313,12 @@ jobs:
       # already self-contained (blob format embeds attachments) and doesn't
       # depend on this to display traces; this is a convenience fallback only.
       - uses: actions/upload-artifact@v6
+        id: upload_test_results
         if: always()
+        continue-on-error: true
         with:
           name: playwright-test-results-stage-${{ matrix.shard.shardId }}
+          overwrite: true
           path: test-results/
           if-no-files-found: ignore
           retention-days: 14
@@ -297,9 +326,12 @@ jobs:
       # WHY (2026-11-26, ADR 0019): this shard's capacity files (pre-run snapshot, post-run reading, gate error marker; a few KB) as their
       # own tiny artifact, so merge-and-report can read them without app credentials and without downloading the large test-results/ above.
       - uses: actions/upload-artifact@v6
+        id: upload_capacity
         if: always()
+        continue-on-error: true
         with:
           name: capacity-stage-${{ matrix.shard.shardId }}
+          overwrite: true
           path: test-results/capacity/
           if-no-files-found: ignore
           retention-days: 3
@@ -405,7 +437,19 @@ jobs:
           exit $EXIT_CODE
 
       - uses: actions/upload-artifact@v6
+        id: upload_blob_report
         if: always() && steps.gate.outputs.skip != 'true'
+        continue-on-error: true
+        with:
+          name: blob-report-stage-shortcuts
+          overwrite: true
+          path: blob-report/
+          retention-days: 3
+          if-no-files-found: warn
+      # Same upload again when the first one failed (a network timeout): blob-report-stage-shortcuts is a merge input, so if this one fails too the job fails.
+      - name: Retry upload of blob-report-stage-shortcuts (first attempt failed)
+        if: always() && steps.upload_blob_report.outcome == 'failure'
+        uses: actions/upload-artifact@v6
         with:
           name: blob-report-stage-shortcuts
           overwrite: true
@@ -414,7 +458,19 @@ jobs:
           if-no-files-found: warn
 
       - uses: actions/upload-artifact@v6
+        id: upload_misc_errors
         if: always() && steps.gate.outputs.skip != 'true'
+        continue-on-error: true
+        with:
+          name: misc-errors-stage-shortcuts
+          overwrite: true
+          path: reports/staging/misc-errors.json
+          retention-days: 3
+          if-no-files-found: warn
+      # Same upload again when the first one failed (a network timeout): misc-errors-stage-shortcuts is a merge input, so if this one fails too the job fails.
+      - name: Retry upload of misc-errors-stage-shortcuts (first attempt failed)
+        if: always() && steps.upload_misc_errors.outcome == 'failure'
+        uses: actions/upload-artifact@v6
         with:
           name: misc-errors-stage-shortcuts
           overwrite: true
@@ -423,7 +479,9 @@ jobs:
           if-no-files-found: warn
 
       - uses: actions/upload-artifact@v6
+        id: upload_test_results
         if: always() && steps.gate.outputs.skip != 'true'
+        continue-on-error: true
         with:
           name: playwright-test-results-stage-shortcuts
           overwrite: true
@@ -434,9 +492,12 @@ jobs:
       # WHY (ADR 0019): the stage's capacity files (pre-run snapshot, post-run reading, gate error marker; a few KB) as their
       # own tiny artifact, like every other test job.
       - uses: actions/upload-artifact@v6
+        id: upload_capacity
         if: always()
+        continue-on-error: true
         with:
           name: capacity-stage-shortcuts
+          overwrite: true
           path: test-results/capacity/
           if-no-files-found: ignore
           retention-days: 3
@@ -548,25 +609,54 @@ jobs:
           exit $EXIT_CODE
 
       - uses: actions/upload-artifact@v6
+        id: upload_blob_report
         if: always()
+        continue-on-error: true
         with:
           name: blob-report-stage-formfields-${{ matrix.entity }}
+          overwrite: true
+          path: blob-report/
+          retention-days: 3
+          if-no-files-found: warn
+      # Same upload again when the first one failed (a network timeout): blob-report-stage-formfields is a merge input, so if this one fails too the job fails.
+      - name: Retry upload of blob-report-stage-formfields-${{ matrix.entity }} (first attempt failed)
+        if: always() && steps.upload_blob_report.outcome == 'failure'
+        uses: actions/upload-artifact@v6
+        with:
+          name: blob-report-stage-formfields-${{ matrix.entity }}
+          overwrite: true
           path: blob-report/
           retention-days: 3
           if-no-files-found: warn
 
       - uses: actions/upload-artifact@v6
+        id: upload_misc_errors
         if: always()
+        continue-on-error: true
         with:
           name: misc-errors-stage-formfields-${{ matrix.entity }}
+          overwrite: true
+          path: reports/staging/misc-errors.json
+          retention-days: 3
+          if-no-files-found: warn
+      # Same upload again when the first one failed (a network timeout): misc-errors-stage-formfields is a merge input, so if this one fails too the job fails.
+      - name: Retry upload of misc-errors-stage-formfields-${{ matrix.entity }} (first attempt failed)
+        if: always() && steps.upload_misc_errors.outcome == 'failure'
+        uses: actions/upload-artifact@v6
+        with:
+          name: misc-errors-stage-formfields-${{ matrix.entity }}
+          overwrite: true
           path: reports/staging/misc-errors.json
           retention-days: 3
           if-no-files-found: warn
 
       - uses: actions/upload-artifact@v6
+        id: upload_test_results
         if: always()
+        continue-on-error: true
         with:
           name: playwright-test-results-stage-formfields-${{ matrix.entity }}
+          overwrite: true
           path: test-results/
           if-no-files-found: ignore
           retention-days: 14
@@ -574,9 +664,12 @@ jobs:
       # WHY (2026-11-26, ADR 0019): this shard's capacity files (pre-run snapshot, post-run reading, gate error marker; a few KB) as their
       # own tiny artifact, so merge-and-report can read them without app credentials and without downloading the large test-results/ above.
       - uses: actions/upload-artifact@v6
+        id: upload_capacity
         if: always()
+        continue-on-error: true
         with:
           name: capacity-stage-formfields-${{ matrix.entity }}
+          overwrite: true
           path: test-results/capacity/
           if-no-files-found: ignore
           retention-days: 3
@@ -644,9 +737,12 @@ jobs:
           exit 0
 
       - uses: actions/upload-artifact@v6
+        id: upload_field_config_reset
         if: always()
+        continue-on-error: true
         with:
           name: field-config-reset-staging
+          overwrite: true
           path: reports/staging/field-config-reset.json
           retention-days: 3
           if-no-files-found: ignore
@@ -785,9 +881,12 @@ jobs:
         run: npm run notify || true
 
       - uses: actions/upload-artifact@v6
+        id: upload_playwright_report
         if: always()
+        continue-on-error: true
         with:
           name: playwright-report-stage
+          overwrite: true
           path: reports/playwright-report/
           retention-days: 14
 
@@ -835,7 +934,9 @@ jobs:
         run: npx ts-node scripts/renew-session.ts
 
       - uses: actions/upload-artifact@v6
+        id: upload_session_info
         if: always()
+        continue-on-error: true
         with:
           name: session-info-stage
           overwrite: true
