@@ -481,7 +481,9 @@ jobs:
         run: npx ts-node scripts/renew-session.ts
 
       - uses: actions/upload-artifact@v6
+        id: upload_session_info
         if: always()
+        continue-on-error: true
         with:
           name: session-info-sandbox
           overwrite: true
@@ -653,7 +655,19 @@ jobs:
       # so the merged HTML report built from these still has fully working
       # trace-viewer links with no need to also merge raw test-results/ dirs.
       - uses: actions/upload-artifact@v6
+        id: upload_blob_report
         if: always()
+        continue-on-error: true
+        with:
+          name: blob-report-sandbox-${{ matrix.shard.shardId }}
+          overwrite: true
+          path: blob-report/
+          retention-days: 3
+          if-no-files-found: warn
+      # Same upload again when the first one failed (a network timeout): blob-report-sandbox is a merge input, so if this one fails too the job fails.
+      - name: Retry upload of blob-report-sandbox-${{ matrix.shard.shardId }} (first attempt failed)
+        if: always() && steps.upload_blob_report.outcome == 'failure'
+        uses: actions/upload-artifact@v6
         with:
           name: blob-report-sandbox-${{ matrix.shard.shardId }}
           overwrite: true
@@ -666,7 +680,19 @@ jobs:
       # already correct for THIS shard's own workers — it just needs
       # combining with any other shards' files, not regenerating.
       - uses: actions/upload-artifact@v6
+        id: upload_misc_errors
         if: always()
+        continue-on-error: true
+        with:
+          name: misc-errors-sandbox-${{ matrix.shard.shardId }}
+          overwrite: true
+          path: reports/staging/misc-errors.json
+          retention-days: 3
+          if-no-files-found: warn
+      # Same upload again when the first one failed (a network timeout): misc-errors-sandbox is a merge input, so if this one fails too the job fails.
+      - name: Retry upload of misc-errors-sandbox-${{ matrix.shard.shardId }} (first attempt failed)
+        if: always() && steps.upload_misc_errors.outcome == 'failure'
+        uses: actions/upload-artifact@v6
         with:
           name: misc-errors-sandbox-${{ matrix.shard.shardId }}
           overwrite: true
@@ -675,7 +701,9 @@ jobs:
           if-no-files-found: warn
 
       - uses: actions/upload-artifact@v6
+        id: upload_test_results
         if: always()
+        continue-on-error: true
         with:
           name: playwright-test-results-sandbox-${{ matrix.shard.shardId }}
           overwrite: true
@@ -686,9 +714,12 @@ jobs:
       # WHY (2026-11-26, ADR 0019): this shard's capacity files (pre-run snapshot, post-run reading, gate error marker; a few KB) as their
       # own tiny artifact, so merge-and-report can read them without app credentials and without downloading the large test-results/ above.
       - uses: actions/upload-artifact@v6
+        id: upload_capacity
         if: always()
+        continue-on-error: true
         with:
           name: capacity-sandbox-${{ matrix.shard.shardId }}
+          overwrite: true
           path: test-results/capacity/
           if-no-files-found: ignore
           retention-days: 3
@@ -822,7 +853,21 @@ jobs:
       # The manifest is uploaded EVEN when nothing was rerun, and replaces the earlier attempt's one, so a re-run
       # of a core shard never merges a stale list (the combiner also checks run id and attempt inside it).
       - uses: actions/upload-artifact@v6
+        id: upload_rerun_manifest
         if: always()
+        continue-on-error: true
+        with:
+          name: rerun-manifest-sandbox
+          overwrite: true
+          path: |
+            reports/rerun/rerun-list.json
+            reports/rerun/rerun-run.json
+          retention-days: 14
+          if-no-files-found: warn
+      # Same upload again when the first one failed (a network timeout): rerun-manifest-sandbox is a merge input, so if this one fails too the job fails.
+      - name: Retry upload of rerun-manifest-sandbox (first attempt failed)
+        if: always() && steps.upload_rerun_manifest.outcome == 'failure'
+        uses: actions/upload-artifact@v6
         with:
           name: rerun-manifest-sandbox
           overwrite: true
@@ -833,7 +878,19 @@ jobs:
           if-no-files-found: warn
 
       - uses: actions/upload-artifact@v6
+        id: upload_rerun_blob
         if: always() && steps.select.outputs.run == 'true'
+        continue-on-error: true
+        with:
+          name: rerun-blob-sandbox
+          overwrite: true
+          path: blob-report/
+          retention-days: 3
+          if-no-files-found: warn
+      # Same upload again when the first one failed (a network timeout): rerun-blob-sandbox is a merge input, so if this one fails too the job fails.
+      - name: Retry upload of rerun-blob-sandbox (first attempt failed)
+        if: always() && steps.upload_rerun_blob.outcome == 'failure'
+        uses: actions/upload-artifact@v6
         with:
           name: rerun-blob-sandbox
           overwrite: true
@@ -842,7 +899,9 @@ jobs:
           if-no-files-found: warn
 
       - uses: actions/upload-artifact@v6
+        id: upload_rerun_misc_errors
         if: always() && steps.select.outputs.run == 'true'
+        continue-on-error: true
         with:
           name: rerun-misc-errors-sandbox
           overwrite: true
@@ -851,7 +910,9 @@ jobs:
           if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v6
+        id: upload_rerun_test_results
         if: always() && steps.select.outputs.run == 'true'
+        continue-on-error: true
         with:
           name: rerun-test-results-sandbox
           overwrite: true
@@ -981,7 +1042,19 @@ jobs:
           exit $EXIT_CODE
 
       - uses: actions/upload-artifact@v6
+        id: upload_blob_report
         if: always() && steps.gate.outputs.skip != 'true'
+        continue-on-error: true
+        with:
+          name: blob-report-sandbox-shortcuts
+          overwrite: true
+          path: blob-report/
+          retention-days: 3
+          if-no-files-found: warn
+      # Same upload again when the first one failed (a network timeout): blob-report-sandbox-shortcuts is a merge input, so if this one fails too the job fails.
+      - name: Retry upload of blob-report-sandbox-shortcuts (first attempt failed)
+        if: always() && steps.upload_blob_report.outcome == 'failure'
+        uses: actions/upload-artifact@v6
         with:
           name: blob-report-sandbox-shortcuts
           overwrite: true
@@ -990,7 +1063,19 @@ jobs:
           if-no-files-found: warn
 
       - uses: actions/upload-artifact@v6
+        id: upload_misc_errors
         if: always() && steps.gate.outputs.skip != 'true'
+        continue-on-error: true
+        with:
+          name: misc-errors-sandbox-shortcuts
+          overwrite: true
+          path: reports/staging/misc-errors.json
+          retention-days: 3
+          if-no-files-found: warn
+      # Same upload again when the first one failed (a network timeout): misc-errors-sandbox-shortcuts is a merge input, so if this one fails too the job fails.
+      - name: Retry upload of misc-errors-sandbox-shortcuts (first attempt failed)
+        if: always() && steps.upload_misc_errors.outcome == 'failure'
+        uses: actions/upload-artifact@v6
         with:
           name: misc-errors-sandbox-shortcuts
           overwrite: true
@@ -999,7 +1084,9 @@ jobs:
           if-no-files-found: warn
 
       - uses: actions/upload-artifact@v6
+        id: upload_test_results
         if: always() && steps.gate.outputs.skip != 'true'
+        continue-on-error: true
         with:
           name: playwright-test-results-sandbox-shortcuts
           overwrite: true
@@ -1010,9 +1097,12 @@ jobs:
       # WHY (ADR 0019): the stage's capacity files (pre-run snapshot, post-run reading, gate error marker; a few KB) as their
       # own tiny artifact, like every other test job.
       - uses: actions/upload-artifact@v6
+        id: upload_capacity
         if: always()
+        continue-on-error: true
         with:
           name: capacity-sandbox-shortcuts
+          overwrite: true
           path: test-results/capacity/
           if-no-files-found: ignore
           retention-days: 3
@@ -1189,7 +1279,19 @@ jobs:
           exit $EXIT_CODE
 
       - uses: actions/upload-artifact@v6
+        id: upload_blob_report
         if: always() && steps.gate.outputs.skip != 'true'
+        continue-on-error: true
+        with:
+          name: blob-report-sandbox-formfields-${{ matrix.entity }}
+          overwrite: true
+          path: blob-report/
+          retention-days: 3
+          if-no-files-found: warn
+      # Same upload again when the first one failed (a network timeout): blob-report-sandbox-formfields is a merge input, so if this one fails too the job fails.
+      - name: Retry upload of blob-report-sandbox-formfields-${{ matrix.entity }} (first attempt failed)
+        if: always() && steps.upload_blob_report.outcome == 'failure'
+        uses: actions/upload-artifact@v6
         with:
           name: blob-report-sandbox-formfields-${{ matrix.entity }}
           overwrite: true
@@ -1198,7 +1300,19 @@ jobs:
           if-no-files-found: warn
 
       - uses: actions/upload-artifact@v6
+        id: upload_misc_errors
         if: always() && steps.gate.outputs.skip != 'true'
+        continue-on-error: true
+        with:
+          name: misc-errors-sandbox-formfields-${{ matrix.entity }}
+          overwrite: true
+          path: reports/staging/misc-errors.json
+          retention-days: 3
+          if-no-files-found: warn
+      # Same upload again when the first one failed (a network timeout): misc-errors-sandbox-formfields is a merge input, so if this one fails too the job fails.
+      - name: Retry upload of misc-errors-sandbox-formfields-${{ matrix.entity }} (first attempt failed)
+        if: always() && steps.upload_misc_errors.outcome == 'failure'
+        uses: actions/upload-artifact@v6
         with:
           name: misc-errors-sandbox-formfields-${{ matrix.entity }}
           overwrite: true
@@ -1207,7 +1321,9 @@ jobs:
           if-no-files-found: warn
 
       - uses: actions/upload-artifact@v6
+        id: upload_test_results
         if: always() && steps.gate.outputs.skip != 'true'
+        continue-on-error: true
         with:
           name: playwright-test-results-sandbox-formfields-${{ matrix.entity }}
           overwrite: true
@@ -1218,9 +1334,12 @@ jobs:
       # WHY (2026-11-26, ADR 0019): this shard's capacity files (pre-run snapshot, post-run reading, gate error marker; a few KB) as their
       # own tiny artifact, so merge-and-report can read them without app credentials and without downloading the large test-results/ above.
       - uses: actions/upload-artifact@v6
+        id: upload_capacity
         if: always()
+        continue-on-error: true
         with:
           name: capacity-sandbox-formfields-${{ matrix.entity }}
+          overwrite: true
           path: test-results/capacity/
           if-no-files-found: ignore
           retention-days: 3
@@ -1334,7 +1453,9 @@ jobs:
           exit 0
 
       - uses: actions/upload-artifact@v6
+        id: upload_field_config_reset
         if: always() && steps.gate.outputs.skip != 'true'
+        continue-on-error: true
         with:
           name: field-config-reset-staging
           overwrite: true
@@ -1432,13 +1553,16 @@ jobs:
       # WHY (2026-11-24, build #235 email): the rerun shard's misc-errors artifact (rerun-misc-errors-sandbox) does not match the
       # pattern above on purpose (that pattern counts shards), so its background errors and load events never reached the
       # email and its Load Signals row read "(no shard data)". It is downloaded into a directory named like a shard
-      # ("misc-errors-sandbox-rerun" -> label "sandbox-rerun") so merge-misc-errors.ts includes it. No rerun job: no artifact,
-      # the step is skipped by continue-on-error.
+      # ("misc-errors-sandbox-rerun" -> label "sandbox-rerun") so merge-misc-errors.ts includes it. No rerun upload: with `pattern`
+      # (no wildcard, so it matches that one name) download-artifact v6 finishes with "Total of 0 artifact(s) downloaded" and exit 0,
+      # where `name` threw "Artifact 'rerun-misc-errors-sandbox' not found" and left a red step (2026-12-08; read from the action's
+      # source, not yet seen in a run). One match goes straight into `path`, the same layout as `name`. continue-on-error stays: the
+      # report is optional, so a network failure of the download must not fail the merge.
       - name: Download the rerun shard's misc-errors report
         continue-on-error: true
         uses: actions/download-artifact@v6
         with:
-          name: rerun-misc-errors-sandbox
+          pattern: rerun-misc-errors-sandbox
           path: all-misc-errors/misc-errors-sandbox-rerun
 
       - name: Aggregate misc-errors.json across all shards
@@ -1558,7 +1682,9 @@ jobs:
       # report: the completeness verdict (an INCOMPLETE run must stay INCOMPLETE), the aggregated misc errors
       # (failure labels) and the earlier rerun summary and field-reset result.
       - uses: actions/upload-artifact@v6
+        id: upload_run_meta
         if: always()
+        continue-on-error: true
         with:
           name: run-meta-sandbox
           overwrite: true
@@ -1571,7 +1697,9 @@ jobs:
           if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v6
+        id: upload_playwright_report
         if: always()
+        continue-on-error: true
         with:
           name: playwright-report-sandbox
           overwrite: true

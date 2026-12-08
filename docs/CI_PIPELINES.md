@@ -3,7 +3,7 @@
 > **Purpose:** How this repo's CI is built — the four sharded GitHub workflows, the shard planner, the formFields carve-out and its sequencing, the Jenkins pipelines (environments, triggers, locks, the sharded engine), required secrets, and timeouts.
 > **Read when:** Editing any `.github/workflows/*`, `Jenkinsfile*` or `scripts/plan-shards.ts`; judging whether "CI is green" actually covers your change; adding a shared-config test suite.
 > **Size budget:** 40k chars (hard cap 60k)
-> **Last verified:** 2026-12-08 @ 543eebe
+> **Last verified:** 2026-12-08 @ ae57787
 
 All figures in tables below are generated (`npm run docs:refresh`), never hand-typed. If a number looks wrong, refresh; do not edit it.
 
@@ -129,6 +129,17 @@ The Keyboard shortcuts specs (`tests/ui/shortcuts`, `tests/rbac/shortcuts`) run 
 
 Decision record: [ADR 0023](./adr/0023-shortcuts-tests-run-as-their-own-ci-stage.md).
 
+### 4.5 Artifact steps: one retry for the merge inputs (2026-12-08, KI-94)
+
+One network timeout (ETIMEDOUT) on an `actions/upload-artifact` step turned the formFields (task) job red after its tests passed, and the merge reported the run INCOMPLETE. In all four workflows every upload step follows one pattern (`npm run check:ci-uploads` fails on any step that does not, and on a deleted one):
+
+- **Every upload:** `id: upload_<kind>`, `continue-on-error: true`, `overwrite: true`. A first failure is a red annotation, not a red job.
+- **Merge inputs** (`blob-report-*`, `misc-errors-*`, sandbox's `rerun-blob-*` and `rerun-manifest-*`): a second step right after, `if: always() && steps.<id>.outcome == 'failure'`, same action and `with:`, no `continue-on-error`. If the retry fails too the job fails: the merge needs the file.
+- **Diagnostic uploads** (test results, capacity, field-config reset, session info, the HTML report, `run-meta`, rerun test results and misc errors): no retry; a lost one is a red annotation only.
+- **`overwrite: true` was missing** on 36 of the 64 first-attempt uploads: 11 each in qa, stage and main (every core, formFields, reset-field-config and merge upload, and the shortcuts capacity one) and sandbox's 3 capacity uploads. Added: without it a same-name repeat is refused, and so is a re-run of a failed job in the same run.
+- **Merge download:** sandbox reads `rerun-misc-errors-sandbox` with `pattern` (no wildcard). In `download-artifact` v6 a `name` that does not exist throws `Artifact '<name>' not found`; a `pattern` with zero matches ends "Total of 0 artifact(s) downloaded", exit 0 (read from the action's source, not seen in a run). `continue-on-error` stays on it (optional report, a network failure must not fail the merge). The other single-name downloads (`rerun-manifest-sandbox`, `session-info-*`, `field-config-reset-*`) still show a red step when absent; not changed.
+- **A sandbox push of a workflow-only branch:** `detect-tests.sh` diffs the WHOLE branch against `origin/dev`; only `.github/`, `src/utils/`, `package.json` etc. gives `--grep @smoke` (Rule 2), and other files with no module mapping (`scripts/`, `docs/`) fall to `@smoke` too. Any `src/modules/<m>/` file in the branch selects that module instead. The retry path itself needs an upload that fails; a smoke run only shows the happy path (retry steps skipped).
+
 ### 4.3 Sandbox's two decide branches
 
 `sandbox.yml`'s `detect` step runs `detect-tests.sh` to choose a target, then:
@@ -225,4 +236,4 @@ Jenkins binds the same names as credentials, plus `github-credentials` for histo
 
 ## 8. Changing CI safely
 
-Workflow, `Jenkinsfile*` and `playwright.config.ts` edits affect every branch: prepare them as a diff for human review. Verify with `actionlint` (syntax only; it cannot prove runtime job-graph behavior, so the first real run is the proof), `npm run check:formfields-matrix-sync`, and a local `plan-shards.ts` run. Triage of CI failures: [RUNBOOK.md](./RUNBOOK.md). Past incidents: [known-issues/ci-pipelines.md](./known-issues/ci-pipelines.md), [sharding-and-locks.md](./known-issues/sharding-and-locks.md).
+Workflow, `Jenkinsfile*` and `playwright.config.ts` edits affect every branch: prepare them as a diff for human review. Verify with `actionlint` (syntax only; it cannot prove runtime job-graph behavior, so the first real run is the proof), `npm run check:formfields-matrix-sync`, `npm run check:ci-uploads` (artifact steps), and a local `plan-shards.ts` run. Triage of CI failures: [RUNBOOK.md](./RUNBOOK.md). Past incidents: [known-issues/ci-pipelines.md](./known-issues/ci-pipelines.md), [sharding-and-locks.md](./known-issues/sharding-and-locks.md).

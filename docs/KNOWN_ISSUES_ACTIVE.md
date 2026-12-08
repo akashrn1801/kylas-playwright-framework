@@ -102,14 +102,9 @@
 - **What:** store-hook probe: passing opens (38/38) go FORM_SUCCESS(44) -> INITIALIZE(42) 3-21 ms later -> `CHANGE lastName "X Copy"`; the failing open (1 of 39) CHANGEs first (no field registered), then INITIALIZE(42) wipes it.
 - **Test:** `cloneLead(original)` must pass (form open, original first name, save gives a NEW id); a missing " Copy" only adds a `known-issue` annotation + warning.
 
-### KI-66 — Deal edit: Actual Total not recalculated after a product attach; 3 tests re-enabled with a runtime verdict (2026-11-18)
-- **Status:** open; PS14, PS11 and D51 re-enabled 2026-11-19 (stuck attach = expected failure with the KI-66 annotation, anything else red); app edit-form race, not reported to Kylas · **Since:** 2026-10-09 (QA), 2026-11-16, 2026-11-18
-- **Tests:** PS14 / PS11 (`:161`) and D51 (`deals.spec.ts`): attach the admin-owned product on a deal during edit, Distribute Equally -> "Yes, Proceed" -> Save. Kept: `DealsPage.updateDealAttachingProduct` (runtime verdict) and the `updateDeal` guard. At risk, same race: "admin should distribute unallocated amount equally after adding a product…".
-- **Issue:** when the cached layout and the deal GET land together, `formFieldIndex` is never built, so `isActualValueFieldPresent` is false: Actual Total and the banner do not update, Save -> 400 `01001091`. 4/4 stuck runs never saw `layoutLoading=true`; not reproduced manually.
+### KI-66: open, moved verbatim to [products-and-services.md](./known-issues/products-and-services.md) on 2026-12-08 to keep this file inside 30k.
 
-### KI-65 — `productFixtureNeed` skips product fixtures when a file filter carries a `:line` suffix (2026-11-16)
-- **Status:** open, not fixed (workaround below) · **Since:** found 2026-11-16 reproducing sandbox run 42064754304
-- **What:** `npx playwright test ...productsAndServices.spec.ts:264` logs `Product fixtures: SKIPPED — file filters [...:264 ...] match none of 16 fixture-needing specs` and the tests fail `getProductFixture: no fixture file found for ENV=staging` (`extractFileFilters` keeps the suffix: the unsafe "wrong skip" direction). **Next:** strip a trailing `:\d+` (and `:\d+:\d+`) in `extractFileFilters` + a unit-check case. Workaround: file path + `--grep`.
+### KI-65: open, moved verbatim to [products-and-services.md](./known-issues/products-and-services.md) on 2026-12-08 to keep this file inside 30k.
 
 ### KI-64 — `assertNoFormErrors` 1.5 s grace sleep and per-module sleeps remain (2026-11-05)
 - **Status:** open, deliberate leftover (ADR 0016, B3; sleeps go to B6) · **Since:** 2026-11-04 plan RC4
@@ -155,6 +150,11 @@
 ---
 
 ## B. Infrastructure and CI
+
+### KI-94 — An `upload-artifact` network timeout (ETIMEDOUT) failed a job after its tests passed; the merge said INCOMPLETE (2026-12-08)
+- **Status:** hardened in qa, stage, main, sandbox; **not yet seen in a run**; cause (runner to artifact service) is not ours · **Evidence:** reported by the owner: the formFields (task) job went red after its tests passed and `merge-and-report` reported the run INCOMPLETE (run 48048885037, job playwright-formFields (task), job id 147483390452: the `upload-artifact` step failed with ETIMEDOUT after its tests passed).
+- **Fix:** every upload has an `id`, `continue-on-error: true` and `overwrite: true`; the merge inputs (`blob-report`, `misc-errors`, `rerun-blob`, `rerun-manifest`) get an identical retry step that fails the job if it fails too. `npm run check:ci-uploads`. Sandbox downloads `rerun-misc-errors-sandbox` by `pattern`. See [CI_PIPELINES.md](CI_PIPELINES.md) §4.5.
+- **Unproven:** the retry path has not run; whether a timed-out first upload leaves a same-name artifact behind is not documented (`overwrite: true` covers both); zero-match `pattern` is read from the action's source, not seen. **Next check:** a run with an upload failure shows the first step red, "Retry upload of ..." green.
 
 ### KI-89 — `scripts/` is not type-checked: `npx tsc --noEmit` covers only `src`, `tests`, `config` (2026-12-08)
 - **Status:** open, deliberate (owner: tsconfig unchanged for now) · **Since:** 2026-12-08

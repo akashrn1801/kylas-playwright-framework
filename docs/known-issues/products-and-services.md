@@ -3,7 +3,7 @@
 > **Purpose:** Durable facts, deliberate deviations and resolved incidents for the Products & Services (P&S) module.
 > **Read when:** touching `ProductsAndServicesPage.ts`, P&S fixtures, product-row pickers on Deals/Quotations, or the Units / description / date-picker helpers.
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-10-29 @ 9e60850
+> **Last verified:** 2026-12-08 @ ae57787
 
 Open P&S items (JWT lifetime, `assertQuotationInList()` false-positive, duplicated date pickers) are tracked in [KNOWN_ISSUES_ACTIVE.md](../KNOWN_ISSUES_ACTIVE.md) (KI-16, KI-23, KI-24). Module-agnostic rules are in [PATTERNS.md](../PATTERNS.md).
 
@@ -109,3 +109,16 @@ Do not "normalize" these back to the standard shape.
 - **Status:** backend response, test must keep failing; classifier entry `products-put-500-00903002` (label only, KI number pending).
 - **Evidence:** main run 39534804354 (kylas-prod): `PUT /products/{id}` -> 500 `00903002` "Something went wrong" for 512133, 512136, 512140, 512141 and 512152 to 512170 (shards 2, 4 and the P&S formFields job); `GET /products/has-duplicates?fieldName=hsnSacCode&id=512133` also 500. The same edits passed on staging. Run 123 (7 Oct) product failures were a different cause (`cfTextField` 3 - 6 limit), not this code.
 - **Message:** a failed save now reads `Backend rejected the save: PUT /v1/products/{id} -> 500 00903002` before the form text (`BasePage.assertNoFormErrors`, `src/utils/failedWriteTracker.ts`).
+
+## Open item moved verbatim from the active list (2026-12-08)
+
+Still OPEN; ID unchanged. Closing it: move a ≤15-line summary under it and delete the pointer in `KNOWN_ISSUES_ACTIVE.md`.
+
+### KI-66 — Deal edit: Actual Total not recalculated after a product attach; 3 tests re-enabled with a runtime verdict (2026-11-18)
+- **Status:** open; PS14, PS11 and D51 re-enabled 2026-11-19 (stuck attach = expected failure with the KI-66 annotation, anything else red); app edit-form race, not reported to Kylas · **Since:** 2026-10-09 (QA), 2026-11-16, 2026-11-18
+- **Tests:** PS14 / PS11 (`:161`) and D51 (`deals.spec.ts`): attach the admin-owned product on a deal during edit, Distribute Equally -> "Yes, Proceed" -> Save. Kept: `DealsPage.updateDealAttachingProduct` (runtime verdict) and the `updateDeal` guard. At risk, same race: "admin should distribute unallocated amount equally after adding a product…".
+- **Issue:** when the cached layout and the deal GET land together, `formFieldIndex` is never built, so `isActualValueFieldPresent` is false: Actual Total and the banner do not update, Save -> 400 `01001091`. 4/4 stuck runs never saw `layoutLoading=true`; not reproduced manually.
+
+### KI-65 — `productFixtureNeed` skips product fixtures when a file filter carries a `:line` suffix (2026-11-16)
+- **Status:** open, not fixed (workaround below) · **Since:** found 2026-11-16 reproducing sandbox run 42064754304
+- **What:** `npx playwright test ...productsAndServices.spec.ts:264` logs `Product fixtures: SKIPPED — file filters [...:264 ...] match none of 16 fixture-needing specs` and the tests fail `getProductFixture: no fixture file found for ENV=staging` (`extractFileFilters` keeps the suffix: the unsafe "wrong skip" direction). **Next:** strip a trailing `:\d+` (and `:\d+:\d+`) in `extractFileFilters` + a unit-check case. Workaround: file path + `--grep`.
