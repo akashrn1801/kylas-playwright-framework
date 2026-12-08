@@ -2875,12 +2875,6 @@ export class DealsPage extends BasePage {
     logger.success(`Right panel icon not visible: ${title}`);
   }
 
-  // Opens the Notes panel and adds the note with the shared BasePage flow (baseline + exactly one more note).
-  async addNoteFromPanel(noteText: string): Promise<void> {
-    await this.clickRightPanelIcon('Notes');
-    await this.addNoteInOpenPanel(noteText, 'Deals');
-  }
-
   async addTaskFromPanel(taskName: string): Promise<void> {
     logger.info(`Adding task from deal panel: "${taskName}"`);
     await this.clickRightPanelIcon('Tasks');

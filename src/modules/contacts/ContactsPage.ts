@@ -1297,12 +1297,6 @@ export class ContactsPage extends BasePage {
     return body.id;
   }
 
-  // Opens the Notes panel and adds the note with the shared BasePage flow (baseline + exactly one more note).
-  async addNoteFromPanel(noteText: string): Promise<void> {
-    await this.clickRightPanelIcon('Notes');
-    await this.addNoteInOpenPanel(noteText, 'Contacts');
-  }
-
   // WHY delegates to QuotationsPage.fillAndSaveQuotationFromPanel() (2026-07-29
   // refactor) instead of hand-duplicating the fill+save+capture sequence
   // inline: this exact logic had already drifted out of sync with Deals' own

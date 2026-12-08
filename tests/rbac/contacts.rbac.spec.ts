@@ -16,6 +16,7 @@ import { CallLogsPage } from '../../src/modules/call-logs/CallLogsPage';
 import { waitForRecordAction } from '../../src/utils/recordActionsApi';
 import { generateCallLogData } from '../../src/data/factories/callLogFactory';
 import { CompaniesPage } from '../../src/modules/companies/CompaniesPage';
+import { NotesPage } from '../../src/modules/notes/NotesPage';
 import { generateCompanyData, generateSharedCompanyData } from '../../src/data/factories/companyFactory';
 
 test.describe('Contacts RBAC', () => {
@@ -163,8 +164,10 @@ test.describe('Contacts RBAC', () => {
     // asserts the Notes card count went up by one; the note's own text is then asserted (the old check only saw
     // that the first `div.row.pt-2.pl-2.pr-2` was visible, which also matches a loading skeleton row)
     const noteText = `Test note from restricted user ${Date.now()}`;
-    await restrictedContactsPage.addNoteFromPanel(noteText);
-    await restrictedContactsPage.assertNoteTextPresent(noteText);
+    await restrictedContactsPage.clickRightPanelIcon('Notes');
+    const notes = new NotesPage(restrictedPage);
+    await notes.addOwnNote(noteText, 'Contacts');
+    await notes.expectNoteText(noteText);
     logger.success(`Note added and verified: ${noteText}`);
     logger.success('CR7 passed');
   });
@@ -507,8 +510,10 @@ test.describe('Contacts RBAC', () => {
     // WHY: Verify Note — click Notes icon, add note, verify note row appears
     // B6: see CR7 (settled panel, count + the note's own text)
     const noteText = `Note-${Date.now()}`;
-    await restrictedContactsPage.addNoteFromPanel(noteText);
-    await restrictedContactsPage.assertNoteTextPresent(noteText);
+    await restrictedContactsPage.clickRightPanelIcon('Notes');
+    const notes = new NotesPage(restrictedPage);
+    await notes.addOwnNote(noteText, 'Contacts');
+    await notes.expectNoteText(noteText);
     logger.success('Note created and verified');
 
     // WHY: Verify Task — click Tasks icon, create quick task
@@ -657,62 +662,20 @@ test.describe('Contacts RBAC', () => {
     const restrictedUserName = await adminContactsPage.getLoggedInUserName('restricted');
     await adminContactsPage.shareContact(restrictedUserName, ['note']);
     await restrictedContactsPage.goToContactDetailsById(contactId!);
-    // WHY the page object's Notes click, then the Notes card is scoped and its
-    // skeleton rows awaited before ANY count is read: opening the Notes panel
-    // fires GET /v1/notes/relation, and until it renders the card shows
-    // react-loading-skeleton placeholder rows that match the page-wide
-    // `div.row.pt-2.pl-2.pr-2` selector — a one-shot count() read them as notes
-    // (the confirmed root cause of this test's flake, and of CO9 / COR17 — see
-    // BasePage.notesPanel()). Counts are asserted with the retrying
-    // toHaveCount(), never a one-shot count() + toBe().
     await restrictedContactsPage.clickRightPanelIcon('Notes');
-    const { rows: noteRows, waitForSettled, deleteFirstNote } = restrictedContactsPage.notesPanel('Contacts');
-    await waitForSettled();
+    // The adds, the counts, the delete and the text checks all go through NotesPage (the one notes API); the own tab is "Contacts".
+    const notes = new NotesPage(restrictedPage);
     // WHY: Capture baseline before adding notes — entity may have pre-existing notes from prior runs
-    const baselineCount = await noteRows.count();
-    const richTextEditor = restrictedPage.getByRole('textbox', { name: 'Rich Text Editor, main' });
-    // WHY: Add first note — this note will be kept
-    await restrictedPage.locator('textarea.notes-textarea').click();
-    await richTextEditor.waitFor({ state: 'visible', timeout: 10000 });
-    await richTextEditor.fill('Note to keep');
-    await restrictedPage.getByText('Add', { exact: true }).click();
-    await waitForSettled();
-    await expect(noteRows, 'Note count should be baseline + 1 after the first add').toHaveCount(
-      baselineCount + 1,
-      { timeout: 10000 }
-    );
-    // WHY: Add second note — this note will be deleted
-    await restrictedPage.locator('textarea.notes-textarea').click();
-    await richTextEditor.waitFor({ state: 'visible', timeout: 10000 });
-    await richTextEditor.fill('Note to delete');
-    await restrictedPage.getByText('Add', { exact: true }).click();
-    await waitForSettled();
-    // WHY: Verify both new notes were added on top of baseline
-    await expect(noteRows, 'Note count should be baseline + 2 after the second add').toHaveCount(
-      baselineCount + 2,
-      { timeout: 10000 }
-    );
-    // WHY: Delete the first note (newest first display) — "Note to delete" was added last so appears first
-    // (QA 2026-12-07: the note's own trash button and its inline "Delete this note?" prompt replace the dropdown and the modal)
-    await deleteFirstNote();
-    await waitForSettled();
-    // WHY: Verify count dropped by 1 relative to baseline
-    await expect(noteRows, 'Note count should be baseline + 1 after the delete').toHaveCount(
-      baselineCount + 1,
-      { timeout: 10000 }
-    );
-    // WHY: Note text lives in CKEditor iframes — skip the active editor iframe (title="Rich Text Editor, main")
-    // and use innerText (excludes hidden/removed nodes) to check only saved-note display iframes
-    const checkNoteText = async (text: string): Promise<boolean> =>
-      restrictedPage.evaluate((t) => {
-        for (const iframe of Array.from(document.querySelectorAll('iframe'))) {
-          if (iframe.title && iframe.title.includes('Rich Text Editor')) continue;
-          try { if (iframe.contentDocument?.body?.innerText?.includes(t)) return true; } catch {}
-        }
-        return false;
-      }, text);
-    expect(await checkNoteText('Note to delete')).toBe(false);
-    expect(await checkNoteText('Note to keep')).toBe(true);
+    const baselineCount = await notes.ownNoteCount('Contacts');
+    await notes.addOwnNote('Note to keep', 'Contacts');
+    // WHY: the second note is the one deleted ("newest first": it is listed first)
+    await notes.addOwnNote('Note to delete', 'Contacts');
+    await notes.expectOwnNoteCount('Contacts', baselineCount + 2, 'Note count should be baseline + 2 after the two adds');
+    await notes.deleteFirstOwnNote('Contacts');
+    await notes.expectOwnNoteCount('Contacts', baselineCount + 1, 'Note count should be baseline + 1 after deleting one note');
+    // WHY: the text proves WHICH note went (a count alone would also pass if the wrong one were removed)
+    await notes.expectNoteTextAbsent('Note to delete');
+    await notes.expectNoteText('Note to keep');
     logger.success('CR17 passed');
   });
 

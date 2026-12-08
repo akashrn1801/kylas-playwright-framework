@@ -33,6 +33,7 @@ import { TasksPage } from '../../src/modules/tasks/TasksPage';
 import { generateTaskData } from '../../src/data/factories/taskFactory';
 import { MeetingsPage } from '../../src/modules/meetings/MeetingsPage';
 import { CallLogsPage } from '../../src/modules/call-logs/CallLogsPage';
+import { NotesPage } from '../../src/modules/notes/NotesPage';
 import { generateCallLogData } from '../../src/data/factories/callLogFactory';
 
 // WHY the API read-back: the stage text on the detail page is an unscoped text match, so the
@@ -499,7 +500,9 @@ test.describe('Leads RBAC', () => {
     await restrictedPage.reload({ waitUntil: 'domcontentloaded' });
     await restrictedLeadsPage.assertRightPanelIconVisible('Notes');
     await restrictedLeadsPage.clickRightPanelIcon('Notes');
-    await restrictedLeadsPage.assertNoteTextPresent(noteText);
+    const notes = new NotesPage(restrictedPage);
+    await notes.waitForPanelReady('Leads');
+    await notes.expectNoteText(noteText);
     logger.success('L16 passed');
   });
 
@@ -970,49 +973,19 @@ test.describe('Leads RBAC', () => {
     // click, matching every other module with this concept.
     await restrictedLeadsPage.assertRightPanelIconVisible('Notes');
     await restrictedLeadsPage.clickRightPanelIcon('Notes');
-    // QA 2026-12-07 (the notes redesign): the Notes card is a tab group over `article.note-item`; the shared helper selects the lead's own tab
-    // ("Leads"), waits for the tabs to be enabled and the skeleton to clear, and deletes through the note's trash button and inline prompt.
-    const { rows: noteRows, waitForSettled, deleteFirstNote } = restrictedLeadsPage.notesPanel('Leads');
-    await waitForSettled();
+    // The adds, the counts, the delete and the text checks all go through NotesPage (the one notes API); the own tab is "Leads".
+    const notes = new NotesPage(restrictedPage);
     // WHY: Capture baseline before adding notes — entity may have pre-existing notes from prior runs
-    const baselineCount = await noteRows.count();
-    // B6: the editor appears once the textarea is clicked; wait for it, then fill and Add (same sequence as
-    // LeadsPage.addNote(), no pauses: fill and click wait for an editable, enabled target)
-    const noteEditor = restrictedPage.getByRole('textbox', { name: 'Rich Text Editor, main' });
-    // WHY: Add first note — this note will be kept
-    await restrictedPage.locator('textarea.notes-textarea').click();
-    await expect(noteEditor).toBeVisible({ timeout: config.timeouts.expect });
-    await noteEditor.fill('Note to keep');
-    await restrictedPage.getByText('Add', { exact: true }).click();
-    await waitForSettled();
-    await expect(noteRows, 'Note count should be baseline + 1 after first add').toHaveCount(baselineCount + 1, { timeout: 10000 });
-    // WHY: Add second note — this note will be deleted
-    await restrictedPage.locator('textarea.notes-textarea').click();
-    await expect(noteEditor).toBeVisible({ timeout: config.timeouts.expect });
-    await noteEditor.fill('Note to delete');
-    await restrictedPage.getByText('Add', { exact: true }).click();
-    await waitForSettled();
-    // WHY: Verify both new notes were added on top of baseline — auto-retrying toHaveCount (not a single .count() snapshot)
-    await expect(noteRows, 'Note count should be baseline + 2 after second add').toHaveCount(baselineCount + 2, { timeout: 10000 });
-    // WHY: Delete the first note (newest first display) — "Note to delete" was added last so appears first
-    await deleteFirstNote();
-    await waitForSettled();
-    // WHY: Verify count dropped by 1 relative to baseline
-    await expect(noteRows, 'Note count should be baseline + 1 after deleting one note').toHaveCount(baselineCount + 1, { timeout: 10000 });
-    // WHY: Note text lives in CKEditor iframes — skip the active editor iframe (title="Rich Text Editor, main")
-    // and use innerText (excludes hidden/removed nodes) to check only saved-note display iframes
-    const checkNoteText = async (text: string): Promise<boolean> =>
-      restrictedPage.evaluate((t) => {
-        for (const iframe of Array.from(document.querySelectorAll('iframe'))) {
-          if (iframe.title && iframe.title.includes('Rich Text Editor')) continue;
-          try {
-            if (iframe.contentDocument?.body?.innerText?.includes(t)) return true;
-          } catch {}
-        }
-        return false;
-      }, text);
-    expect(await checkNoteText('Note to delete')).toBe(false);
-    expect(await checkNoteText('Note to keep')).toBe(true);
+    const baselineCount = await notes.ownNoteCount('Leads');
+    await notes.addOwnNote('Note to keep', 'Leads');
+    // WHY: the second note is the one deleted ("newest first": it is listed first)
+    await notes.addOwnNote('Note to delete', 'Leads');
+    await notes.expectOwnNoteCount('Leads', baselineCount + 2, 'Note count should be baseline + 2 after the two adds');
+    await notes.deleteFirstOwnNote('Leads');
+    await notes.expectOwnNoteCount('Leads', baselineCount + 1, 'Note count should be baseline + 1 after deleting one note');
+    // WHY: the text proves WHICH note went (a count alone would also pass if the wrong one were removed)
+    await notes.expectNoteTextAbsent('Note to delete');
+    await notes.expectNoteText('Note to keep');
     logger.success('L28 passed');
   });
 
@@ -1548,7 +1521,7 @@ test.describe('Leads RBAC', () => {
 
       await leadsPage.selectLeadRow(created.id);
       await leadsPage.assertSelectedLeadCount(1);
-      await leadsPage.assertBulkActionsVisible(['Email', 'Update', 'Whatsapp', 'Export', 'Delete']);
+      await leadsPage.assertBulkActions(['Email', 'Update', 'Whatsapp', 'Run Campaign', 'Export', 'Delete']);
       await leadsPage.deselectLeadRow(created.id);
       await leadsPage.assertBulkBarHidden();
     } finally {

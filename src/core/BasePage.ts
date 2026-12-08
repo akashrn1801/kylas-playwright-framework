@@ -1723,8 +1723,8 @@ export class BasePage {
   // `.note-skeleton__item` rows. The old `.note.card` rows and `.react-loading-skeleton` no longer exist there, so a count of
   // `.note.card` is always 0. Callers pass the own tab's name; the helper selects it explicitly (never relies on the default).
   // History: the baseline must be read from the settled card (sandbox run 38855451748, COR17: skeleton rows were counted as notes).
-  // Ripple (rule 9): every caller (CompaniesPage/ContactsPage/DealsPage.addNoteFromPanel and the specs that call notesPanel() directly)
-  // is listed in docs/known-issues/watch-items.md; `ownTab` is required so a caller cannot silently count another tab.
+  // Ripple (rule 9): the only callers are NotesPage (the one notes API for specs) and LeadsPage.addNote/getNoteCount (which also reports the
+  // record); specs never call this directly (check:conventions). `ownTab` is required so a caller cannot silently count another tab.
   notesPanel(ownTab: string): {
     card: Locator;
     rows: Locator;
@@ -1787,27 +1787,6 @@ export class BasePage {
       expect(rows, 'Note count after adding').toHaveCount(baseline + 1, { timeout: config.timeouts.navigation })
     );
     logger.success(`Note added: "${noteText}"`);
-  }
-
-  // Note text lives in CKEditor iframes: skip the active editor iframe and read the saved ones
-  async assertNoteTextPresent(text: string): Promise<void> {
-    await expect
-      .poll(
-        () =>
-          this.page.evaluate((expected) => {
-            for (const iframe of Array.from(document.querySelectorAll('iframe'))) {
-              if (iframe.title && iframe.title.includes('Rich Text Editor')) continue;
-              try {
-                if (iframe.contentDocument?.body?.innerText?.includes(expected)) return true;
-              } catch {
-                /* cross-origin iframe — not a note */
-              }
-            }
-            return false;
-          }, text),
-        { timeout: config.timeouts.navigation, message: `Note "${text}" should be listed` }
-      )
-      .toBe(true);
   }
 
   // ─── Assertion Helpers ────────────────────────────────────

@@ -9,6 +9,7 @@ import {
   TaskCustomFieldKey,
 } from '@data/factories/taskFactory';
 import { TaskRelationTargets, getTaskRelationTargets } from './TaskRelationTargets';
+import { NotesPage } from '../notes/NotesPage';
 
 class InaccessibleRelationError extends Error {}
 
@@ -1451,53 +1452,13 @@ export class TasksPage extends BasePage {
 
   async assertNoteAdded(expectedNoteText: string): Promise<void> {
     logger.info(`Asserting note added with text: "${expectedNoteText}"`);
-    // QA 2026-12-07 (the notes redesign): the task's notes are a collapsed accordion ("View Task Notes"): its toggle
-    // (`.notes-accordion__toggle`, `aria-expanded`) replaces the old `.view-notes-cta` row, and the refresh control is
-    // `.notes-accordion__refresh` (shown once expanded). The list itself is unchanged: GET /v1/tasks/{id}/notes, items in
-    // `.note-text-container iframe`.
-    const toggle = this.page.locator('.notes-accordion__toggle').first();
-    await toggle.waitFor({ state: 'visible', timeout: 10000 });
-    await toggle.scrollIntoViewIfNeeded();
-    // B6 (staging trace 2026-11-17: expanding the notes loads GET /v1/tasks/{id}/notes): the answer is armed
-    // before each click and awaited instead of 1.5 s pauses
-    const notesLoaded = (): RegExp => /^\/v1\/tasks\/\d+\/notes\/?$/;
-    if ((await toggle.getAttribute('aria-expanded')) !== 'true') {
-      await this.saveAndAwait(() => toggle.click(), {
-        method: 'GET',
-        urlRe: notesLoaded(),
-        description: 'Task notes list (GET /v1/tasks/{id}/notes) after expanding',
-      });
-    }
-    // WHY: After expanding, refresh to load latest notes
-    const refreshBtn = this.page.locator('.notes-accordion__refresh');
-    if (await refreshBtn.isVisible().catch(() => false)) {
-      await this.saveAndAwait(() => refreshBtn.click(), {
-        method: 'GET',
-        urlRe: notesLoaded(),
-        description: 'Task notes list (GET /v1/tasks/{id}/notes) after refresh',
-      });
-    }
-    // WHY: Note text is inside iframe srcdoc — read contentDocument to verify exact text
-    // This handles cases where multiple notes exist — we find OUR specific note
-    const noteIframes = this.page.locator('.note-text-container iframe');
-    await noteIframes.first().waitFor({ state: 'attached', timeout: 15000 });
-    // B6: poll for OUR note's text across the iframes (a one-shot read after a 500 ms pause could see empty iframes)
-    await expect
-      .poll(
-        async () => {
-          const count = await noteIframes.count();
-          for (let i = 0; i < count; i++) {
-            const text = await noteIframes
-              .nth(i)
-              .evaluate((el: HTMLIFrameElement) => el.contentDocument?.body?.textContent?.trim() ?? '')
-              .catch(() => '');
-            if (text.includes(expectedNoteText)) return true;
-          }
-          return false;
-        },
-        { timeout: config.timeouts.expect, message: `Note "${expectedNoteText}" should be listed in a note iframe` }
-      )
-      .toBe(true);
+    // QA 2026-12-07 (the notes redesign): the task's notes are a collapsed accordion ("View Task Notes"). Its expand, its refresh and the
+    // card-scoped text check live in NotesPage, the one notes API (the same flow NT7 asserts).
+    const notes = new NotesPage(this.page);
+    await notes.expandAccordion('task');
+    // WHY: After expanding, refresh to load the latest notes
+    await notes.refreshAccordion('task');
+    await notes.expectNoteText(expectedNoteText);
     logger.success(`Note confirmed: "${expectedNoteText}"`);
   }
 

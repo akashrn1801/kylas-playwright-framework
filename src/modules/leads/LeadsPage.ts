@@ -96,6 +96,8 @@ export class LeadsPage extends BasePage {
       .filter({ hasText: new RegExp(`^\\s*${this.escapeRegExp(label)}\\s*$`) })
       .first();
 
+  private readonly bulkActionBar = (): Locator => this.page.locator('.bulk-actions').first();
+
   // The lead's name in the detail header: empty until the lead has loaded (confirmed live, QA)
   private readonly leadHeaderName = (): Locator => this.page.locator('.d-flex.min-width-0 > .text-truncate').first();
 
@@ -3537,14 +3539,18 @@ export class LeadsPage extends BasePage {
     );
   }
 
-  async assertBulkActionsVisible(labels: string[]): Promise<void> {
-    for (const label of labels) {
-      await this.withSessionExpiryRecovery(() =>
-        expect(this.bulkActionButton(label), `Bulk action "${label}"`).toBeVisible({
+  // WHY exact, in the bar's own order (QA 2026-12-08, admin and restricted user both): the bulk bar lists Email, Update, Whatsapp, Run Campaign,
+  // Export, Delete. The old presence-only check passed without "Run Campaign" in its list, so a new or removed action went unnoticed;
+  // this fails on any difference, like the row menu check.
+  async assertBulkActions(expected: string[]): Promise<void> {
+    await this.withSessionExpiryRecovery(() =>
+      expect
+        .poll(async () => (await this.bulkActionBar().locator('button').allInnerTexts()).map((text) => text.trim()), {
           timeout: config.timeouts.expect,
+          message: 'Bulk action bar buttons',
         })
-      );
-    }
+        .toEqual(expected)
+    );
   }
 
   async assertBulkBarHidden(): Promise<void> {

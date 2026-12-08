@@ -142,6 +142,20 @@ export class NotesPage extends BasePage {
     await waitForSettled();
   }
 
+  /** The own tab's note count, read from the settled panel (the baseline before an add or a delete). */
+  async ownNoteCount(ownTab: string): Promise<number> {
+    const { rows, waitForSettled } = this.notesPanel(ownTab);
+    await waitForSettled();
+    return rows.count();
+  }
+
+  /** The own tab lists exactly `count` notes (retrying expect on the settled panel, never a one-shot count). */
+  async expectOwnNoteCount(ownTab: string, count: number, description: string): Promise<void> {
+    const { rows, waitForSettled } = this.notesPanel(ownTab);
+    await waitForSettled();
+    await this.withSessionExpiryRecovery(() => expect(rows, description).toHaveCount(count, { timeout: config.timeouts.expect }));
+  }
+
   /** Waits for the panel to be ready (tabs enabled, own tab selected, no skeleton) via the shared helper. */
   async waitForPanelReady(ownTab: string): Promise<void> {
     await this.notesPanel(ownTab).waitForSettled();
@@ -285,22 +299,48 @@ export class NotesPage extends BasePage {
     });
   }
 
-  /** The note text, read from the note's iframe (the note body lives in a CKEditor srcdoc iframe). */
+  // Every listed note's body text. The body lives in a CKEditor srcdoc iframe inside the note (`.note-text-container iframe`), so it is read
+  // from the frames of THIS card only (the editor iframe is outside `.note-text-container`). `rows` is the number of listed notes, so a caller
+  // can tell "every note has rendered its body" from "some frames are still empty".
+  private async readNoteBodies(): Promise<{ rows: number; bodies: string[] }> {
+    const rows = await this.items().count();
+    const frames = this.noteTextFrames();
+    const count = await frames.count();
+    const bodies: string[] = [];
+    for (let i = 0; i < count; i++) {
+      bodies.push(
+        await frames
+          .nth(i)
+          .evaluate((el: HTMLIFrameElement) => el.contentDocument?.body?.textContent?.trim() ?? '')
+          .catch(() => '')
+      );
+    }
+    return { rows, bodies };
+  }
+
+  /** The note text is listed on the shown tab (read from the card's own note frames). */
   async expectNoteText(text: string): Promise<void> {
+    await expect
+      .poll(async () => (await this.readNoteBodies()).bodies.some((body) => body.includes(text)), {
+        timeout: config.timeouts.expect,
+        message: `Note "${text}" should be listed on the tab`,
+      })
+      .toBe(true);
+  }
+
+  /**
+   * The note text is NOT listed. Not vacuous: it only passes once the tab lists at least one note and every listed note has rendered its
+   * body (one non-empty frame per note), so an unloaded or empty list can never satisfy it.
+   */
+  async expectNoteTextAbsent(text: string): Promise<void> {
     await expect
       .poll(
         async () => {
-          const count = await this.noteTextFrames().count();
-          for (let i = 0; i < count; i++) {
-            const body = await this.noteTextFrames()
-              .nth(i)
-              .evaluate((el: HTMLIFrameElement) => el.contentDocument?.body?.textContent?.trim() ?? '')
-              .catch(() => '');
-            if (body.includes(text)) return true;
-          }
-          return false;
+          const { rows, bodies } = await this.readNoteBodies();
+          if (rows === 0 || bodies.length !== rows || bodies.some((body) => body === '')) return false;
+          return !bodies.some((body) => body.includes(text));
         },
-        { timeout: config.timeouts.expect, message: `Note "${text}" should be listed on the tab` }
+        { timeout: config.timeouts.expect, message: `Note "${text}" should not be listed (on a tab whose notes have all rendered)` }
       )
       .toBe(true);
   }
