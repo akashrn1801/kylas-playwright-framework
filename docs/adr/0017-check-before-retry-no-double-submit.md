@@ -3,7 +3,7 @@
 > **Purpose:** Records the B4 and B5 decisions of the 2026-11 hardening work: where the framework repeats a create or a click and what it checks first (B4), and how the shared login state is cleared and re-created (B5). Extends [ADR 0014](0014-definitive-errors-and-ready-signals.md) and [ADR 0016](0016-first-attempt-hardening-framework-wide.md).
 > **Read when:** Adding or changing a retry, a re-click, an error-page recovery, or anything that clears or rewrites the saved login state.
 > **Size budget:** 12k chars (hard cap 60k)
-> **Last verified:** 2026-12-07 @ 6f01da4
+> **Last verified:** 2026-12-08 @ 543eebe
 
 ## Status
 Accepted — 2026-11-05 (owner approved the B4 and B5 proposals). In the code; B4 proven on QA only for the deals.rbac call-log path, B5 offline (lock, login reuse, verify-before-clear) and on QA for two fixture setups; the sandbox run on staging is the proof of the rest.
@@ -42,3 +42,6 @@ A retry is allowed only for a read, an idempotent call, or a create that a CHECK
 
 ## Amendment 2026-11-20 (sandbox): one renew job
 Run 44664301850 (code = green #227): 4/5 shards failed. `sandbox.yml` now has ONE API-only `renew-session` job (no browser) after `detect`, before every test job: a role with under the 4 h window left gets one logout + fresh login (logs "renewed" or "OK" with the end time). Reverses "CI never logs out" (sandbox only); safe: the `kylas-staging` group runs one run at a time. Only `session-info.json` feeds the email. A failed renewal stops the tests.
+
+## Amendment 2026-12-08: product fixture create answered 001002 (KI-92, hardened, root cause not confirmed)
+Sandbox run 48043499497 shard 4: `POST /products` for the `adminActive` fixture answered `400 001002` in `globalSetup`, while the same admin token was accepted 0.3 s before and after and no other shard logged a 001002. Following the rule above, `createFixtureRecovering` repeats that create once, only after a lookup by the fixture's unique name shows nothing was written and the owner's token is checked (rejected = fresh login, accepted = 1 s pause); if the check cannot be made the step fails by name. Exception to nothing: a create that a check shows was not written. Evidence and scope: [session-expiry-and-auth.md](../known-issues/session-expiry-and-auth.md).

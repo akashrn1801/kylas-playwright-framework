@@ -3,7 +3,7 @@
 > **Purpose:** Open or unverified items whose evidence is a one-time observation or a never-run CI/Jenkins path, moved from `docs/KNOWN_ISSUES_ACTIVE.md` to keep that file under its budget. IDs are unchanged; each is still tracked and listed in the pointer lines of the active file (some entries were shortened to conclusion + next check on 2026-12-07).
 > **Read when:** you touch the code, workflow or Jenkinsfile an entry names, or a CI/report failure looks like one of them.
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-12-08 @ 1be54cf
+> **Last verified:** 2026-12-08 @ 543eebe
 
 Closing one: move a ≤15-line summary to its resolved topic file and delete it here and from the pointer line in the active file. Unlike the other files in this folder, these are NOT resolved.
 
@@ -179,3 +179,8 @@ Verified live on all nine tabs (Lead, Deal, Contact, Company, Task, Meeting, Cal
 - **Status:** open (fix applied, one real sandbox run still to confirm) · **Since:** 2026-11-27
 - **What:** a 16-spec (~450 tests) selective target ran as ONE shard (`--shard=1/1`) and hit the 3 h limit. Now a target above `SELECTIVE_ESCALATION_THRESHOLD` (150, `.github/scripts/escalate-selective-target.sh`) escalates to `--grep @regression` with every formFields entity; `check:selective-escalation` covers it.
 - **Next check:** the first real sandbox run with a >150-test selection (log line "selective target of N tests exceeds 150: escalated ..."). The escalated run is `@regression` only, so it can be fewer tests than selected.
+
+### KI-93 — Shard count above 8 (about 1000 core tests): the sandbox login stagger wraps, the other workflows have none
+- **Status:** watch item, nothing to fix at today's 5 shards · **Since:** 2026-12-08
+- **What:** above 8 shards the sandbox login stagger wraps (`sandbox.yml:567`, `SHARD_ID % 8`: shards 9-12 start with shards 1-4, shard 8 at 0 s) and `qa.yml`, `stage.yml` and `main.yml` have no stagger at all; ADR 0017 records `000004` "Database error" at 10 simultaneous logins (run 42034935606; also seen at 4). Everything else follows the planner's count (matrix, completeness check, rerun pattern, merge; Jenkins runs `CORE_LANES` 1-4 at once).
+- **Next check:** before core tests approach 1000 (`npm run check:shard-plan` prints the count), add a non-wrapping stagger (min(id-1, cap) x 20 s) to all four workflows and consider a concurrency cap (a `max-parallel` was evaluated and not added, [sharding-and-locks.md](./sharding-and-locks.md)).

@@ -71,7 +71,10 @@ concurrency:
 # keeps using its own separately-verified fixed 6-shard matrix
 # (run-formfields-tests below), untouched by this planner. Verified via real
 # `--list` runs before this shipped: zero formFields files ever appear in
-# this planner's own output. Full design/verification history:
+# this planner's own output. Since 2026-12-08 (ADR 0023 amendment) the planner sizes shards as
+# ceil(tests / SHARD_CAPACITY) and fills the files largest-first into the lightest shard; the old first-fit
+# packing left uneven shards (sandbox run 48043499497: 70/125/125/123/124/4). Capacity (SHARD_CAPACITY in
+# scripts/plan-shards.ts) is a sizing target, not a limit: a file is never split. Full design/verification history:
 # docs/known-issues/sharding-and-locks.md's dated 2026-09-29 "Dynamic per-module shard
 # planner" entry.
 jobs:

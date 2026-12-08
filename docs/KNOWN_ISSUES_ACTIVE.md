@@ -12,7 +12,7 @@
 ## A. Failing / flaky tests
 
 ### KI-92 — Fixture POST: one `400 001002` in globalSetup, token valid 0.3 s later; unexplained (sandbox 48043499497)
-- **Status:** open, unexplained, `src/auth` unchanged · **Since:** 2026-12-08 · [evidence, proposal](./known-issues/session-expiry-and-auth.md)
+- **Status:** hardened (name-checked retry, `globalSetup.ts`), root cause not confirmed; no staging run yet · **Since:** 2026-12-08 · [evidence](./known-issues/session-expiry-and-auth.md)
 
 ### KI-91 — Three first-attempt setup failures, cause not established (QA 2026-12-08)
 - **Status:** open, **unexplained** (not labelled flakes; all passed on re-run) · **Since:** 2026-12-08
@@ -186,7 +186,7 @@
 - **Fix:** `renew-session` in qa and stage (sandbox too); opt-in `SESSION_ENFORCE_WINDOW=1`; a rejected state is replaced by a login, never unlinked. **Gaps:** `main.yml`, `prod.yml`, Jenkins have no renewal; a `dev.yml` smoke running while a qa start logs the account out can fail with `001002` (re-run it).
 - **Next check:** first qa/stage runs: `renew-session` "OK"/"renewed", no lone "Storage state cleared", any "replaced-same-token".
 
-### KI-79 and KI-86: watch items in [watch-items.md](./known-issues/watch-items.md) (moved there verbatim on 2026-12-08 to keep this file inside 30k).
+### KI-79, KI-86 and KI-93: watch items in [watch-items.md](./known-issues/watch-items.md) (moved there verbatim on 2026-12-08 to keep this file inside 30k).
 
 ### KI-40 / KI-41 / KI-42 and the Call Logs re-open note: watch items in [reports-module.md](./known-issues/reports-module.md), [products-and-services.md](./known-issues/products-and-services.md) and [locators-and-timing.md](./known-issues/locators-and-timing.md).
 

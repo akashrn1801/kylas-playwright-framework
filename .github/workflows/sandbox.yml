@@ -72,7 +72,8 @@ concurrency:
 # mutation race (see docs/known-issues/sharding-and-locks.md's dated 2026-09-29 entry).
 # scripts/plan-shards.ts replaces it with a discovery-and-bin-pack planner
 # that treats each spec FILE as the atomic unit — never splits one file
-# across two shards — while still targeting the same 125-tests/shard budget,
+# across two shards — while still targeting the same 125-tests/shard budget
+# (shards = ceil(tests / SHARD_CAPACITY), files largest-first into the lightest shard, ADR 0023 amendment 2026-12-08),
 # and EXCLUDES formFields' 12 files via a hardcoded path-prefix check (never
 # a flag a caller could omit). This is deliberately used ONLY in the
 # escalated branch (the only one that can ever produce more than 1 shard —
@@ -252,9 +253,9 @@ jobs:
           if [ "$TARGET" = "--grep @regression" ]; then
             RUN_FORMFIELDS_TRACK=true
             FF_ENTITIES_JSON=$DETECT_FF_ENTITIES_JSON
-            # WHY the shortcuts stage (Keyboard shortcuts, ADR 0021): the planner packs as always, then
-            # --split-stage-suites removes the shortcuts files from their bins (config/stageSuites.json), so every other
-            # test keeps its shard. They run in run-shortcuts-tests with the same grep.
+            # WHY the shortcuts stage (Keyboard shortcuts, ADR 0021): --split-stage-suites takes the shortcuts files out
+            # of the selection (config/stageSuites.json) BEFORE the planner packs the rest, so the core shards are balanced
+            # over the tests they really run (ADR 0023 amendment 2026-12-08). They run in run-shortcuts-tests with the same grep.
             RUN_SHORTCUTS_TRACK=true
             SHORTCUTS_DIRS=$(node -p "Object.values(require('./config/stageSuites.json')).flatMap((e) => [e.uiDir, e.rbacDir]).join(' ')")
             if [ -z "$SHORTCUTS_DIRS" ]; then

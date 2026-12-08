@@ -62,6 +62,7 @@
     "check:formfields-matrix-sync": "ts-node scripts/check-formfields-matrix-sync.ts",
     "check:shortcuts-stage": "ts-node scripts/check-shortcuts-stage.ts",
     "check:shard-plan": "ts-node scripts/check-shard-plan.ts",
+    "check:fixture-recovery": "ts-node scripts/check-fixture-recovery.ts",
     "check:shortcuts-recovery": "ts-node scripts/check-shortcuts-recovery.ts",
     "check:selective-escalation": "ts-node scripts/check-selective-escalation.ts",
     "reset:field-config": "ts-node scripts/reset-field-config.ts",
