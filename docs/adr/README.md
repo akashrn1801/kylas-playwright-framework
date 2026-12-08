@@ -33,6 +33,9 @@ One page per decision, max about 3.5k chars. Never edit an accepted ADR's decisi
 | [0022](0022-ci-session-window-renew-guard-and-state-replace.md) | CI starts on a session that lasts the run: renew in qa/stage (480 min), opt-in guard, a rejected state is replaced not unlinked | Accepted (written, not yet run in CI) |
 | [0023](0023-shortcuts-tests-run-as-their-own-ci-stage.md) | Shortcuts tests run as their own CI stage, carved out of the core shards | Accepted |
 | [0024](0024-shortcuts-bounded-429-recovery-exception-to-no-retries.md) | Shortcuts tests: a bounded recovery from start-up 429s, the one exception to "no retries" | Accepted |
+| [0025](0025-hardening-evidence-2026-11.md) | Evidence moved from ADR 0016: CO12 quotation card, session-expiry buffer | Accepted (evidence) |
+| [0026](0026-hardening-evidence-2026-11-b2-b3.md) | Evidence moved from ADR 0016: B2 lock/action budgets, B3 armed waits | Accepted (evidence) |
+| [0027](0027-adr-0017-amendments-evidence.md) | Evidence moved from ADR 0017: CallLogs permission retry removed, one token refresher per role | Accepted (evidence) |
 
 ## Template
 ```
