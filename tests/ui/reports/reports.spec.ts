@@ -784,7 +784,7 @@ test.describe('Reports', () => {
     const { id, name } = await reportsPage.createReport(generateReportData({ reportType: 'Lead' }));
 
     await reportsPage.deleteReport(id);
-    await reportsPage.assertReportNotVisibleInList(name);
+    await reportsPage.assertReportNotVisibleInList(name, 'Lead');
     logger.success('R30 passed');
   });
 

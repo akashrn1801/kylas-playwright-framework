@@ -1442,11 +1442,11 @@ export class ReportsPage extends BasePage {
     );
   }
 
-  async openReportFromList(name: string): Promise<void> {
+  async openReportFromList(name: string, reportType: ReportEntityType): Promise<void> {
     // WHY navigated first, never assumed: same real hang this file's
     // assertReportVisibleInList() fix documents — searchReportsList() itself
     // requires already being on the list page.
-    await this.goToReportsList();
+    await this.goToReportsList(reportType);
     await this.searchReportsList(name);
     const row = this.reportRowByName(name).first();
     await row.waitFor({ state: 'visible', timeout: config.timeouts.expect });
@@ -1680,8 +1680,11 @@ export class ReportsPage extends BasePage {
     expect(found, `Expected "${name}" to appear in the Reports list after ${retries} attempt(s)`).toBe(true);
   }
 
-  async assertReportNotVisibleInList(name: string): Promise<void> {
-    await this.goToReportsList();
+  // WHY `reportType` is required (2026-12-08): the list shows ONE entity type per tab, so searching the default Lead tab for a Deal
+  // report finds nothing whether or not the report exists, and the "not visible" check would pass without proving anything. Omitting
+  // the type is a compile error, not a silent Lead search.
+  async assertReportNotVisibleInList(name: string, reportType: ReportEntityType): Promise<void> {
+    await this.goToReportsList(reportType);
     await this.searchReportsList(name);
     // Same reportRowByName() precision as assertReportVisibleInList() above
     // — the fuzzy backend search can return unrelated rows for a name that

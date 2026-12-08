@@ -343,7 +343,7 @@ test.describe('Reports RBAC', () => {
     );
 
     await reportsPage.deleteReport(id);
-    await reportsPage.assertReportNotVisibleInList(name);
+    await reportsPage.assertReportNotVisibleInList(name, 'Lead');
     logger.success('R47 passed');
   });
 
@@ -503,7 +503,7 @@ test.describe('Reports RBAC', () => {
       generateRestrictedReportData({ reportType: 'Lead' })
     );
 
-    await restrictedReportsPage.assertReportNotVisibleInList(adminReport.name);
+    await restrictedReportsPage.assertReportNotVisibleInList(adminReport.name, 'Lead');
     await adminReportsPage.assertReportVisibleInList(restrictedReport.name);
     logger.success('R53 passed');
   });

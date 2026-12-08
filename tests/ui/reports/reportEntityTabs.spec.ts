@@ -68,7 +68,7 @@ test.describe('Reports list entity tabs', () => {
     const reportData = generateReportData({ reportType: 'Deal' });
     const { name } = await reportsPage.createReport(reportData);
     await reportsPage.assertReportVisibleInList(name, 'Deal');
-    await reportsPage.assertReportNotVisibleInList(name);
+    await reportsPage.assertReportNotVisibleInList(name, 'Lead');
     logger.success('RP3 passed');
   });
 
