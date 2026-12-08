@@ -78,14 +78,14 @@ export const SCENARIOS: ScenarioSpec[] = [
   { name: '57-capacity-no-post-run-reading', title: 'Account capacity: a pre-run snapshot but no post-run reading', expect: 'the bars show the account at the start; the change cells say n/a and the note says why', first: base(30), rerun: false, capacity: { pre: {} } },
   { name: '58-capacity-unreadable-stopped', title: 'Account capacity: the usage call failed and the run was stopped', expect: 'BLOCKED — ACCOUNT CAPACITY UNREADABLE; "unavailable" in the section with the reason', first: base(30), rerun: false, capacity: { error: { message: 'GET /v1/tenants/usage failed: HTTP 403 {"code":"001019"}', readOnlyRun: false } } },
   { name: '59-capacity-custom-fields-low', title: 'Account capacity: 5 custom fields left', expect: 'Custom Fields bar yellow, a yellow warning, never blocked', first: base(30), rerun: false, capacity: { pre: { customFieldsUsed: 120 }, post: { customFieldsUsed: 120 } } },
-  { name: '60-every-module-incl-billing', title: 'Every kind of module in one run: Billing, Dashboard, Reports and formFields, UI and RBAC', expect: 'one row per module in Module Analytics, each on its own UI or RBAC side with its own test count (Billing UI 6 + RBAC 2, Dashboard UI 3 + RBAC 2, Reports UI 2 + RBAC 2, "Leads — Field Limits" UI 2 + RBAC 2)', first: [...many(6, 'passed', 'billing ui', 'ui/billing/billing.spec.ts'), ...many(2, 'passed', 'billing rbac', 'rbac/billing/billing.rbac.spec.ts', 200), ...many(3, 'passed', 'dashboard ui', 'ui/dashboard/dashboard.spec.ts', 300), ...many(2, 'passed', 'dashboard rbac', 'rbac/dashboard.rbac.spec.ts', 400), ...many(2, 'passed', 'reports ui', 'ui/reports/reports.spec.ts', 500), ...many(2, 'passed', 'reports rbac', 'rbac/reports.rbac.spec.ts', 600), ...many(2, 'passed', 'leads field limits ui', 'ui/formFields/leadFieldLimits.spec.ts', 700), ...many(2, 'passed', 'leads field limits rbac', 'rbac/formFields/leadFieldLimits.rbac.spec.ts', 800)], rerun: false, expectModules: [{ name: 'Billing', type: 'UI', total: 6 }, { name: 'Billing', type: 'RBAC', total: 2 }, { name: 'Dashboard', type: 'UI', total: 3 }, { name: 'Dashboard', type: 'RBAC', total: 2 }, { name: 'Reports', type: 'UI', total: 2 }, { name: 'Reports', type: 'RBAC', total: 2 }, { name: 'Leads — Field Limits', type: 'UI', total: 2 }, { name: 'Leads — Field Limits', type: 'RBAC', total: 2 }] },
+  { name: '60-every-module-incl-billing', title: 'Every kind of module in one run: Billing, Dashboard, Reports and formFields, UI and RBAC', expect: 'one row per module AND side in Module Analytics, each with its own test count (Billing (UI) 6, Billing (RBAC) 2, Dashboard (UI) 3, Dashboard (RBAC) 2, Reports (UI) 2, Reports (RBAC) 2, "Leads — Field Limits (UI)" 2, "Leads — Field Limits (RBAC)" 2); the totals line says 4 modules, 8 rows', first: [...many(6, 'passed', 'billing ui', 'ui/billing/billing.spec.ts'), ...many(2, 'passed', 'billing rbac', 'rbac/billing/billing.rbac.spec.ts', 200), ...many(3, 'passed', 'dashboard ui', 'ui/dashboard/dashboard.spec.ts', 300), ...many(2, 'passed', 'dashboard rbac', 'rbac/dashboard.rbac.spec.ts', 400), ...many(2, 'passed', 'reports ui', 'ui/reports/reports.spec.ts', 500), ...many(2, 'passed', 'reports rbac', 'rbac/reports.rbac.spec.ts', 600), ...many(2, 'passed', 'leads field limits ui', 'ui/formFields/leadFieldLimits.spec.ts', 700), ...many(2, 'passed', 'leads field limits rbac', 'rbac/formFields/leadFieldLimits.rbac.spec.ts', 800)], rerun: false, expectModules: [{ name: 'Billing', type: 'UI', total: 6 }, { name: 'Billing', type: 'RBAC', total: 2 }, { name: 'Dashboard', type: 'UI', total: 3 }, { name: 'Dashboard', type: 'RBAC', total: 2 }, { name: 'Reports', type: 'UI', total: 2 }, { name: 'Reports', type: 'RBAC', total: 2 }, { name: 'Leads — Field Limits', type: 'UI', total: 2 }, { name: 'Leads — Field Limits', type: 'RBAC', total: 2 }] },
   { name: '66-billing-only-run', title: 'A Billing-only run: all 6 UI and 2 RBAC billing tests, read-only (@prodSafe), capacity read', expect: 'green; Billing UI 6 and RBAC 2 with no "not selected" badge; capacity shown; the run is not blocked', first: [...many(6, 'passed', 'billing ui', 'ui/billing/billing.spec.ts'), ...many(2, 'passed', 'billing rbac', 'rbac/billing/billing.rbac.spec.ts', 200)], rerun: false, suiteBaseline: { 'UI:Billing': 6, 'RBAC:Billing': 2 }, capacity: { readOnlyRun: true, pre: {}, post: {} } },
   { name: '67-known-bug-blr2-fails-as-expected', title: 'Known-bug test BLR2 (test.fail()) fails as expected, the rest pass', expect: 'green; BLR2 counts as Passed first time, never "failed first"; Billing RBAC has no problem highlight', first: [...many(6, 'passed', 'billing ui', 'ui/billing/billing.spec.ts'), ...many(1, 'passed', 'billing rbac', 'rbac/billing/billing.rbac.spec.ts', 200), ...many(1, 'known-bug', 'BLR2 known bug', 'rbac/billing/billing.rbac.spec.ts', 210)], rerun: false },
   { name: '68-known-bug-blr2-unexpectedly-passes', title: 'Known-bug test BLR2 passes although it is expected to fail (the product bug looks fixed)', expect: 'red: one failed test, and the failure text says "Expected to fail, but passed" so the reader knows to remove test.fail()', first: [...many(6, 'passed', 'billing ui', 'ui/billing/billing.spec.ts'), ...many(1, 'passed', 'billing rbac', 'rbac/billing/billing.rbac.spec.ts', 200), ...many(1, 'known-bug-passes', 'BLR2 known bug', 'rbac/billing/billing.rbac.spec.ts', 210)], rerun: false },
   { name: '69-plan-limit-modal', title: 'The plan-limit modal ("Upgrade your plan") blocks 12 tests in 3 modules', expect: 'red; the cause banner says the plan limit was reached, not a list of locator failures', first: [...base(18), ...many(4, 'plan-limit', 'leads', 'ui/leads/leads.spec.ts', 300), ...many(4, 'plan-limit', 'deals', 'ui/deals/deals.spec.ts', 400), ...many(4, 'plan-limit', 'contacts', 'ui/contacts/contacts.spec.ts', 500)], rerun: false },
   { name: '70-failures-with-account-warning', title: 'A red run (2 failed) while the account has few records left (3,800 of 300,000)', expect: 'red; the capacity warning is shown WITHOUT the "does not change the test result" label (the label is only for a green run)', first: [...base(26), ...many(2, 'failed', 'broken'), ...many(2, 'flaky', 'flaky')], rerun: false, capacity: { pre: { recordsUsed: 295000 }, post: { recordsUsed: 296200 } } },
   { name: '71-known-bug-fixed-with-a-real-failure', title: 'Two known-bug tests (BLR2 and another) pass although marked test.fail(), next to one ordinary failure', expect: 'red; the two known-bug tests say "known bug fixed: remove test.fail()", the ordinary failure is not given that label; the summary counts 2 known bug fixed', first: [...base(20), ...many(1, 'known-bug-passes', 'BLR2 known bug', 'rbac/billing/billing.rbac.spec.ts', 210), ...many(1, 'known-bug-passes', 'L77 known bug', 'rbac/leads.rbac.spec.ts', 220), ...many(1, 'failed', 'ordinary failure', 'ui/many/many.spec.ts', 230)], rerun: false },
-  { name: '65-smoke-only-not-selected', title: 'A run that selects by tag (@regression): Billing UI ran 4 of its 6 tests, because BL1 and BL5 are tagged only @smoke (build #242)', expect: 'one Billing row of 6 tests whose Trend says "2 of 8 not selected"; the verdict is unaffected', first: [...many(4, 'passed', 'billing ui', 'ui/billing/billing.spec.ts'), ...many(2, 'passed', 'billing rbac', 'rbac/billing/billing.rbac.spec.ts', 200)], rerun: false, suiteBaseline: { 'UI:Billing': 6, 'RBAC:Billing': 2 } },
+  { name: '65-smoke-only-not-selected', title: 'A run that selects by tag (@regression): Billing UI ran 4 of its 6 tests, because BL1 and BL5 are tagged only @smoke (build #242)', expect: 'the Billing (UI) row ran 4 tests and its Trend says "2 of 6 not selected"; the Billing (RBAC) row ran all 2 and says nothing of the kind; the verdict is unaffected', first: [...many(4, 'passed', 'billing ui', 'ui/billing/billing.spec.ts'), ...many(2, 'passed', 'billing rbac', 'rbac/billing/billing.rbac.spec.ts', 200)], rerun: false, suiteBaseline: { 'UI:Billing': 6, 'RBAC:Billing': 2 } },
   { name: '61-capacity-created-pushes-over-the-limit', title: 'Account capacity: billing still shows 200 left (it counts creates only at the nightly refresh), the run created 503 records', expect: 'records bar yellow (200 left); a red ESTIMATE "none left (over by 303)" near the top; the run is NOT blocked (the gate stops on the billing figures only)', first: base(30), rerun: false, capacity: { pre: { recordsUsed: 299800 }, post: {} } },
   { name: '62-capacity-refresh-time-known', title: 'Account capacity: Kylas sends a real refresh time (5 hours before the email)', expect: 'the billing figures are labelled "as of the last refresh: <time> IST"', first: base(30), rerun: false, capacity: { pre: { refreshedMinutesAgo: 300 }, post: { refreshedMinutesAgo: 300 } } },
   { name: '63-capacity-live-counts-incomplete', title: 'Account capacity: a throttled search stopped the live per-entity reading after the first three entities', expect: 'created is shown only for the entities read, the total says how many could not be read, n/a for the rest, and the estimate says "at most"', first: base(30), rerun: false, capacity: { pre: {}, post: {}, liveReadOnlyFirst: 3 } },
@@ -206,7 +206,7 @@ export function normalizeTags(html: string): string {
 }
 
 /** The module table (the layout of the build #225 reference, one row per module): the module's numbers and its row tint. */
-export interface ModuleRow { name: string; total: number; pass: number; flaky: number; rerun: number; fail: number; skipped: number; retries: number; bg: string; trend: string }
+export interface ModuleRow { name: string; module: string; side: string; total: number; pass: number; flaky: number; rerun: number; fail: number; skipped: number; retries: number; bg: string; trend: string }
 export interface FlatModuleRow { name: string; rowStyle: string; cells: Array<{ style: string; inner: string }> }
 /** Every row of the table in the order shown, with its seven cells. */
 export function moduleTableRows(html: string): FlatModuleRow[] | null {
@@ -218,21 +218,40 @@ export function moduleTableRows(html: string): FlatModuleRow[] | null {
     return { name: text(cells[0]?.inner ?? ''), rowStyle: tr.slice(0, tr.indexOf('>')), cells };
   });
 }
+/** A row is named "<module> (<side>)": "Leads (UI)", "Leads — Field Limits (RBAC)". */
+export function splitRowName(name: string): { module: string; side: string } {
+  const m = /^(.*) \((UI|RBAC|Other)\)$/.exec(name);
+  return m ? { module: m[1], side: m[2] } : { module: name, side: '' };
+}
+/** The order of the rows: by module name, then UI before RBAC (so "Leads — Field Limits" rows stay next to "Leads"). Independent of the template's own comparator. */
+export const rowOrder = (a: string, b: string): number => {
+  const x = splitRowName(a);
+  const y = splitRowName(b);
+  const side = (v: string): number => (v === 'UI' ? 0 : v === 'RBAC' ? 1 : 2);
+  return x.module.localeCompare(y.module) || side(x.side) - side(y.side);
+};
+export const NOT_IN_RUN = 'not in this run';
+/** The names of the muted rows for modules whose spec files exist but that had no test in the run. */
+export function notInRunNames(html: string): string[] {
+  return (moduleTableRows(html) ?? []).filter((r) => text(r.cells[6]?.inner ?? '') === NOT_IN_RUN).map((r) => r.name);
+}
 export function allModulesTable(html: string): ModuleRow[] | null {
   const flat = moduleTableRows(html);
   if (!flat) return null;
-  return flat.map((r) => {
+  // the muted "not in this run" rows are modules with no test in the run: the totals, counts and sums are about the modules that ran
+  return flat.filter((r) => text(r.cells[6]?.inner ?? '') !== NOT_IN_RUN).map((r) => {
     const num = (k: number): number => parseInt(text(r.cells[k]?.inner ?? ''), 10) || 0;
     const trend = text(r.cells[6]?.inner ?? '');
     const rerun = parseInt(/(\d+) on rerun/.exec(trend)?.[1] ?? '0', 10);
     const skipped = parseInt(/(\d+) skipped/.exec(trend)?.[1] ?? '0', 10);
-    return { name: r.name, total: num(1) + num(2) + num(3) + rerun + skipped, pass: num(1), flaky: num(2), rerun, fail: num(3), skipped, retries: num(5), bg: /background:(#[0-9A-Fa-f]{6})/.exec(r.rowStyle)?.[1]?.toUpperCase() ?? '', trend };
+    const split = splitRowName(r.name);
+    return { name: r.name, module: split.module, side: split.side, total: num(1) + num(2) + num(3) + rerun + skipped, pass: num(1), flaky: num(2), rerun, fail: num(3), skipped, retries: num(5), bg: /background:(#[0-9A-Fa-f]{6})/.exec(r.rowStyle)?.[1]?.toUpperCase() ?? '', trend };
   });
 }
 const REF_225 = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'module-analytics-ref225.json'), 'utf-8')) as { headerRowStyle: string; headers: Array<{ label: string; style: string }>; cellStructure: string[] };
 const KEEP_STRUCT = new Set(['padding', 'font-size', 'text-align', 'width']);
 const structOf = (style: string): string => style.split(';').map((p) => p.trim()).filter((p) => p && KEEP_STRUCT.has(p.split(':')[0])).join(';');
-/** The table's columns, header styling, cell structure and row order equal the reference email of build #225 without its Type column (one row per module, alphabetical). */
+/** The table's columns, header styling, cell structure and row order equal the reference email of build #225 without its Type column: one row per module and side ("Leads (UI)"), sorted by module name then UI before RBAC. */
 export function moduleTableLayoutViolations(html: string): string[] {
   const i = html.indexOf('id="all-modules"');
   if (i < 0) return ['the module table is missing'];
@@ -249,9 +268,10 @@ export function moduleTableLayoutViolations(html: string): string[] {
     if (r.cells.length !== REF_225.cellStructure.length) { out.push(`${r.name}: ${r.cells.length} cells, the reference has ${REF_225.cellStructure.length}`); continue; }
     r.cells.forEach((c, k) => { if (structOf(c.style) !== REF_225.cellStructure[k]) out.push(`${r.name}: cell ${k + 1} structure "${structOf(c.style)}" != reference "${REF_225.cellStructure[k]}"`); });
   }
-  const sorted = [...rows].sort((a, b) => a.name.localeCompare(b.name));
-  if (rows.map((r) => r.name).join('|') !== sorted.map((r) => r.name).join('|')) out.push('row order is not alphabetical by module name');
-  if (new Set(rows.map((r) => r.name)).size !== rows.length) out.push('a module has more than one row (one row per module, UI and RBAC combined)');
+  const sorted = [...rows].sort((a, b) => rowOrder(a.name, b.name));
+  if (rows.map((r) => r.name).join('|') !== sorted.map((r) => r.name).join('|')) out.push('row order is not by module name, then UI before RBAC');
+  if (new Set(rows.map((r) => r.name)).size !== rows.length) out.push('a module side has more than one row (one row per module and side)');
+  for (const r of rows) if (splitRowName(r.name).side === '') out.push(`the row "${r.name}" does not name its side ("<module> (UI)" or "(RBAC)")`);
   if (/>(UI|RBAC)<\/span>/.test(t)) out.push('a UI or RBAC badge is shown (there is no Type column)');
   return out;
 }
@@ -277,22 +297,22 @@ export function expectedModulesFromDefs(defs: Def[]): ExpectedModule[] {
   return [...out.values()];
 }
 /**
- * Every module present in a run's results is ONE row of the Module Analytics table, and the row's count (Pass + Flaky + Fail + on rerun + skipped) equals
- * the module's UI + RBAC tests from the run's spec files (Billing = 8, Leads = 80, ...). No row appears that the run does not have (unless `allowExtra`).
- * `expected` lists the sides (name, type, total); they are summed per module here. Returns what is wrong; [] when it holds.
+ * Every (module, side) present in a run's results is ONE row of the Module Analytics table, named "<module> (<side>)", and the row's count (Pass + Flaky + Fail
+ * + on rerun + skipped) equals that side's tests from the run's spec files (Billing (UI) = 6, Billing (RBAC) = 2, ...). No row appears that the run does not have
+ * (unless `allowExtra`). `expected` lists the sides (name, type, total); tests of one side are summed. Returns what is wrong; [] when it holds.
  */
 export function moduleCoverageViolations(html: string, expected: ExpectedModule[], opts: { allowExtra?: boolean } = {}): string[] {
   const rows = allModulesTable(html);
   if (!rows) return ['the module table is missing'];
   const out: string[] = [];
   const lower = (n: string): string => n.toLowerCase();
-  const want = new Map<string, { name: string; total: number }>();
-  for (const e of expected) { const w = want.get(lower(e.name)) ?? { name: e.name, total: 0 }; w.total += e.total; want.set(lower(e.name), w); }
+  const want = new Map<string, { label: string; total: number }>();
+  for (const e of expected) { const label = `${e.name} (${e.type})`; const w = want.get(lower(label)) ?? { label, total: 0 }; w.total += e.total; want.set(lower(label), w); }
   for (const w of want.values()) {
-    const matching = rows.filter((x) => lower(x.name) === lower(w.name));
-    if (matching.length === 0) out.push(`${w.name} is in the results but has no row`);
-    else if (matching.length > 1) out.push(`${w.name} has ${matching.length} rows`);
-    else if (matching[0].total !== w.total) out.push(`${w.name}: the row says ${matching[0].total} tests (UI + RBAC), the results have ${w.total}`);
+    const matching = rows.filter((x) => lower(x.name) === lower(w.label));
+    if (matching.length === 0) out.push(`${w.label} is in the results but has no row`);
+    else if (matching.length > 1) out.push(`${w.label} has ${matching.length} rows`);
+    else if (matching[0].total !== w.total) out.push(`${w.label}: the row says ${matching[0].total} tests, the results have ${w.total}`);
   }
   if (!opts.allowExtra) for (const row of rows) if (!want.has(lower(row.name))) out.push(`the row "${row.name}" is not in the results`);
   return out;
@@ -300,14 +320,13 @@ export function moduleCoverageViolations(html: string, expected: ExpectedModule[
 /** A module that ran fewer tests than the suite has says so in its row, and one that ran them all does not (build #242: Billing UI 4 of 6 looked like missing tests). */
 export function notSelectedViolations(html: string, baseline: Record<string, number>): string[] {
   const modRows = allModulesTable(html) ?? [];
-  const full = new Map<string, number>();
-  for (const [key, n] of Object.entries(baseline)) { const name = key.slice(key.indexOf(':') + 1); full.set(name, (full.get(name) ?? 0) + n); }
   const out: string[] = [];
-  for (const [name, all] of full) {
-    const row = modRows.find((x) => x.name === name);
+  for (const [key, all] of Object.entries(baseline)) {
+    const label = `${key.slice(key.indexOf(':') + 1)} (${key.slice(0, key.indexOf(':'))})`;
+    const row = modRows.find((x) => x.name === label);
     if (!row) continue;
-    if (row.total < all && !new RegExp(`${all - row.total} of ${all} not selected`).test(row.trend)) out.push(`${name} ran ${row.total} of ${all} tests but its Trend does not say ${all - row.total} were not selected`);
-    if (row.total >= all && /not selected/.test(row.trend)) out.push(`${name} ran all ${all} tests but its Trend says some were not selected`);
+    if (row.total < all && !new RegExp(`${all - row.total} of ${all} not selected`).test(row.trend)) out.push(`${label} ran ${row.total} of ${all} tests but its Trend does not say ${all - row.total} were not selected`);
+    if (row.total >= all && /not selected/.test(row.trend)) out.push(`${label} ran all ${all} tests but its Trend says some were not selected`);
   }
   return out;
 }
@@ -471,13 +490,21 @@ export function tierViolations(html: string): string[] {
   }
   return out;
 }
-/** The totals line and the Modules tile both count module names, so they equal the rows of the Module Analytics table. */
+/**
+ * The totals line says "N tests, M modules, R rows": M = distinct module names, R = the rows of modules that ran (one per module and side), then ", K not in
+ * this run" for the muted rows. The Modules tile equals M.
+ */
 export function modulesCountViolations(html: string, total: number): string[] {
-  const rows = (allModulesTable(html) ?? []).length;
+  const rows = allModulesTable(html) ?? [];
+  const modules = new Set(rows.map((r) => r.module)).size;
+  const muted = notInRunNames(html).length;
   const out: string[] = [];
-  if (!new RegExp(`${total} tests?, ${rows} modules?\\b`).test(text(html))) out.push(`the totals line does not say "${total} tests, ${rows} modules" (the table has ${rows} rows)`);
+  const tail = muted > 0 ? `, ${muted} not in this run` : '(?!, \\d+ not in this run)';
+  if (!new RegExp(`${total} tests?, ${modules} modules?, ${rows.length} rows?${tail}`).test(text(html))) {
+    out.push(`the totals line does not say "${total} tests, ${modules} modules, ${rows.length} rows${muted > 0 ? `, ${muted} not in this run` : ''}" (modules = distinct names, rows = one per module and side that ran)`);
+  }
   const tile = tiles(html)['Modules']?.value;
-  if (tile !== undefined && tile !== String(rows)) out.push(`the Modules tile says ${tile}, the table has ${rows} rows`);
+  if (tile !== undefined && tile !== String(modules)) out.push(`the Modules tile says ${tile}, the table has ${modules} distinct modules`);
   return out;
 }
 /** Exactly one status banner, and a run that is not clear is never called clean anywhere. */
@@ -759,12 +786,13 @@ export function invariants(s: ScenarioResult): Violation[] {
   const modRows = allModulesTable(s.html);
   if (!blockedLike || r.modules.length > 0) {
     const names = [...new Set(r.modules.map((m) => m.name))];
+    const sides = [...new Set(r.modules.map((m) => `${m.name} (${m.type})`))];
     if (!modRows) bad('all-modules-present', 'the all-modules table is missing');
     else {
-      if (modRows.length !== names.length || !names.every((n) => modRows.some((x) => x.name === n))) bad('all-modules-complete', `the table has ${modRows.length} rows, the run has ${names.length} modules: every module must be shown`);
+      if (modRows.length !== sides.length || !sides.every((n) => modRows.some((x) => x.name === n))) bad('all-modules-complete', `the table has ${modRows.length} rows, the run has ${sides.length} module sides: every module side must be shown`);
       const totalTests = modRows.reduce((n, x) => n + x.total, 0);
-      if (!new RegExp(`${r.total} tests?, ${names.length} modules?\\b`).test(text(s.html))) bad('modules-totals-line', `the totals line should say "${r.total} tests, ${names.length} modules" (module names, singular when 1)`);
-      if (t['Modules'] && t['Modules'].value !== String(modRows.length)) bad('modules-tile-matches-table', `the Modules tile says ${t['Modules'].value}, the table has ${modRows.length} rows: both count module names`);
+      if (!new RegExp(`${r.total} tests?, ${names.length} modules?, ${sides.length} rows?(?:, \\d+ not in this run)?\\b`).test(text(s.html))) bad('modules-totals-line', `the totals line should say "${r.total} tests, ${names.length} modules, ${sides.length} rows" (M = distinct module names, R = one row per module and side that ran; singular when 1)`);
+      if (t['Modules'] && t['Modules'].value !== String(names.length)) bad('modules-tile-matches-table', `the Modules tile says ${t['Modules'].value}, the run has ${names.length} distinct module names (the tile counts names, the table has one row per module and side)`);
       for (const msg of modulesCountViolations(s.html, r.total)) bad('modules-count', msg);
       for (const msg of moduleTableLayoutViolations(s.html)) bad('module-table-layout', msg);
       for (const msg of notSelectedViolations(s.html, s.spec.suiteBaseline ?? {})) bad('not-selected-explained', msg);
@@ -940,20 +968,21 @@ function main(): void {
     };
     const samples: Array<[string, string[], boolean]> = [
       ['the full email: every module has its row', moduleCoverageViolations(every.html, exp), false],
-      ['the Billing row dropped', moduleCoverageViolations(dropRow(every.html, 'Billing'), exp), true],
-      ['the Dashboard row dropped', moduleCoverageViolations(dropRow(every.html, 'Dashboard'), exp), true],
+      ['the Billing (UI) row dropped', moduleCoverageViolations(dropRow(every.html, 'Billing (UI)'), exp), true],
+      ['the Billing (RBAC) row dropped while Billing (UI) stays: one side missing', moduleCoverageViolations(dropRow(every.html, 'Billing (RBAC)'), exp), true],
+      ['the Dashboard (UI) row dropped', moduleCoverageViolations(dropRow(every.html, 'Dashboard (UI)'), exp), true],
       ['a module the run does not have (extra row)', moduleCoverageViolations(every.html, exp.filter((e) => e.name !== 'Reports')), true],
       ['the full email: the table equals the reference layout', moduleTableLayoutViolations(every.html), false],
       ['two columns swapped in the header', moduleTableLayoutViolations(every.html.replace('>Flaky</th>', '>TMP</th>').replace('>Fail</th>', '>Flaky</th>').replace('>TMP</th>', '>Fail</th>')), true],
       ['a column dropped (no Progress)', moduleTableLayoutViolations(every.html.replace(/<th class="mp"[^>]*>Progress<\/th>/, '')), true],
       ['a different cell padding', moduleTableLayoutViolations(every.html.replace('<td style="padding:8px;text-align:center;font-size:12px;color', '<td style="padding:4px;text-align:center;font-size:12px;color')), true],
-      ['rows not in alphabetical order', moduleTableLayoutViolations(((h: string) => { const rows = h.split('<tr style="border-bottom'); const at = h.indexOf('id="all-modules"'); void at; const head = rows[0]; return [head, ...rows.slice(1).reverse()].join('<tr style="border-bottom'); })(every.html)), true],
-      ['the #242 run (Billing UI 4 of 6): the row explains the 2 not selected (of its 8 tests)', notSelectedViolations(sel.html, sel.spec.suiteBaseline!), false],
-      ['the same email without the badge: reported', notSelectedViolations(sel.html.replace(/2 of 8 not selected/, ''), sel.spec.suiteBaseline!), true],
+      ['rows not in module-then-side order', moduleTableLayoutViolations(((h: string) => { const rows = h.split('<tr style="border-bottom'); const at = h.indexOf('id="all-modules"'); void at; const head = rows[0]; return [head, ...rows.slice(1).reverse()].join('<tr style="border-bottom'); })(every.html)), true],
+      ['the #242 run (Billing UI 4 of 6): the Billing (UI) row explains the 2 not selected (of its 6 tests)', notSelectedViolations(sel.html, sel.spec.suiteBaseline!), false],
+      ['the same email without the badge: reported', notSelectedViolations(sel.html.replace(/2 of 6 not selected/, ''), sel.spec.suiteBaseline!), true],
       ['a module that ran all its tests must not claim some were not selected', notSelectedViolations(sel.html, { 'UI:Billing': 4, 'RBAC:Billing': 2 }), true],
-      ['a miscounted module (Billing expected 9 = UI 7 + RBAC 2, the row says 8)', moduleCoverageViolations(every.html, exp.map((e) => (e.name === 'Billing' && e.type === 'UI' ? { ...e, total: 7 } : e))), true],
+      ['a miscounted module side (Billing (UI) expected 7, the row says 6)', moduleCoverageViolations(every.html, exp.map((e) => (e.name === 'Billing' && e.type === 'UI' ? { ...e, total: 7 } : e))), true],
       ['a UI/RBAC split (a Type badge in a row)', moduleTableLayoutViolations(every.html.replace(/(id="all-modules"[\s\S]*?<td style="padding:8px;font-size:12px;color:#1B1F24;font-weight:500;">[^<]*)<\/td>/, '$1<span>RBAC</span></td>')), true],
-      ['a module with two rows (UI and RBAC split)', moduleTableLayoutViolations(every.html.replace(/(<tr style="border-bottom[^>]*>)([\s\S]*?<\/tr>)/, (_m, a, b) => `${a}${b}${a}${b}`)), true],
+      ['a module side with two rows (the same "<module> (<side>)" twice)', moduleTableLayoutViolations(every.html.replace(/(<tr style="border-bottom[^>]*>)([\s\S]*?<\/tr>)/, (_m, a, b) => `${a}${b}${a}${b}`)), true],
     ];
     for (const [what, found, shouldFail] of samples) {
       if ((found.length > 0) !== shouldFail) violations.push({ scenario: 'module-coverage-red-samples', id: 'invariant-self-test', message: `${what}: expected ${shouldFail ? 'a violation' : 'none'}, got ${JSON.stringify(found)}` });
@@ -985,8 +1014,8 @@ function main(): void {
       ['the same email without the sentence: reported', knownBugFixedViolations(kb.html.split('known bug fixed: remove test.fail()').join('unclassified'), 1), true],
       ['a run with no such test must not say it', knownBugFixedViolations(clean, 0), false],
       ['the sentence on a run where no test.fail() test passed: reported', knownBugFixedViolations(kb.html, 0), true],
-      ['totals line and tile count the table rows', modulesCountViolations(ev.html, ev.report!.total), false],
-      ['a totals line that counts module and type (8 for 4 rows)', modulesCountViolations(ev.html.replace(/(\d+ tests?, )\d+( modules?)/, '$18$2'), ev.report!.total), true],
+      ['the totals line (modules and rows) and the tile match the table', modulesCountViolations(ev.html, ev.report!.total), false],
+      ['a totals line whose module count is the row count (8 modules for 4 distinct, 8 rows)', modulesCountViolations(ev.html.replace(/(\d+ tests?, )\d+( modules?)/, '$18$2'), ev.report!.total), true],
       ['a Modules tile that disagrees with the rows', modulesCountViolations(ev.html.replace(/>4<\/div>(\s*<div class="tl"[^>]*>Modules)/, '>8</div>$1'), ev.report!.total), true],
       ['the tiers of a real email are in order', tierViolations(clean), false],
       ['Technical details above Module Analytics', tierViolations(clean.replace('id="section-module-analytics"', 'id="section-technical-details" id="section-module-analytics"')), true],

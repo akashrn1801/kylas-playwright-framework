@@ -76,17 +76,21 @@ function main(): void {
   check(JSON.stringify(buildPassRateSeries(mixed, cur).map((p) => p.buildNumber)) === JSON.stringify(['231', '100', '235']), 'item 3: sorted by run time, not by file position or build number across workflows; other branches left out');
 
   // ── item 4: module analytics ──
-  // ONE flat table, one row per module, UI and RBAC combined (the build #225 layout, 2026-11-26)
+  // ONE flat table, one row per module AND side ("Meetings (UI)", "Meetings (RBAC)"; the build #225 layout)
   const mtab = allModulesTable(html) ?? [];
-  const meetings = mtab.find((x) => x.name === 'Meetings');
   const mm = r.report.modules.filter((m) => m.name === 'Meetings');
-  const unstableMeetings = mm.reduce((n, m) => n + m.firstRun.failed + m.firstRun.flaky, 0);
-  const totalMeetings = mm.reduce((n, m) => n + m.total, 0);
-  check(meetings?.total === totalMeetings && meetings?.flaky === mm.reduce((n, m) => n + m.firstRun.flaky, 0) && meetings?.rerun === 1 && meetings?.fail === 1 && meetings?.trend.includes(`unstable this run: ${unstableMeetings} of ${totalMeetings}`) && /1 on rerun/.test(meetings?.trend ?? ''), `item 4: Meetings (UI + RBAC) says so in its row: ${totalMeetings} tests, "unstable this run: ${unstableMeetings} of ${totalMeetings}", "1 on rerun"`, JSON.stringify(meetings));
+  const meetingRows = mm.map((m) => ({ m, row: mtab.find((x) => x.name === `Meetings (${m.type})`) }));
+  const sideOk = meetingRows.every(({ m, row }) => {
+    const unstable = m.firstRun.failed + m.firstRun.flaky;
+    return row?.total === m.total && row?.flaky === m.firstRun.flaky && row?.rerun === m.passedOnlyOnRerun && row?.fail === m.failed && (unstable === 0 || (row?.trend ?? '').includes(`unstable this run: ${unstable} of ${m.total}`));
+  });
+  const meetingRerunRow = meetingRows.find(({ row }) => (row?.rerun ?? 0) > 0)?.row;
+  // the two sides add up to the facts of the real build (29 tests, 4 flaky, 1 passed only on the rerun, 1 failed in the end), and "1 on rerun" is on the side that has it
+  check(mm.length === 2 && sideOk && meetingRows.reduce((n, x) => n + (x.row?.total ?? 0), 0) === 29 && meetingRows.reduce((n, x) => n + (x.row?.flaky ?? 0), 0) === 4 && meetingRows.reduce((n, x) => n + (x.row?.rerun ?? 0), 0) === 1 && meetingRows.reduce((n, x) => n + (x.row?.fail ?? 0), 0) === 1 && /1 on rerun/.test(meetingRerunRow?.trend ?? ''), 'item 4: Meetings (UI) and Meetings (RBAC) each say their own numbers and "unstable this run: N of M"; together 29 tests, 4 flaky, 1 on rerun, 1 failed', JSON.stringify(meetingRows.map((x) => x.row)));
   check(!/– stable/.test(t) && !/stable \(\d+% unstable/.test(t) && !html.includes('>Unstable, last runs</th>'), 'item 4: no "– stable (N% unstable / last N)" badge and no second stability column');
-  check(mtab.length === 17 && new RegExp(`${r.report.total} tests, 17 modules`).test(t) && /\b17 Modules\b/.test(t) && !/passed every test first time/.test(t) && !html.includes('>Pass (final)</th>') && !html.includes('>Type</th>') && /worse than last run/.test(t), 'item 4 / E6: ONE table, 17 module rows (UI and RBAC combined), the totals line "943 tests, 17 modules" and the Modules tile 17, trend words, no Type column');
+  check(mtab.length === 34 && new RegExp(`${r.report.total} tests, 17 modules, 34 rows`).test(t) && /\b17 Modules\b/.test(t) && !/passed every test first time/.test(t) && !html.includes('>Pass (final)</th>') && !html.includes('>Type</th>') && /worse than last run/.test(t), 'item 4 / E6: ONE table, 34 rows (one per module and side), the totals line "943 tests, 17 modules, 34 rows" and the Modules tile 17, trend words, no Type column');
   check(moduleTableLayoutViolations(html).length === 0, 'item 4: the table equals the reference layout', moduleTableLayoutViolations(html).join('; '));
-  check(mtab.find((x) => x.name === 'Call-logs')?.skipped === 1 && /1 skipped/.test(mtab.find((x) => x.name === 'Call-logs')?.trend ?? ''), 'item 4: Call-logs shows "1 skipped" in its Trend');
+  check(mtab.find((x) => x.name === 'Call-logs (UI)')?.skipped === 1 && /1 skipped/.test(mtab.find((x) => x.name === 'Call-logs (UI)')?.trend ?? '') && (mtab.find((x) => x.name === 'Call-logs (RBAC)')?.skipped ?? 0) === 0, 'item 4: Call-logs (UI) shows "1 skipped" in its Trend and Call-logs (RBAC) none');
   // ── Final result rule (second amendment of ADR 0015, 2026-11-24): tiles, executive summary, modules, subject ──
   const tileText = (label: string): string => (t.match(new RegExp(`(\\d+) ${label}.{0,90}`)) ?? [])[0] ?? '';
   check(r.report.finalPassed === 940 && /^940 Passed 6 after a retry, 2 after the rerun/.test(tileText('Passed')), 'tiles: Passed 940 "6 after a retry, 2 after the rerun"', tileText('Passed'));

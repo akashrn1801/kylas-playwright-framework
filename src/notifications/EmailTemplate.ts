@@ -2,6 +2,7 @@ import { CapacityRow, CapacityView, buildCapacityView } from './AccountCapacity'
 import type { CapacityData } from '../modules/billing/capacity';
 import { RunTimes } from './RunTimes';
 import { ParsedReport, TestResult, deriveModuleFromFile } from './ReportParser';
+import { listSpecModules } from './SpecModules';
 import { SessionInfoEntry } from '../auth/sessionInfo';
 import {
   RunDelta,
@@ -1161,8 +1162,7 @@ ${aired}
         subtext: report.firstRun.flaky > 0 || report.recoveredOnRerun > 0 ? `passed on a retry (inside Passed)${report.recoveredOnRerun > 0 ? `; +${report.recoveredOnRerun} passed only on the rerun` : ''}` : undefined,
       },
       { value: this.formatDuration(report.duration), label: 'Duration' },
-      // one per module AND type: the same count as the rows of the Module Analytics table
-      // one per module name, UI and RBAC together: the same count as the rows of the Module Analytics table
+      // distinct module names (UI and RBAC together); the Module Analytics table has one row per module and side, its totals line says both counts
       { value: String(new Set(report.modules.map((m) => m.name)).size), label: 'Modules' },
       {
         value: String(report.totalRetries),
@@ -1570,11 +1570,13 @@ ${aired}
   // ===================== Module analytics (incl. Test Type Split caption) =====================
 
   /**
-   * Module Analytics, the layout of the reference email of build #225 with one change (2026-11-26): ONE flat table, ONE row per module (UI and RBAC
-   * summed, no Type column), alphabetical. Columns Module | Pass | Flaky | Fail | Progress | Retries | Trend, in that order (check:scenarios compares
-   * them with the reference). Pass = passed first time, Flaky = passed on a retry, Fail = failed in the end; a test that passed only on the rerun, a
-   * skipped test and a test the run did not select are said in the Trend text, so Pass + Flaky + Fail + those = the module's tests. A row with a flaky,
-   * failed or retried test is tinted (amber, red when something failed) and its Trend says "unstable this run: N of M".
+   * Module Analytics, the layout of the reference email of build #225: ONE flat table, ONE row per module AND side ("Leads (UI)", "Leads (RBAC)"; no Type
+   * column), sorted by module name and then UI before RBAC, so "Leads — Field Limits" rows stay next to "Leads". The rows come from the run report's
+   * `${type}:${name}` keys, the same keys history and the baseline use. Columns Module | Pass | Flaky | Fail | Progress | Retries | Trend, in that order
+   * (check:scenarios compares them with the reference). Pass = passed first time, Flaky = passed on a retry, Fail = failed in the end; a test that passed
+   * only on the rerun, a skipped test and a test the run did not select are said in the Trend text, so Pass + Flaky + Fail + those = the row's tests. A row
+   * with a flaky, failed or retried test is tinted (amber, red when something failed) and its Trend says "unstable this run: N of M". Login's spec lives in
+   * tests/ui/dashboard/, so its tests are counted in the "Dashboard (UI)" row (documented quirk of deriveModuleFromFile).
    */
   private buildModuleAnalytics(ctx: EmailContext): string {
     const { report } = ctx;
@@ -1582,58 +1584,81 @@ ${aired}
     const baseline = isIncompleteRun(ctx.shardCompleteness) || isScopedRun(ctx.shardCompleteness) ? null : ctx.suiteBaseline ?? null;
     const ROW_FAIL = '#FFF5F4';
     const ROW_RETRY = '#FFFCE8';
-    type Sum = { name: string; total: number; pass: number; flaky: number; rerun: number; failed: number; failedFirst: number; skipped: number; retries: number; sides: string[] };
-    const byName = new Map<string, Sum>();
-    for (const m of report.modules) {
-      const e = byName.get(m.name) ?? { name: m.name, total: 0, pass: 0, flaky: 0, rerun: 0, failed: 0, failedFirst: 0, skipped: 0, retries: 0, sides: [] };
-      e.total += m.total; e.pass += m.firstRun.passed; e.flaky += m.firstRun.flaky; e.rerun += m.passedOnlyOnRerun; e.failed += m.failed; e.failedFirst += m.firstRun.failed;
-      e.skipped += m.skipped; e.retries += m.totalRetries; e.sides.push(m.type);
-      byName.set(m.name, e);
-    }
-    const mods = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
-    const rows = mods
-      .map((m) => {
-        const share = m.total > 0 ? Math.round((m.pass / m.total) * 100) : 0;
-        const barColor = m.failed > 0 ? FAIL : m.flaky + m.rerun > 0 ? WARN : SUCCESS;
-        const tint = m.failed > 0 ? ROW_FAIL : m.flaky > 0 || m.rerun > 0 || m.retries > 0 ? ROW_RETRY : '';
-        const bg = tint ? `background:${tint};` : '';
-        // the trend of the module: worse when either side is worse, better when one is better and none worse
-        const dirs = m.sides.map((t) => trendByKey.get(`${t}:${m.name}`)?.direction);
-        const known = dirs.some((d) => d !== undefined);
-        const trendGlyph = !ctx.hasHistoryEverExisted
-          ? `<span style="color:${MUTED};font-size:10px;">no history yet</span>`
-          : !known
-            ? `<span style="color:${MUTED};font-size:10px;">new module</span>`
-            : dirs.includes('worsening')
-              ? `<span style="color:${FAIL};font-size:10px;">▼ worse than last run</span>`
-              : dirs.includes('improving')
-                ? `<span style="color:${SUCCESS};font-size:10px;">▲ better than last run</span>`
-                : `<span style="color:${MUTED};font-size:10px;">same</span>`;
-        const unstable = m.failedFirst + m.flaky;
-        const full = m.sides.reduce((n, t) => n + (baseline?.[`${t}:${m.name}`] ?? 0), 0);
-        const notSelected = baseline ? Math.max(0, full - m.total) : 0;
-        const extras = [m.rerun > 0 ? `${m.rerun} on rerun` : '', m.skipped > 0 ? `${m.skipped} skipped` : '', notSelected > 0 ? `${notSelected} of ${m.total + notSelected} not selected` : ''].filter(Boolean);
-        const trendCell =
-          trendGlyph +
-          (unstable > 0 ? `<div style="font-size:10px;font-weight:700;color:${m.failedFirst > 0 ? FAIL : WARN};margin-top:2px;">unstable this run: ${unstable} of ${m.total}</div>` : '') +
-          (extras.length > 0 ? `<div style="font-size:10px;color:${MUTED};margin-top:2px;">${extras.join(', ')}</div>` : '');
-        const flakyCell = m.flaky > 0 ? `<a href="#section-flaky-tests" style="color:${WARN};text-decoration:none;">${m.flaky}</a>` : '0';
-        // a tinted row keeps a border colour of its own: compactStyles()'s zebra rule matches the plain one and would paint over the tint
-        return `<tr style="border-bottom:1px solid ${tint ? '#EAEEF2' : CANVAS_TINT};${bg}">
-        <td style="padding:8px;font-size:12px;color:${INK};font-weight:500;">${this.esc(m.name)}</td>
-        <td style="padding:8px;text-align:center;font-size:12px;color:${SUCCESS};font-weight:700;">${m.pass}</td>
-        <td style="padding:8px;text-align:center;font-size:12px;color:${m.flaky > 0 ? WARN : MUTED};font-weight:${m.flaky > 0 ? '700' : '400'};">${flakyCell}</td>
-        <td style="padding:8px;text-align:center;font-size:12px;color:${m.failed > 0 ? FAIL : MUTED};font-weight:${m.failed > 0 ? '700' : '400'};">${m.failed}</td>
+    const SIDE_ORDER: Record<string, number> = { UI: 0, RBAC: 1 };
+    const byRow = (a: { name: string; side: string }, b: { name: string; side: string }): number =>
+      a.name.localeCompare(b.name) || (SIDE_ORDER[a.side] ?? 2) - (SIDE_ORDER[b.side] ?? 2);
+    const ranKeys = new Set(report.modules.map((m) => `${m.type}:${m.name}`));
+    const moduleNames = new Set(report.modules.map((m) => m.name));
+    // Module sides whose spec files exist on the disk but that have no test in this run (2026-12-08): a muted row each, so a stage, folder or side that did
+    // not run is visible. Only on a run known to be complete and unscoped (a shard-completeness file says so; unknown is not complete) with a baseline
+    // (`baseline` is null otherwise) that ran something. The names and sides come from the spec files read now, never from a list.
+    const notInRun =
+      baseline && ctx.shardCompleteness && report.modules.length > 0
+        ? listSpecModules().flatMap((s) => s.sides.filter((side) => !ranKeys.has(`${side}:${s.name}`)).map((side) => ({ name: s.name, side })))
+        : [];
+    const absentRow = (r: { name: string; side: string }): { name: string; side: string; html: string } => ({
+      ...r,
+      html: `<tr style="border-bottom:1px solid ${CANVAS_TINT};">
+        <td style="padding:8px;font-size:12px;color:${MUTED};font-weight:500;">${this.esc(`${r.name} (${r.side})`)}</td>
+        <td style="padding:8px;text-align:center;font-size:12px;color:${MUTED};font-weight:400;">–</td>
+        <td style="padding:8px;text-align:center;font-size:12px;color:${MUTED};font-weight:400;">–</td>
+        <td style="padding:8px;text-align:center;font-size:12px;color:${MUTED};font-weight:400;">–</td>
+        <td class="mp" style="padding:8px;width:70px;"><div style="background:${CANVAS_TINT};border-radius:4px;height:6px;"></div></td>
+        <td style="padding:8px;text-align:center;font-size:12px;color:${MUTED};">–</td>
+        <td style="padding:8px;text-align:center;"><span style="color:${MUTED};font-size:10px;">not in this run</span></td>
+      </tr>`.replace(/>\s+</g, '><'),
+    });
+    const ranRows = report.modules.map((m) => {
+      const pass = m.firstRun.passed;
+      const flaky = m.firstRun.flaky;
+      const rerun = m.passedOnlyOnRerun;
+      const failed = m.failed;
+      const failedFirst = m.firstRun.failed;
+      const share = m.total > 0 ? Math.round((pass / m.total) * 100) : 0;
+      const barColor = failed > 0 ? FAIL : flaky + rerun > 0 ? WARN : SUCCESS;
+      const tint = failed > 0 ? ROW_FAIL : flaky > 0 || rerun > 0 || m.totalRetries > 0 ? ROW_RETRY : '';
+      const bg = tint ? `background:${tint};` : '';
+      const dir = trendByKey.get(`${m.type}:${m.name}`)?.direction;
+      const trendGlyph = !ctx.hasHistoryEverExisted
+        ? `<span style="color:${MUTED};font-size:10px;">no history</span>`
+        : dir === undefined
+          ? `<span style="color:${MUTED};font-size:10px;">new module</span>`
+          : dir === 'worsening'
+            ? `<span style="color:${FAIL};font-size:10px;">▼ worse than last run</span>`
+            : dir === 'improving'
+              ? `<span style="color:${SUCCESS};font-size:10px;">▲ better than last run</span>`
+              : `<span style="color:${MUTED};font-size:10px;">same</span>`;
+      const unstable = failedFirst + flaky;
+      const full = baseline?.[`${m.type}:${m.name}`] ?? 0;
+      const notSelected = baseline ? Math.max(0, full - m.total) : 0;
+      const extras = [rerun > 0 ? `${rerun} on rerun` : '', m.skipped > 0 ? `${m.skipped} skipped` : '', notSelected > 0 ? `${notSelected} of ${m.total + notSelected} not selected` : ''].filter(Boolean);
+      const trendCell =
+        trendGlyph +
+        (unstable > 0 ? `<div style="font-size:10px;font-weight:700;color:${failedFirst > 0 ? FAIL : WARN};margin-top:2px;">unstable this run: ${unstable} of ${m.total}</div>` : '') +
+        (extras.length > 0 ? `<div style="font-size:10px;color:${MUTED};margin-top:2px;">${extras.join(', ')}</div>` : '');
+      const flakyCell = flaky > 0 ? `<a href="#section-flaky-tests" style="color:${WARN};text-decoration:none;">${flaky}</a>` : '0';
+      // a tinted row keeps a border colour of its own: compactStyles()'s zebra rule matches the plain one and would paint over the tint
+      const html = `<tr style="border-bottom:1px solid ${tint ? '#EAEEF2' : CANVAS_TINT};${bg}">
+        <td style="padding:8px;font-size:12px;color:${INK};font-weight:500;">${this.esc(`${m.name} (${m.type})`)}</td>
+        <td style="padding:8px;text-align:center;font-size:12px;color:${SUCCESS};font-weight:700;">${pass}</td>
+        <td style="padding:8px;text-align:center;font-size:12px;color:${flaky > 0 ? WARN : MUTED};font-weight:${flaky > 0 ? '700' : '400'};">${flakyCell}</td>
+        <td style="padding:8px;text-align:center;font-size:12px;color:${failed > 0 ? FAIL : MUTED};font-weight:${failed > 0 ? '700' : '400'};">${failed}</td>
         <td class="mp" style="padding:8px;width:70px;"><div style="background:${CANVAS_TINT};border-radius:4px;height:6px;"><div style="background:${barColor};width:${share}%;height:6px;border-radius:4px;"></div></div></td>
-        <td style="padding:8px;text-align:center;font-size:12px;color:${m.retries === 0 ? MUTED : WARN};${m.retries === 0 ? '' : 'font-weight:700;'}">${m.retries === 0 ? '–' : m.retries}</td>
+        <td style="padding:8px;text-align:center;font-size:12px;color:${m.totalRetries === 0 ? MUTED : WARN};${m.totalRetries === 0 ? '' : 'font-weight:700;'}">${m.totalRetries === 0 ? '–' : m.totalRetries}</td>
         <td style="padding:8px;text-align:center;">${trendCell}</td>
       </tr>`.replace(/>\s+</g, '><');
-      })
+      return { name: m.name, side: m.type as string, html };
+    });
+    const rows = [...ranRows, ...notInRun.map(absentRow)]
+      .sort(byRow)
+      .map((r) => r.html)
       .join('');
+    // M counts distinct module names, R the rows that ran (one per module and side); rows for sides that did not run are counted apart
+    const totalsLine = `${pluralize(report.total, 'test')}, ${pluralize(moduleNames.size, 'module')}, ${pluralize(report.modules.length, 'row')}${notInRun.length > 0 ? `, ${notInRun.length} not in this run` : ''}`;
     return `
 <tr><td id="section-module-analytics" style="padding:8px 28px;">
   <div style="font-size:10.5px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:${MUTED};margin-bottom:4px;">Module Analytics</div>
-  <div style="font-size:11px;color:${SLATE};margin-bottom:8px;">${pluralize(report.total, 'test')}, ${pluralize(byName.size, 'module')}</div>
+  <div style="font-size:11px;color:${SLATE};margin-bottom:8px;">${totalsLine}</div>
   ${this.buildDevEquivalentRunNote(ctx.suiteDrift)}
   <table id="all-modules" class="am" role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">
     <tr style="background:${CANVAS_TINT};">
@@ -1698,24 +1723,28 @@ ${aired}
     const { report } = ctx;
     const modulesWithTests = report.modules.filter((m) => m.slowestTests.length > 0);
     if (modulesWithTests.length === 0) return '';
-    const sortedModules = [...modulesWithTests]
-      .sort((a, b) => (b.slowestTests[0]?.duration ?? 0) - (a.slowestTests[0]?.duration ?? 0)); // every module (main's email lists them all; the 5-module cap is gone, E7)
+    // ONE block per module name covering both sides (2026-12-08): the module's three slowest tests across its UI and RBAC sides, each labelled with its side in
+    // plain text (a styled label per test costs more than the merged headers save). Per-side top 3 lists measured 97.4 KiB on build #235's shape with today's
+    // 39 rows; the three slowest per module 92 KiB (target 95). The blocks are ordered by the module's worst test, longest first. Every module is listed (E7).
+    const MODULE_SLOWEST_TOP_N = 3;
+    type SideTest = { side: string; t: TestResult };
+    const byModule = new Map<string, SideTest[]>();
+    for (const m of modulesWithTests) {
+      const list = byModule.get(m.name) ?? [];
+      for (const t of m.slowestTests) list.push({ side: m.type, t });
+      byModule.set(m.name, list);
+    }
+    const sortedModules = [...byModule.entries()].sort(([, a], [, b]) => Math.max(...b.map((x) => x.t.duration)) - Math.max(...a.map((x) => x.t.duration)));
     const moduleBlocks = sortedModules
-      .map((m) => {
-        const typeStyle =
-          m.type === 'UI'
-            ? `background:#EFF3FE;color:${ACCENT};`
-            : m.type === 'RBAC'
-              ? `background:${SUCCESS_BG};color:${SUCCESS};`
-              : `background:${CANVAS_TINT};color:${SLATE};`;
-        const rows = m.slowestTests
-          .map((t: TestResult) => `<tr><td style="padding:3px 0 3px 12px;">${this.esc(this.truncate(normalizeTestTitle(t.title), 60))}</td><td style="text-align:right;color:${SLATE};font-weight:600;white-space:nowrap;font-family:${MONO_FONT};">${this.formatDuration(t.duration)}</td></tr>`)
+      .map(([name, all]) => {
+        const tests = [...all].sort((a, b) => b.t.duration - a.t.duration).slice(0, MODULE_SLOWEST_TOP_N);
+        const rows = tests
+          .map(({ side, t }) => `<tr><td style="padding:3px 0 3px 12px;">${side}: ${this.esc(this.truncate(normalizeTestTitle(t.title), 60))}</td><td style="text-align:right;color:${SLATE};font-weight:600;white-space:nowrap;font-family:${MONO_FONT};">${this.formatDuration(t.duration)}</td></tr>`)
           .join('');
         return `
       <tr>
         <td style="padding:10px 0 4px;" colspan="2">
-          <span style="font-size:12px;font-weight:700;color:${INK};">${this.esc(m.name)}</span>
-          <span style="${typeStyle}padding:1px 5px;border-radius:4px;font-size:9px;font-weight:700;margin-left:6px;">${m.type}</span>
+          <span style="font-size:12px;font-weight:700;color:${INK};">${this.esc(name)}</span>
         </td>
       </tr>
       ${rows}`;
@@ -1725,7 +1754,7 @@ ${aired}
 <tr><td style="padding:8px 28px;">
   <div style="border:1px solid ${BORDER};border-radius:6px;padding:16px;">
     <div style="font-size:10.5px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:${MUTED};margin-bottom:2px;">Slowest Tests by Module (every module, top 3 each)</div>
-    <div style="font-size:11px;color:${SLATE};margin-bottom:8px;">Each module's own worst; full lists in the HTML report</div>
+    <div style="font-size:11px;color:${SLATE};margin-bottom:8px;">Each module's three slowest tests, either side (UI / RBAC); full lists in the HTML report</div>
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="font-size:12px;color:${INK};">${moduleBlocks}</table>
   </div>
 </td></tr>`;
