@@ -1492,6 +1492,7 @@ test.describe('Leads RBAC', () => {
 
       await leadsPage.selectLeadRow(created.id);
       await leadsPage.assertSelectedLeadCount(1);
+      await leadsPage.assertBarIsReadOnLeadsList();
       await leadsPage.assertBulkActions(['Email', 'Update', 'Whatsapp', 'Run Campaign', 'Export', 'Delete']);
       await leadsPage.deselectLeadRow(created.id);
       await leadsPage.assertBulkBarHidden();

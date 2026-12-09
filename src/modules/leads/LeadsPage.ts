@@ -3570,6 +3570,16 @@ export class LeadsPage extends BasePage {
     await this.assertBulkBarExact(this.bulkActionBar(), expected, 'Bulk action bar buttons');
   }
 
+  // WHY (sandbox 6f13e59): the bar was once read on a page that was not the Leads list. Read right before the bar assertion, a wrong page names
+  // itself ("on /sales/deals/list, not Leads") instead of showing up as a missing "Run Campaign". Reads only: no wait, no retry, no recovery.
+  async assertBarIsReadOnLeadsList(): Promise<void> {
+    const { path, heading } = await this.describeCurrentPage();
+    if (!path.startsWith('/sales/leads/list')) {
+      throw new Error(`The bulk bar is about to be read on ${path} (heading "${heading}"), not on the Leads list`);
+    }
+    logger.info(`The bulk bar is read on ${path} (heading "${heading}")`);
+  }
+
   async assertBulkBarHidden(): Promise<void> {
     await this.withSessionExpiryRecovery(() =>
       expect(this.bulkActionButton('Export')).toBeHidden({ timeout: config.timeouts.expect })

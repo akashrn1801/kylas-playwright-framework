@@ -1958,18 +1958,37 @@ export class BasePage {
     logger.success(`${description} menu matches`);
   }
 
+  // WHY (sandbox 6f13e59, Leads bulk bar): the bar read "Email, Update, Whatsapp, Export, Delete" for 10 s on both attempts, which is exactly the
+  // Deals bar. When a bar or menu assertion fails, the first question is which page it was read on, so the failure names the path and the
+  // heading(s). Reading them changes no behaviour: no wait, no retry, no recovery.
+  protected async describeCurrentPage(): Promise<{ path: string; heading: string }> {
+    const path = new URL(this.page.url()).pathname;
+    const heading = await this.page
+      .locator('h1')
+      .allInnerTexts()
+      .then((texts) => texts.map((text) => text.trim()).filter((text) => text && text !== 'Kylas').join(' | '))
+      .catch(() => 'heading not readable');
+    return { path, heading };
+  }
+
   async assertBulkBarExact(bar: Locator, expected: string[], description: string): Promise<void> {
     logger.info(`Asserting ${description} equals: ${expected.join(', ')}`);
-    // WHY visible first: a bar that is absent or hidden reads as no buttons, which would satisfy an empty expectation
-    await this.withSessionExpiryRecovery(() => expect(bar, `${description}: the bar`).toBeVisible({ timeout: config.timeouts.expect }));
-    await this.withSessionExpiryRecovery(() =>
-      expect
-        .poll(async () => (await bar.locator('button').allInnerTexts()).map((text) => text.trim()), {
-          timeout: config.timeouts.expect,
-          message: description,
-        })
-        .toEqual(expected)
-    );
+    try {
+      // WHY visible first: a bar that is absent or hidden reads as no buttons, which would satisfy an empty expectation
+      await this.withSessionExpiryRecovery(() => expect(bar, `${description}: the bar`).toBeVisible({ timeout: config.timeouts.expect }));
+      await this.withSessionExpiryRecovery(() =>
+        expect
+          .poll(async () => (await bar.locator('button').allInnerTexts()).map((text) => text.trim()), {
+            timeout: config.timeouts.expect,
+            message: description,
+          })
+          .toEqual(expected)
+      );
+    } catch (error) {
+      const original = error instanceof Error ? error : new Error(String(error));
+      const where = await this.describeCurrentPage().catch(() => ({ path: 'unknown', heading: 'unknown' }));
+      throw new Error(`${original.message}\n  ${description} were read on ${where.path}, heading "${where.heading}"`, { cause: original });
+    }
   }
 
   // WHY a click at the checkbox's own position (staging 2026-12-08, Tasks and Companies): the visible box is a 15 x 15 pseudo-element at the
