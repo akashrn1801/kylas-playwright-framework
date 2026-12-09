@@ -1,5 +1,5 @@
 import { test, expect } from '../../../src/fixtures/index';
-import { TasksPage } from '../../../src/modules/tasks/TasksPage';
+import { TasksPage, TASK_ROW_MENU, TASK_SMART_LISTS } from '../../../src/modules/tasks/TasksPage';
 import { logger } from '../../../src/utils/logger';
 import { config } from '../../../config/config';
 import {
@@ -482,5 +482,131 @@ test.describe('Tasks', () => {
     await expect(adminPage.getByText(newDescription)).toBeVisible({ timeout: 10000 });
 
     logger.success('TC26 passed');
+  });
+
+  // ── TK27 ───────────────────────────────────────────────────────────────────
+  // WHAT: deleting a task from its row menu asks for confirmation, answers DELETE /v1/tasks/<id> 200 and the task is gone.
+  // HOW: its own fresh task; "gone" = its `?id=` list is empty once the search has answered (assertTaskDeleted).
+  test('@regression admin should delete a task through the row menu and find it gone', async ({ adminPage }) => {
+    test.setTimeout(480000);
+
+    const tasksPage = new TasksPage(adminPage);
+    const taskData = generateTaskData();
+
+    await tasksPage.goToTasksList();
+    const taskId = await tasksPage.createDetailedTask(taskData);
+    expect(taskId, 'The new task id must be captured').not.toBeNull();
+    await tasksPage.assertTaskCreated(taskData, taskId);
+
+    await tasksPage.deleteTask(taskId!);
+    await tasksPage.assertTaskDeleted(taskId!);
+
+    logger.success('TK27 passed');
+  });
+
+  // ── TK28 ───────────────────────────────────────────────────────────────────
+  // WHAT: an open task's row menu lists all six actions and the bulk bar offers Update and Export; once completed the menu
+  //   loses "Mark as Completed".
+  test('@regression admin should see the row menu and bulk bar of an open task and the menu of a completed one', async ({ adminPage }) => {
+    test.setTimeout(480000);
+
+    const tasksPage = new TasksPage(adminPage);
+    const taskData = generateTaskData();
+
+    await tasksPage.goToTasksList();
+    const taskId = await tasksPage.createDetailedTask(taskData);
+    await tasksPage.assertTaskCreated(taskData, taskId);
+
+    await tasksPage.assertRowMenu(taskId!, TASK_ROW_MENU.open);
+    await tasksPage.assertBulkBar(taskId!, ['Update', 'Export']);
+
+    await tasksPage.markAsCompletedViaEllipsis(taskId!);
+    // WHY: a completed task may leave the default list, so the row is reopened by its id
+    await tasksPage.searchTaskById(taskId!);
+    await tasksPage.assertRowMenu(taskId!, TASK_ROW_MENU.completed);
+
+    logger.success('TK28 passed');
+  });
+
+  // ── TK29 ───────────────────────────────────────────────────────────────────
+  // WHAT: Internals keeps Original Due Date at the creation due date after Change Due Date, and Completed At is empty while the
+  //   task is open and set once it is completed.
+  test('@regression admin should see Original Due Date kept and Completed At set in the Internals tab', async ({ adminPage }) => {
+    test.setTimeout(480000);
+
+    const tasksPage = new TasksPage(adminPage);
+    const taskData = generateTaskData();
+
+    await tasksPage.goToTasksList();
+    const taskId = await tasksPage.createDetailedTask(taskData);
+    await tasksPage.assertTaskCreated(taskData, taskId);
+
+    await tasksPage.openTaskInDetailPanel(taskData.name, taskId);
+    const dueDateAtCreate = await tasksPage.readTaskDetailField('dueDate');
+
+    await tasksPage.changeDueDateViaEllipsis(taskId!, 5);
+    await tasksPage.searchTaskById(taskId!);
+    await tasksPage.openTaskInDetailPanel(taskData.name, taskId);
+    expect(await tasksPage.readTaskDetailField('dueDate'), 'The due date should have moved').not.toBe(dueDateAtCreate);
+    await tasksPage.openTaskInternalsTab();
+    expect(await tasksPage.readTaskDetailField('originalDueDate'), 'Original Due Date keeps the creation due date').toBe(dueDateAtCreate);
+    expect(await tasksPage.readTaskDetailField('completedAt'), 'Completed At is empty while the task is open').toBe('-');
+
+    await tasksPage.markTaskAsComplete(taskId);
+    await tasksPage.searchTaskById(taskId!);
+    await tasksPage.openTaskInDetailPanel(taskData.name, taskId);
+    await tasksPage.openTaskInternalsTab();
+    expect(await tasksPage.readTaskDetailField('completedAt'), 'Completed At is set once the task is completed').not.toBe('-');
+
+    logger.success('TK29 passed');
+  });
+
+  // ── TK30 ───────────────────────────────────────────────────────────────────
+  // WHAT: the Detailed Task form refuses a save with only a Name: Status shows its required message (inline and in the footer summary),
+  //   Type shows none (it is not required), no POST /v1/tasks is sent and no task is created.
+  test('@regression admin should see the required message for Status on a Detailed Task with only a name', async ({ adminPage }) => {
+    test.setTimeout(480000);
+
+    const tasksPage = new TasksPage(adminPage);
+    const taskData = generateTaskData();
+
+    await tasksPage.goToTasksList();
+    const { inline, summary, postsSent } = await tasksPage.readRequiredFieldMessagesWithNameOnly(taskData.name);
+
+    expect(inline, 'Only Status is flagged inline').toEqual([{ field: 'Status', message: 'This is a required field' }]);
+    expect(summary, 'The footer summary').toEqual(['Status is a required field']);
+    expect(postsSent, 'No create request may be sent for an invalid form').toBe(0);
+
+    logger.success('TK30 passed');
+  });
+
+  // ── TK31 ───────────────────────────────────────────────────────────────────
+  // WHAT: the list searches page=0, size=10, sort=dueDate,asc; each smartlist answers a search and becomes the only active one; the Filters
+  //   panel shows the default "Created At = Current Month".
+  // HOW: the request's query and the buttons' state are read, never the number of tasks (live data). The app keeps the last smartlist per user
+  //   (staging 2026-12-08), so the test starts by selecting "My Tasks" and always restores it, whatever happens.
+  test('@regression admin should see the smartlists, search query and default filters of the tasks list', async ({ adminPage }) => {
+    test.setTimeout(480000);
+
+    const tasksPage = new TasksPage(adminPage);
+
+    const query = await tasksPage.readDefaultListSearchQuery();
+    expect(query, 'The default list search').toEqual({ page: '0', size: '10', sort: 'dueDate,asc' });
+
+    try {
+      await tasksPage.selectSmartList(TASK_SMART_LISTS[0]);
+      await tasksPage.assertActiveSmartList(TASK_SMART_LISTS[0]);
+      await tasksPage.assertDefaultFiltersPanel();
+
+      for (const label of TASK_SMART_LISTS.slice(1)) {
+        await tasksPage.selectSmartList(label);
+        await tasksPage.assertActiveSmartList(label);
+      }
+    } finally {
+      await tasksPage.selectSmartList(TASK_SMART_LISTS[0]);
+    }
+    await tasksPage.assertActiveSmartList(TASK_SMART_LISTS[0]);
+
+    logger.success('TK31 passed');
   });
 });

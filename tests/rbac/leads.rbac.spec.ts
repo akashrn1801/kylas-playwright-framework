@@ -1,7 +1,7 @@
 import { test, expect } from '../../src/fixtures/index';
 import type { LeadCleanup, ShareRuleCleanup } from '../../src/fixtures/index';
 import { safeWaitForURL } from '../../src/utils/navigation';
-import { LeadsPage } from '../../src/modules/leads/LeadsPage';
+import { LeadsPage, LEAD_READ_ONLY_SHARE } from '../../src/modules/leads/LeadsPage';
 import { ContactsPage } from '../../src/modules/contacts/ContactsPage';
 import { CompaniesPage } from '../../src/modules/companies/CompaniesPage';
 import {
@@ -266,13 +266,12 @@ async function shareNewLeadWithRestricted(
   return { leadId: lead.id, leadName, ruleId: rules[0].id, adminApi, restrictedApi, ruleApi };
 }
 
-// Admin: finds the lead's rule on the Share Data page by filter, opens it, and returns the page
-async function openLeadRuleOnShareDataPage(adminPage: PageArg, leadName: string): Promise<ShareRulesPage> {
+// Admin: finds the lead's rule on the Share Data page by filter, checks its id is the rule the share created, opens it, and returns the page
+async function openLeadRuleOnShareDataPage(adminPage: PageArg, leadName: string, expectedRuleId: number): Promise<ShareRulesPage> {
   const rulesPage = new ShareRulesPage(adminPage);
-  await rulesPage.goToShareRulesList();
-  await rulesPage.filterByRecord('LEAD', leadName);
-  await rulesPage.assertSingleRuleListedFor('LEAD', leadName);
-  await rulesPage.openListedRule();
+  const listedRuleId = await rulesPage.findRuleIdForRecord('LEAD', leadName);
+  expect(listedRuleId, 'The rule id read from the Share Data list row').toBe(expectedRuleId);
+  await rulesPage.openRuleById(listedRuleId);
   return rulesPage;
 }
 
@@ -327,7 +326,11 @@ test.describe('Leads RBAC', () => {
 
   // ── L10 ───────────────────────────────────────────────────
 
-  test('@regression admin shares lead Read only restricted user sees only Clone in ellipsis not Delete Share Reassign Convert', async ({
+  // WHY one test for the read-only share (merged with the old L14, "no productivity icons"): both need the same shared lead. The exact
+  // sets were read live on staging (2026-12-08): the detail menu offers Clone and Trigger Sequence (so "only Clone" overclaimed); the list
+  // row offers Open in new tab, Clone, Trigger Sequence and Send WA Message; the bulk bar Email, Whatsapp, Run Campaign and Export.
+  // The API half of the read-only rights is L77/L80/L79 (SD-32157 notes, SD-32158 tasks).
+  test('@regression admin shares lead Read only restricted user sees the exact read-only menus and no productivity icons', async ({
     adminPage,
     restrictedPage,
   }) => {
@@ -343,13 +346,13 @@ test.describe('Leads RBAC', () => {
     await adminLeadsPage.shareLead(restrictedUserName, []);
     await restrictedLeadsPage.navigateTo(`${config.appUrl}/sales/leads/details/${leadId}`);
     await safeWaitForURL(restrictedPage, /leads\/details\//, config.timeouts.navigation);
-    // WHY the positive check first: the title says "only Clone", so Clone must really be offered —
-    // and a visible Clone proves the menu has rendered before the absent options are checked
-    await restrictedLeadsPage.assertEllipsisOptionVisible('Clone');
-    await restrictedLeadsPage.assertEllipsisOptionNotVisible('Delete');
-    await restrictedLeadsPage.assertEllipsisOptionNotVisible('Share');
-    await restrictedLeadsPage.assertEllipsisOptionNotVisible('Reassign');
-    await restrictedLeadsPage.assertEllipsisOptionNotVisible('Convert');
+    // WHY the menu first: its items prove the detail page has rendered, which "icon not visible" cannot (it passes on an empty page)
+    await restrictedLeadsPage.assertEllipsisOptions(LEAD_READ_ONLY_SHARE.detailMenu);
+    await restrictedLeadsPage.assertRightPanelIconNotVisible('Notes');
+    await restrictedLeadsPage.assertRightPanelIconNotVisible('Tasks');
+    await restrictedLeadsPage.assertRightPanelIconNotVisible('Meetings');
+    await restrictedLeadsPage.assertRightPanelIconNotVisible('Call Logs');
+    await restrictedLeadsPage.assertRowMenuAndBulkBar(leadData.firstName, leadId!, LEAD_READ_ONLY_SHARE.rowMenu, LEAD_READ_ONLY_SHARE.bulkBar);
     logger.success('L10 passed');
   });
 
@@ -435,38 +438,6 @@ test.describe('Leads RBAC', () => {
     await expect(taskLocator).toBeVisible({ timeout: 10000 });
     logger.success(`Task verified in list: ${taskData.name}`);
     logger.success('L13 passed');
-  });
-
-  // ── L14 ───────────────────────────────────────────────────
-
-  test('@regression admin shares lead Read only with restricted user and restricted sees lead but no productivity icons', async ({
-    adminPage,
-    restrictedPage,
-  }) => {
-    test.setTimeout(480000);
-    const adminLeadsPage = new LeadsPage(adminPage);
-    const restrictedLeadsPage = new LeadsPage(restrictedPage);
-    const leadData = generateSharedLeadData();
-    await adminLeadsPage.goToLeadsList();
-    const leadId = await adminLeadsPage.createLead(leadData);
-    expect(leadId).not.toBeNull();
-    await adminLeadsPage.searchAndOpenLead(leadData.firstName, leadId ?? undefined);
-    const restrictedUserName = await adminLeadsPage.getLoggedInUserName('restricted');
-    // WHY: Share with Read only — no extra permissions
-    await adminLeadsPage.shareLead(restrictedUserName, []);
-    // WHY: Restricted user navigates to shared lead via ID
-    await restrictedLeadsPage.navigateTo(`${config.appUrl}/sales/leads/details/${leadId}`);
-    await safeWaitForURL(restrictedPage, /leads\/details\//, config.timeouts.navigation);
-    // WHY the positive anchor: "icon not visible" passes instantly when nothing has rendered yet, so
-    // first prove the lead detail page is rendered (Clone is offered to a read-only share)
-    await restrictedLeadsPage.assertEllipsisOptionVisible('Clone');
-    // UI half: L14 (passes). API half: L77/L80/L79 (SD-32157 notes, SD-32158 tasks).
-    // WHY: Read only — productivity icons should NOT be visible
-    await restrictedLeadsPage.assertRightPanelIconNotVisible('Notes');
-    await restrictedLeadsPage.assertRightPanelIconNotVisible('Tasks');
-    await restrictedLeadsPage.assertRightPanelIconNotVisible('Meetings');
-    await restrictedLeadsPage.assertRightPanelIconNotVisible('Call Logs');
-    logger.success('L14 passed');
   });
 
   // ── L16 ───────────────────────────────────────────────────
@@ -1562,7 +1533,7 @@ test.describe('Leads RBAC', () => {
       // before: the rule grants Update, Note and Task
       await waitForRestrictedRights(restrictedPage, shared.leadId, permissionSet(['update', 'note', 'task']));
 
-      const rulesPage = await openLeadRuleOnShareDataPage(adminPage, shared.leadName);
+      const rulesPage = await openLeadRuleOnShareDataPage(adminPage, shared.leadName, shared.ruleId);
       expect(await rulesPage.getPermissionStates()).toMatchObject({ update: true, note: true, task: true, meeting: false });
       await rulesPage.setPermission('update', false);
       await rulesPage.saveRule();
@@ -1607,7 +1578,7 @@ test.describe('Leads RBAC', () => {
     try {
       await waitForRestrictedRights(restrictedPage, shared.leadId, permissionSet(['note']));
 
-      const rulesPage = await openLeadRuleOnShareDataPage(adminPage, shared.leadName);
+      const rulesPage = await openLeadRuleOnShareDataPage(adminPage, shared.leadName, shared.ruleId);
       expect(await rulesPage.getPermissionStates()).toMatchObject({ note: true, task: false });
       await rulesPage.setPermission('task', true);
       await rulesPage.saveRule();
@@ -1651,7 +1622,7 @@ test.describe('Leads RBAC', () => {
     try {
       await waitForRestrictedRights(restrictedPage, shared.leadId, permissionSet(['update', 'note']));
 
-      const rulesPage = await openLeadRuleOnShareDataPage(adminPage, shared.leadName);
+      const rulesPage = await openLeadRuleOnShareDataPage(adminPage, shared.leadName, shared.ruleId);
       expect(await rulesPage.getPermissionStates()).toMatchObject({ update: true, note: true, meeting: false });
       await rulesPage.setPermission('update', false);
       await rulesPage.setPermission('meeting', true);
@@ -1697,7 +1668,7 @@ test.describe('Leads RBAC', () => {
     try {
       await waitForRestrictedRights(restrictedPage, shared.leadId, permissionSet(['update', 'note']));
 
-      const rulesPage = await openLeadRuleOnShareDataPage(adminPage, shared.leadName);
+      const rulesPage = await openLeadRuleOnShareDataPage(adminPage, shared.leadName, shared.ruleId);
       await rulesPage.deleteRule();
 
       // The restricted user's own read of the lead is the real access check

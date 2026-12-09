@@ -1,7 +1,7 @@
 # ADR 0019 — Capacity gate: read the account's limits once before any test, stop at 0 records left
 
 > **Purpose:** Records why the run reads `GET /v1/tenants/usage` in `globalSetup`, what stops a run and what only warns, and why the plan and the records pool are judged as they are.
-> **Read when:** Changing `src/modules/billing/capacity.ts`, the gate's call in `src/auth/globalSetup.ts`, or the "Account capacity" figures in the run email.
+> **Read when:** Changing `src/modules/setup/billing/capacity.ts`, the gate's call in `src/auth/globalSetup.ts`, or the "Account capacity" figures in the run email.
 > **Size budget:** 8k chars (hard cap 60k)
 > **Last verified:** 2026-11-26 @ 3c48a02
 
@@ -27,7 +27,7 @@ Before any test, `globalSetup` makes ONE read-only `GET /v1/tenants/usage` as ad
 
 ## Billing figures lag creates (amendment 2026-11-26)
 - Kylas counts a **delete** in the billing record count at once but a **create** only at its nightly refresh, so post minus pre of `GET /v1/tenants/usage` shows deletions only. The email therefore labels every billing figure "as of the last refresh" and no longer shows a billing "change during the run".
-- **Created during the run** = the live total after minus the live total before, per entity, from one small list search per entity (`src/modules/billing/liveCounts.ts`: lead, deal, contact, company, task, meeting, call log, quotation, note), read by the gate and the teardown and saved in the same snapshots. Nine sequential read-only POST searches of size 1 (about 1.5 s) each time; a 429 or 5xx stops the rest. Skipped on a read-only run. The live totals are not comparable with the billing counts (see KI-77), only with themselves; the search index can lag, so the figure is labelled as possibly including other activity or missing records still being indexed.
+- **Created during the run** = the live total after minus the live total before, per entity, from one small list search per entity (`src/modules/setup/billing/liveCounts.ts`: lead, deal, contact, company, task, meeting, call log, quotation, note), read by the gate and the teardown and saved in the same snapshots. Nine sequential read-only POST searches of size 1 (about 1.5 s) each time; a 429 or 5xx stops the rest. Skipped on a read-only run. The live totals are not comparable with the billing counts (see KI-77), only with themselves; the search index can lag, so the figure is labelled as possibly including other activity or missing records still being indexed.
 - "Expected after the next refresh: about N" = records left (billing) minus created; "at most" when some entities could not be read.
 - The refresh time shown is `usage.updatedAt` only when it can be one (not after the reading and not equal to `renewalAt`); on QA it equals `renewalAt`, so the label carries no time (KI-77).
 - The gate's stop stays on the **billing** figures: that is what Kylas enforces.

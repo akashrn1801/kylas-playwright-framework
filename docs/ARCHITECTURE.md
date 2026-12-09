@@ -3,40 +3,40 @@
 > **Purpose:** How the framework is built — layers, fixtures, auth, recovery combinators, locking, sharding and CI flow. The single place to learn the shape of the system before changing it.
 > **Read when:** Touching `src/core`, `src/fixtures`, `src/auth`, the error collector, a lock, or a CI workflow; or onboarding to a module you have not worked in.
 > **Size budget:** 40k chars (hard cap 60k)
-> **Last verified:** 2026-11-26 @ bfc345c
+> **Last verified:** 2026-12-09 @ ddfa037
 
 Rules and do/don't mechanics live in [PATTERNS.md](./PATTERNS.md); incident history in [known-issues/](./known-issues/session-expiry-and-auth.md); CI detail in [CI_PIPELINES.md](./CI_PIPELINES.md). Terms: [GLOSSARY.md](./GLOSSARY.md).
 
 ## 1. Suite at a glance
 
 <!-- GEN:suite-totals:START -->
-**1045 tests** in **41 spec files** (UI 608 · RBAC 437)
+**1056 tests** in **41 spec files** (UI 623 · RBAC 433)
 <!-- GEN:suite-totals:END -->
 
 <!-- GEN:module-table:START -->
 | Module | UI tests | RBAC tests | Total |
 |---|---:|---:|---:|
 | Billing | 6 | 2 | 8 |
-| Call-logs | 30 | 28 | 58 |
-| Companies | 23 | 26 | 49 |
+| Call-logs | 31 | 28 | 59 |
+| Companies | 24 | 25 | 49 |
 | Companies — Field Limits | 39 | 31 | 70 |
-| Contacts | 23 | 23 | 46 |
+| Contacts | 24 | 22 | 46 |
 | Contacts — Field Limits | 42 | 28 | 70 |
 | Dashboard | 34 | 29 | 63 |
-| Deals | 27 | 30 | 57 |
+| Deals | 28 | 29 | 57 |
 | Deals — Field Limits | 39 | 31 | 70 |
-| Leads | 40 | 40 | 80 |
+| Leads | 40 | 39 | 79 |
 | Leads — Field Limits | 42 | 25 | 67 |
-| Meetings | 19 | 12 | 31 |
+| Meetings | 22 | 12 | 34 |
 | Notes | 9 | — | 9 |
-| ProductsAndServices | 9 | 7 | 16 |
+| ProductsAndServices | 10 | 7 | 17 |
 | ProductsAndServices — Field Limits | 39 | 31 | 70 |
-| Quotations | 24 | 17 | 41 |
+| Quotations | 26 | 17 | 43 |
 | Reports | 52 | 27 | 79 |
 | Shortcuts | 54 | 3 | 57 |
-| Tasks | 18 | 16 | 34 |
+| Tasks | 23 | 16 | 39 |
 | Tasks — Field Limits | 39 | 31 | 70 |
-| **Total** | **608** | **437** | **1045** |
+| **Total** | **623** | **433** | **1056** |
 <!-- GEN:module-table:END -->
 
 ## 2. Repository layout
@@ -216,8 +216,8 @@ With `fullyParallel: true`, same-file tests are **not** guaranteed to share a sh
 <!-- GEN:shard-plan:START -->
 | Scope | Core shards (file-atomic) | Tests per core shard | Shortcuts stage tests (own job) | formFields shards (fixed, one per entity) |
 |---|---:|---|---:|---:|
-| `--grep @regression` (qa, escalated sandbox) | 5 | 113 / 113 / 116 / 115 / 114 | 57 | 6 |
-| full suite (stage, main) | 5 | 113 / 113 / 116 / 115 / 114 | 57 | 6 |
+| `--grep @regression` (qa, escalated sandbox) | 5 | 117 / 116 / 116 / 116 / 117 | 57 | 6 |
+| full suite (stage, main) | 5 | 117 / 116 / 116 / 116 / 117 | 57 | 6 |
 <!-- GEN:shard-plan:END -->
 
 ```mermaid

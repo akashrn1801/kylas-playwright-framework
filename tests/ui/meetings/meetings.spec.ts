@@ -1,5 +1,5 @@
 import { test, expect } from '../../../src/fixtures/index';
-import { MeetingsPage } from '../../../src/modules/meetings/MeetingsPage';
+import { MeetingsPage, MEETING_ROW_MENU } from '../../../src/modules/meetings/MeetingsPage';
 import { LeadsPage } from '../../../src/modules/leads/LeadsPage';
 import { DealsPage } from '../../../src/modules/deals/DealsPage';
 import { ContactsPage } from '../../../src/modules/contacts/ContactsPage';
@@ -632,5 +632,77 @@ test.describe('Meetings', () => {
     ).toBe(descriptionLabelCountBefore);
 
     logger.success('M26 passed');
+  });
+
+  // ── M27 ────────────────────────────────────────────────────────────────────
+  // WHAT: deleting a meeting from its row menu asks for confirmation, answers DELETE /v1/meetings/<id> 200 and the meeting is gone.
+  // HOW: its own fresh meeting; "gone" = its `?id=` URL shows "No meetings found" (assertMeetingNotInList), never a list search.
+  test('@regression admin should delete a meeting through the row menu and find it gone', async ({ adminPage }) => {
+    test.setTimeout(480000);
+
+    const meetingsPage = new MeetingsPage(adminPage);
+    const data = generateMeetingData();
+
+    await meetingsPage.goToMeetingsList();
+    const meetingId = await meetingsPage.createMeeting(data, 'Admin');
+    expect(meetingId, 'The new meeting id must be captured').not.toBeNull();
+    await meetingsPage.assertMeetingInList(data.title, meetingId);
+
+    await meetingsPage.deleteMeeting(data.title, meetingId as number);
+    await meetingsPage.assertMeetingNotInList(data.title, meetingId);
+
+    logger.success('M27 passed');
+  });
+
+  // ── M28 ────────────────────────────────────────────────────────────────────
+  // WHAT: a scheduled meeting's row menu lists all seven actions; once conducted the menu loses Cancel and Mark as Conducted and the
+  //   Internals tab records who conducted it (Cancelled By/At stay empty).
+  test('@regression admin should see the row menu and Internals of a conducted meeting', async ({ adminPage }) => {
+    test.setTimeout(480000);
+
+    const meetingsPage = new MeetingsPage(adminPage);
+    const data = generateMeetingData();
+
+    await meetingsPage.goToMeetingsList();
+    const meetingId = await meetingsPage.createMeeting(data, 'Admin');
+    await meetingsPage.assertMeetingInList(data.title, meetingId);
+    await meetingsPage.assertRowMenu(data.title, MEETING_ROW_MENU.scheduled);
+
+    await meetingsPage.openMeetingFromList(data.title);
+    await meetingsPage.markAsConducted();
+    await meetingsPage.assertMeetingStatus('Conducted');
+    await meetingsPage.assertRowMenu(data.title, MEETING_ROW_MENU.conducted);
+
+    await meetingsPage.assertMeetingInternalsField('conductedBy', 'filled', 'Conducted By');
+    await meetingsPage.assertMeetingInternalsField('conductedAt', 'filled', 'Conducted At');
+    await meetingsPage.assertMeetingInternalsField('cancelledBy', 'empty', 'Cancelled By');
+    await meetingsPage.assertMeetingInternalsField('cancelledAt', 'empty', 'Cancelled At');
+
+    logger.success('M28 passed');
+  });
+
+  // ── M29 ────────────────────────────────────────────────────────────────────
+  // WHAT: a cancelled meeting's row menu is only Share, Clone, Delete and its Internals record who cancelled it.
+  test('@regression admin should see the row menu and Internals of a cancelled meeting', async ({ adminPage }) => {
+    test.setTimeout(480000);
+
+    const meetingsPage = new MeetingsPage(adminPage);
+    const data = generateMeetingData();
+
+    await meetingsPage.goToMeetingsList();
+    const meetingId = await meetingsPage.createMeeting(data, 'Admin');
+    await meetingsPage.assertMeetingInList(data.title, meetingId);
+
+    await meetingsPage.openMeetingFromList(data.title);
+    await meetingsPage.cancelMeeting();
+    await meetingsPage.assertMeetingStatus('Cancelled');
+    await meetingsPage.assertRowMenu(data.title, MEETING_ROW_MENU.cancelled);
+
+    await meetingsPage.assertMeetingInternalsField('cancelledBy', 'filled', 'Cancelled By');
+    await meetingsPage.assertMeetingInternalsField('cancelledAt', 'filled', 'Cancelled At');
+    await meetingsPage.assertMeetingInternalsField('conductedBy', 'empty', 'Conducted By');
+    await meetingsPage.assertMeetingInternalsField('conductedAt', 'empty', 'Conducted At');
+
+    logger.success('M29 passed');
   });
 });

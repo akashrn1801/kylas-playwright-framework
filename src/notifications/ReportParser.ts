@@ -17,7 +17,9 @@ function stripAnsi(text: string): string {
 }
 
 // Module directory names, read from the disk next to this source tree (tests/ui/<dir>, tests/rbac/<dir>, tests/rbac/<name>.rbac.spec.ts). The shared
-// formFields directory is the Field-Limit feature, not a module. Cached for the default root only; an unreadable root gives [].
+// formFields directory is the Field-Limit feature, not a module. `setup` only groups the modules of the Setup pages (tests/<side>/setup/billing/),
+// so the folders inside it are the modules (2026-12-09: Billing moved under Setup and must stay "Billing"). Cached for the default root only; an
+// unreadable root gives [].
 let moduleDirCache: string[] | null = null;
 export function moduleDirNames(testsRoot?: string): string[] {
   if (!testsRoot && moduleDirCache) return moduleDirCache;
@@ -26,7 +28,9 @@ export function moduleDirNames(testsRoot?: string): string[] {
   for (const side of ['ui', 'rbac']) {
     try {
       for (const e of fs.readdirSync(path.join(root, side), { withFileTypes: true })) {
-        if (e.isDirectory()) names.add(e.name);
+        if (e.isDirectory() && e.name === 'setup') {
+          for (const inner of fs.readdirSync(path.join(root, side, e.name), { withFileTypes: true })) if (inner.isDirectory()) names.add(inner.name);
+        } else if (e.isDirectory()) names.add(e.name);
         else if (/\.(rbac\.)?spec\.ts$/.test(e.name)) names.add(e.name.replace(/\.(rbac\.)?spec\.ts$/, ''));
       }
     } catch {
@@ -61,7 +65,7 @@ export function resolveFieldLimitEntity(entity: string, dirs: string[]): string 
 export function deriveModuleFromFile(file: string, dirs: string[] = moduleDirNames()): { name: string; type: 'UI' | 'RBAC' | 'Other' } {
   const fp = file || '';
   const type: 'UI' | 'RBAC' | 'Other' = fp.includes('rbac') ? 'RBAC' : fp.includes('ui') ? 'UI' : 'Other';
-  const match = fp.match(/(?:tests\/)?(ui|rbac)\/([^/]+)/);
+  const match = fp.match(/(?:tests\/)?(ui|rbac)\/(?:setup\/)?([^/]+)/);
   let rawName = match ? match[2].replace(/\.(rbac\.)?spec\.ts$/, '') : 'other';
 
   // WHY (2026-09-28, Form Field Limit feature): unlike every other module,

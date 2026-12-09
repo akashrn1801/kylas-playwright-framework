@@ -10,9 +10,12 @@ import { logger } from '../../utils/logger';
 // filtered to a record's rule, a rule opens on /…/edit/<ruleId> with one switch per permission,
 // Save changes it and Delete removes it. This page object is therefore entity-agnostic: the entity
 // comes in as a parameter (SHARE_ENTITIES in src/core/sharePermissions.ts) and nothing here names a
-// lead. Only the Lead entity has been exercised live — see SHARE_ENTITIES for how to add another.
+// lead. Only the Lead entity's whole flow has been exercised live — see SHARE_ENTITIES for how to add another.
 
 export class ShareRulesPage extends BasePage {
+  // two minutes: the longest list lag seen was ~80 s (a rule missing from the filtered list after its share)
+  private static readonly RULE_LIST_LAG_BUDGET_MS = 120000;
+
   // ──────────────────────────────────────────────────────────
   // Locators
   // ──────────────────────────────────────────────────────────
@@ -97,15 +100,20 @@ export class ShareRulesPage extends BasePage {
     await entityOption.waitFor({ state: 'visible', timeout: config.timeouts.expect });
     await this.click(entityOption, 'Entity filter option');
 
-    // Choosing "Entity" adds an "Entity Type" filter next to it. Only its default value has been
-    // exercised live (Lead); another entity needs its own check of how that value is changed.
-    const typeValue = this.filterPanel().locator('.select__single-value').filter({ hasText: label });
-    if ((await typeValue.count()) === 0) {
-      throw new Error(
-        `filterByRecord: the Entity Type filter does not show "${label}" by default — selecting another ` +
-          'entity type on this page has not been verified live yet'
-      );
+    // Choosing "Entity" adds an "Entity Type" filter next to it, set to Lead by default (its options on staging 2026-12-08: Lead,
+    // Contact, Task, Deal, Company). Any other entity is picked from that select before the record lookup.
+    const typeControl = this.filterPanel().locator('.select__control').filter({ has: this.page.locator('.select__single-value', { hasText: /^Lead$/ }) });
+    if (label !== SHARE_ENTITIES.LEAD.label) {
+      await this.click(typeControl.first(), 'Entity Type select');
+      const typeOption = this.page.locator('.select__option').filter({ hasText: new RegExp(`^\\s*${label}\\s*$`) }).first();
+      await typeOption.waitFor({ state: 'visible', timeout: config.timeouts.expect });
+      await this.click(typeOption, `Entity Type ${label}`);
     }
+    await this.withSessionExpiryRecovery(() =>
+      expect(this.filterPanel().locator('.select__single-value').filter({ hasText: new RegExp(`^${label}$`) }), `Entity Type filter shows ${label}`).toBeVisible({
+        timeout: config.timeouts.expect,
+      })
+    );
 
     // The lookup's open menu is rendered outside the filter panel (verified live), so it is found as the one
     // open react-select menu, not by a bare class substring that also matches Bootstrap `dropdown-menu` blocks
@@ -160,36 +168,47 @@ export class ShareRulesPage extends BasePage {
     );
   }
 
-  async assertSingleRuleListedFor(entityType: ShareEntityType, recordName: string): Promise<void> {
-    await this.withSessionExpiryRecovery(() =>
-      expect(this.listRows(), 'Rows listed for the filtered record').toHaveCount(1, {
-        timeout: config.timeouts.navigation,
-      })
-    );
-    expect(await this.getListedRuleCount(), 'Rules listed for the filtered record').toBe(1);
-    // The list shows the entity and the record as "Lead (record name)", with the name re-capitalised
-    await expect(this.listRows().first()).toContainText(
-      new RegExp(`${this.escapeRegExp(SHARE_ENTITIES[entityType].label)}\\s*\\(.*${this.escapeRegExp(recordName)}`, 'i')
-    );
+  // WHY the id comes from the list row's checkbox (`#check_<id>`), never from the POST response of the share (live 2026-12-08: the
+  // response id equals the rule id for leads but not for companies or deals), and WHY exactly one row whose text holds the FULL record
+  // name: a bare name prefix matched two or three rules, and a rule must only ever be changed or deleted on a single full-name match.
+  // The list reads the search index, which trails a new rule (a rule was missing for ~80 s once), so the whole filter is repeated inside a
+  // bounded budget and exhausting it fails loudly with what the list showed.
+  async findRuleIdForRecord(entityType: ShareEntityType, recordName: string): Promise<number> {
+    const { label } = SHARE_ENTITIES[entityType];
+    let ruleId = 0;
+    let lastFailure = 'no attempt finished';
+    try {
+      await expect(async () => {
+        try {
+          await this.goToShareRulesList();
+          await this.filterByRecord(entityType, recordName);
+          const rows = this.listRows().filter({ hasText: new RegExp(`${this.escapeRegExp(label)}\\s*\\(.*${this.escapeRegExp(recordName)}`, 'i') });
+          await expect(rows, `Rules listed for ${label} "${recordName}"`).toHaveCount(1, { timeout: config.timeouts.expect });
+          const checkboxId = await rows.first().locator('input[id^="check_"]:not(#check_all)').getAttribute('id');
+          const match = checkboxId?.match(/^check_(\d+)$/);
+          if (!match) throw new Error(`no rule id in the row checkbox "${checkboxId}"`);
+          ruleId = Number(match[1]);
+        } catch (error) {
+          lastFailure = error instanceof Error ? error.message : String(error);
+          throw error;
+        }
+      }).toPass({ timeout: ShareRulesPage.RULE_LIST_LAG_BUDGET_MS, intervals: [2000, 5000] });
+    } catch {
+      throw new Error(
+        `findRuleIdForRecord: no single ${label} share rule for "${recordName}" within ${ShareRulesPage.RULE_LIST_LAG_BUDGET_MS / 1000} s. Last attempt: ${lastFailure}`
+      );
+    }
+    logger.success(`Share rule ${ruleId} found for ${label} "${recordName}"`);
+    return ruleId;
   }
 
-  // Opens the listed rule and returns its id (from the address of the edit page)
-  async openListedRule(): Promise<number> {
-    // the cell that names the record ("Lead (name)"), not a column position
-    await this.click(
-      this.listRows().first().locator('.rt-td').filter({ hasText: /\(.+\)/ }).first(),
-      'listed share rule'
-    );
-    await this.withSessionExpiryRecovery(() =>
-      expect(this.page).toHaveURL(/\/sharing\/entities\/edit\/\d+/, { timeout: config.timeouts.navigation })
-    );
-    const match = this.page.url().match(/\/edit\/(\d+)/);
-    if (!match) throw new Error(`openListedRule: no rule id in ${this.page.url()}`);
+  // Opens a rule's own page by its id and waits for its switches
+  async openRuleById(ruleId: number): Promise<void> {
+    await this.navigateTo(`${config.appUrl}/setup/data-management/sharing/entities/edit/${ruleId}`);
     await this.withSessionExpiryRecovery(() =>
       expect(this.permissionInput('read')).toBeVisible({ timeout: config.timeouts.navigation })
     );
     await this.closeRecordOwnerMenuIfOpen();
-    return Number(match[1]);
   }
 
   // ──────────────────────────────────────────────────────────

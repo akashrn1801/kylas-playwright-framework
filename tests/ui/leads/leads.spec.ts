@@ -1047,7 +1047,7 @@ test.describe('Leads', () => {
   // WHAT: an admin cannot save a lead with an invalid e-mail, website address or phone number, and
   //   an existing lead is left untouched by such an attempt.
   // WHY: bad contact details make a lead impossible to reach and pollute e-mail and call campaigns.
-  // HOW: UI — the form shows "Enter a valid Email" and "Enter a valid URL"; server — changing an
+  // HOW: UI — the form shows "Enter a valid Email", "Enter a valid URL" and "Enter valid phone number"; server — changing an
   //   existing lead to each bad value is refused with a specific error code; persisted — the lead's
   //   e-mails, website and phone numbers are unchanged afterwards.
   test('@regression admin cannot save a lead with an invalid e-mail, website address or phone number', async ({
@@ -1065,6 +1065,7 @@ test.describe('Leads', () => {
       await leadsPage.assertFieldInlineError('emails[0].value', 'Enter a valid Email');
       await leadsPage.fillFormField('facebook', 'not a url');
       await leadsPage.assertFieldInlineError('facebook', 'Enter a valid URL');
+      await leadsPage.addPhoneAndAssertInlineError('123', 'Enter valid phone number');
 
       const seed = generateAdminLeadData();
       const created = await api.createLead({ firstName: seed.firstName, lastName: seed.lastName });
@@ -1522,6 +1523,16 @@ test.describe('Leads', () => {
         await expect
           .poll(async () => (await api.getLeadOrThrow(id)).city, { timeout: 60000, intervals: [2000, 3000, 5000] })
           .toBe(newCity);
+      }
+      // WHY the search is awaited first (KI-43): the reads above went to GET /v1/leads/<id>, which has the new city at once; the search index
+      // that lists answer can lag a write for seconds to minutes (staging 2026-12-08: the one-shot count read 1 of 2 right after both GETs passed)
+      for (const id of ids) {
+        await waitForRecordSearchable({
+          entity: 'Lead',
+          id,
+          request: `POST /v1/search/lead (city equals ${newCity})`,
+          search: async () => (await api.searchLeads(LeadApi.rule('city', 'equal', newCity), { fields: ['id'] })).content.map((lead) => lead.id),
+        });
       }
       const updatedElsewhere = await api.searchLeads(LeadApi.rule('city', 'equal', newCity));
       expect(updatedElsewhere.totalElements, 'Only the two selected leads were updated').toBe(2);

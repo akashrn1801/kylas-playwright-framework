@@ -3,46 +3,46 @@
 > **Purpose:** Human onboarding for the Kylas Sales CRM end-to-end test framework: what it is, how to set it up, run it and where everything else is documented.
 > **Read when:** You are new to the repo, setting up a machine, or looking for the right deeper document.
 > **Size budget:** 40k chars (hard cap 60k)
-> **Last verified:** 2026-11-26 @ bfc345c
+> **Last verified:** 2026-12-09 @ ddfa037
 
 End-to-end tests for **Kylas Sales CRM**, built on Playwright and TypeScript (strict). Tests are split into functional UI specs and RBAC specs (role-based access: a full-access admin user and a limited "restricted" user exercise the same feature). CI runs on GitHub Actions and Jenkins across a branch ladder, with a custom email summary and run-history ledger.
 
 Current suite size (generated; do not edit by hand):
 
 <!-- GEN:suite-totals:START -->
-**1045 tests** in **41 spec files** (UI 608 · RBAC 437)
+**1056 tests** in **41 spec files** (UI 623 · RBAC 433)
 <!-- GEN:suite-totals:END -->
 
 <!-- GEN:module-table:START -->
 | Module | UI tests | RBAC tests | Total |
 |---|---:|---:|---:|
 | Billing | 6 | 2 | 8 |
-| Call-logs | 30 | 28 | 58 |
-| Companies | 23 | 26 | 49 |
+| Call-logs | 31 | 28 | 59 |
+| Companies | 24 | 25 | 49 |
 | Companies — Field Limits | 39 | 31 | 70 |
-| Contacts | 23 | 23 | 46 |
+| Contacts | 24 | 22 | 46 |
 | Contacts — Field Limits | 42 | 28 | 70 |
 | Dashboard | 34 | 29 | 63 |
-| Deals | 27 | 30 | 57 |
+| Deals | 28 | 29 | 57 |
 | Deals — Field Limits | 39 | 31 | 70 |
-| Leads | 40 | 40 | 80 |
+| Leads | 40 | 39 | 79 |
 | Leads — Field Limits | 42 | 25 | 67 |
-| Meetings | 19 | 12 | 31 |
+| Meetings | 22 | 12 | 34 |
 | Notes | 9 | — | 9 |
-| ProductsAndServices | 9 | 7 | 16 |
+| ProductsAndServices | 10 | 7 | 17 |
 | ProductsAndServices — Field Limits | 39 | 31 | 70 |
-| Quotations | 24 | 17 | 41 |
+| Quotations | 26 | 17 | 43 |
 | Reports | 52 | 27 | 79 |
 | Shortcuts | 54 | 3 | 57 |
-| Tasks | 18 | 16 | 34 |
+| Tasks | 23 | 16 | 39 |
 | Tasks — Field Limits | 39 | 31 | 70 |
-| **Total** | **608** | **437** | **1045** |
+| **Total** | **623** | **433** | **1056** |
 <!-- GEN:module-table:END -->
 
 Tag counts:
 
 <!-- GEN:tag-counts:START -->
-`@smoke` 54 · `@regression` 1027 · `@prodSafe` 75
+`@smoke` 54 · `@regression` 1038 · `@prodSafe` 75
 <!-- GEN:tag-counts:END -->
 
 Module names in the table come from `deriveModuleFromFile()` (the same labels the notification email uses). Login's spec lives in `tests/ui/dashboard/` and is counted under Dashboard.

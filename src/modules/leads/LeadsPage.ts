@@ -32,6 +32,14 @@ class TransientLeadSaveError extends Error {
   }
 }
 
+// What a read-only share of a lead offers a restricted user (live on staging, 2026-12-08): the detail menu, the list row's menu and the
+// bulk bar. Trigger Sequence is offered even though Convert, Share, Reassign and Delete are not.
+export const LEAD_READ_ONLY_SHARE = {
+  detailMenu: ['Clone', 'Trigger Sequence'],
+  rowMenu: ['Open in new tab', 'Clone', 'Trigger Sequence', 'Send WA Message'],
+  bulkBar: ['Email', 'Whatsapp', 'Run Campaign', 'Export'],
+};
+
 export class LeadsPage extends BasePage {
   // ──────────────────────────────────────────────────────────
   // Retry Config
@@ -3386,6 +3394,22 @@ export class LeadsPage extends BasePage {
     logger.success(`E-mail #${index + 1} filled`);
   }
 
+  // Staging 2026-12-08: a too short number (e.g. "123") is reported as "Enter valid phone number" under the number, inside its own
+  // `.phone-number-container` (there is no `.form-group` around a phone row, and `fill()` of text does not trigger it: type the digits).
+  async addPhoneAndAssertInlineError(value: string, expectedMessage: string): Promise<void> {
+    logger.info(`Adding phone "${value}" to check its inline error`);
+    await this.click(this.addPhoneButton(), 'add phone button');
+    await this.withSessionExpiryRecovery(() => expect(this.phoneInput()).toBeVisible({ timeout: config.timeouts.expect }));
+    await this.click(this.phoneInput(), 'phone input');
+    await this.typeIntoFocusedField(value, 'phone number');
+    await this.phoneInput().blur();
+    const error = this.page.locator('.phone-number-container').filter({ has: this.phoneInput() }).locator('.invalid-feedback').filter({ hasText: expectedMessage });
+    await this.withSessionExpiryRecovery(() =>
+      expect(error.first(), `Expected inline error "${expectedMessage}" for the phone number`).toBeVisible({ timeout: config.timeouts.expect })
+    );
+    logger.success(`Inline error for the phone number: "${expectedMessage}"`);
+  }
+
   // WHY scoped to the field's own form-group: the form keeps every field's error on screen at
   // once, so a page-wide text match would be satisfied by an error belonging to another field.
   async assertFieldInlineError(fieldName: string, expectedMessage: string): Promise<void> {
@@ -3543,14 +3567,7 @@ export class LeadsPage extends BasePage {
   // Export, Delete. The old presence-only check passed without "Run Campaign" in its list, so a new or removed action went unnoticed;
   // this fails on any difference, like the row menu check.
   async assertBulkActions(expected: string[]): Promise<void> {
-    await this.withSessionExpiryRecovery(() =>
-      expect
-        .poll(async () => (await this.bulkActionBar().locator('button').allInnerTexts()).map((text) => text.trim()), {
-          timeout: config.timeouts.expect,
-          message: 'Bulk action bar buttons',
-        })
-        .toEqual(expected)
-    );
+    await this.assertBulkBarExact(this.bulkActionBar(), expected, 'Bulk action bar buttons');
   }
 
   async assertBulkBarHidden(): Promise<void> {
@@ -3570,7 +3587,7 @@ export class LeadsPage extends BasePage {
       timeout: config.timeouts.expect,
     });
     await this.click(dialog.getByText('Choose', { exact: true }), 'bulk field chooser');
-    await this.page.keyboard.type(fieldLabel);
+    await this.typeIntoFocusedField(fieldLabel, 'bulk field chooser');
     await this.click(this.reactSelectOpenOptions().filter({ hasText: new RegExp(`^\\s*${this.escapeRegExp(fieldLabel)}\\s*$`) }).first(), 'bulk field option');
     await this.fill(dialog.locator(`input[name="${fieldInternalName}"]`), value, fieldLabel);
     await this.click(dialog.locator('label').filter({ hasText: 'I understand' }).first(), 'bulk acknowledgement');
@@ -3651,18 +3668,23 @@ export class LeadsPage extends BasePage {
     );
   }
 
+  /**
+   * Finds the lead in the list (fresh list + search, retried while the search index catches up), then checks its row menu and, with the
+   * row ticked, the bulk bar. Both must hold exactly the given buttons, in order.
+   */
+  async assertRowMenuAndBulkBar(firstName: string, leadId: number, rowMenu: string[], bulkBar: string[]): Promise<void> {
+    await this.retryFindLead(firstName);
+    const row = this.listDataRows().filter({ has: this.page.locator(`#check_${leadId}`) });
+    await this.withSessionExpiryRecovery(() => expect(row, `The list row of lead #${leadId}`).toBeVisible({ timeout: config.timeouts.expect }));
+    await this.assertRowMenuExact(row, row.locator('.text-format-dd button.dropdown-toggle'), rowMenu, `Lead #${leadId} row`);
+    await this.selectLeadRow(leadId);
+    await this.assertBulkActions(bulkBar);
+    await this.deselectLeadRow(leadId);
+  }
+
   async getRowMenuOptions(leadId: number): Promise<string[]> {
     const row = this.listDataRows().filter({ has: this.page.locator(`#check_${leadId}`) });
-    await this.withSessionExpiryRecovery(() =>
-      expect(row).toBeVisible({ timeout: config.timeouts.navigation })
-    );
-    await row.hover();
-    await this.click(row.locator('.text-format-dd button.dropdown-toggle'), 'row menu toggle');
-    const items = this.page.locator('.dropdown-menu.show .dropdown-item');
-    await expect(items.first()).toBeVisible({ timeout: config.timeouts.expect });
-    const options = (await items.allTextContents()).map((text) => text.trim()).filter(Boolean);
-    await this.page.keyboard.press('Escape');
-    return options;
+    return this.readRowMenuItems(row, row.locator('.text-format-dd button.dropdown-toggle'), 'Lead row');
   }
 
   async openListViewMode(mode: 'List View' | 'Kanban View'): Promise<void> {

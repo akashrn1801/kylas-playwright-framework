@@ -3,18 +3,18 @@
 > **Purpose:** How this repo's CI is built — the four sharded GitHub workflows, the shard planner, the formFields carve-out and its sequencing, the Jenkins pipelines (environments, triggers, locks, the sharded engine), required secrets, and timeouts.
 > **Read when:** Editing any `.github/workflows/*`, `Jenkinsfile*` or `scripts/plan-shards.ts`; judging whether "CI is green" actually covers your change; adding a shared-config test suite.
 > **Size budget:** 40k chars (hard cap 60k)
-> **Last verified:** 2026-12-08 @ ae57787
+> **Last verified:** 2026-12-09 @ ddfa037
 
 All figures in tables below are generated (`npm run docs:refresh`), never hand-typed. If a number looks wrong, refresh; do not edit it.
 
 ## 1. Suite size right now
 
 <!-- GEN:suite-totals:START -->
-**1045 tests** in **41 spec files** (UI 608 · RBAC 437)
+**1056 tests** in **41 spec files** (UI 623 · RBAC 433)
 <!-- GEN:suite-totals:END -->
 
 <!-- GEN:tag-counts:START -->
-`@smoke` 54 · `@regression` 1027 · `@prodSafe` 75
+`@smoke` 54 · `@regression` 1038 · `@prodSafe` 75
 <!-- GEN:tag-counts:END -->
 
 ## 2. Pipeline matrix (generated from the workflow / Jenkinsfile text)
@@ -103,8 +103,8 @@ Replaces Playwright's blind `--shard=N/M`: runs `playwright test --list --report
 <!-- GEN:shard-plan:START -->
 | Scope | Core shards (file-atomic) | Tests per core shard | Shortcuts stage tests (own job) | formFields shards (fixed, one per entity) |
 |---|---:|---|---:|---:|
-| `--grep @regression` (qa, escalated sandbox) | 5 | 113 / 113 / 116 / 115 / 114 | 57 | 6 |
-| full suite (stage, main) | 5 | 113 / 113 / 116 / 115 / 114 | 57 | 6 |
+| `--grep @regression` (qa, escalated sandbox) | 5 | 117 / 116 / 116 / 116 / 117 | 57 | 6 |
+| full suite (stage, main) | 5 | 117 / 116 / 116 / 116 / 117 | 57 | 6 |
 <!-- GEN:shard-plan:END -->
 
 Locally: `npx ts-node scripts/plan-shards.ts --grep @regression` (read-only). Decision record: [ADR 0003](./adr/0003-file-atomic-shard-planner.md).

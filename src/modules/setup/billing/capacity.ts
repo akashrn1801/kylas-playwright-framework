@@ -12,7 +12,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { Quota, Usage } from './BillingApi';
-import { extractFileFilters } from '../../auth/productFixtureNeed';
+import { extractFileFilters } from '../../../auth/productFixtureNeed';
 import { LiveCounts } from './liveCounts';
 
 export type CapacityLevel = 'ok' | 'warn' | 'stop';
@@ -58,7 +58,7 @@ export interface CapacitySnapshot {
   billing?: { period: string | null; currency: string | null };
   /** `updatedAt` of GET /v1/tenants/usage as sent (on QA it equals renewalAt: not a refresh time, see AccountCapacity.refreshLabel). */
   usageUpdatedAt?: string | null;
-  /** Live per-entity totals at this moment (src/modules/billing/liveCounts.ts); absent on a run that only reads. */
+  /** Live per-entity totals at this moment (src/modules/setup/billing/liveCounts.ts); absent on a run that only reads. */
   live?: LiveCounts;
 }
 
@@ -163,7 +163,7 @@ const READ_ONLY_PATH = /(^|[\\/])billing([\\/]|$)/;
  * selection is visible to globalSetup — see productFixtureNeed.ts). Read-only only when it can be PROVEN:
  *  - `--grep @prodSafe` exactly (prod.yml, Jenkinsfile.prod): every selected test is tagged @prodSafe, which means read-only
  *    (check:conventions enforces the tag's meaning); or
- *  - every file filter is a billing spec (tests/ui/billing, tests/rbac/billing), which only read.
+ *  - every file filter is a billing spec (tests/ui/setup/billing, tests/rbac/setup/billing), which only read.
  * Anything else, including an ambiguous command line, is NOT read-only: the safe direction is the stop.
  */
 export function selectionIsReadOnly(cliArgs: string[]): ReadOnlyRun {

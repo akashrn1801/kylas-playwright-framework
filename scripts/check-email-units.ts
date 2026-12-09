@@ -7,7 +7,7 @@ import { classifyTest, JsonTest } from '../src/notifications/RerunResults';
 import { deriveModuleFromFile, FLAKY_BUDGET, ParsedReport } from '../src/notifications/ReportParser';
 import { moduleBaseline } from '../src/notifications/SuiteBaseline';
 import { branchAdvice, computeOverallVerdict, HealthScore } from '../src/notifications/AutomationHealth';
-import { capacityColour } from '../src/modules/billing/capacity';
+import { capacityColour } from '../src/modules/setup/billing/capacity';
 import { jenkinsRunStart, runTimesViolations, wholeRunStart } from '../src/notifications/RunTimes';
 import { earliestValidTime } from '../src/notifications/JobStats';
 import { classifyFailure } from '../src/notifications/FailureAnalyzer';
@@ -42,12 +42,14 @@ eq('classify: cut off (interrupted)', classifyTest(t('skipped', ['interrupted'])
 // ── module grouping ──
 eq('module: ui folder', deriveModuleFromFile('ui/leads/leads.spec.ts'), { name: 'Leads', type: 'UI' });
 eq('module: rbac file', deriveModuleFromFile('rbac/leads.rbac.spec.ts'), { name: 'Leads', type: 'RBAC' });
-eq('module: with the tests/ prefix', deriveModuleFromFile('tests/rbac/billing/billing.rbac.spec.ts'), { name: 'Billing', type: 'RBAC' });
+eq('module: with the tests/ prefix', deriveModuleFromFile('tests/rbac/setup/billing/billing.rbac.spec.ts'), { name: 'Billing', type: 'RBAC' });
+eq('module: Billing stays "Billing" under the setup folder (UI)', deriveModuleFromFile('tests/ui/setup/billing/billing.spec.ts'), { name: 'Billing', type: 'UI' });
+eq('module: the setup folder itself is never a module name', deriveModuleFromFile('ui/setup/billing/billing.spec.ts', ['billing', 'leads']).name, 'Billing');
 eq('module: formFields entity file', deriveModuleFromFile('ui/formFields/leadFieldLimits.spec.ts'), { name: 'Leads — Field Limits', type: 'UI' });
 eq('module: formFields rbac file', deriveModuleFromFile('rbac/formFields/companyFormFields.rbac.spec.ts'), { name: 'Companies — Field Limits', type: 'RBAC' });
 eq('module: hyphenated folder', deriveModuleFromFile('ui/call-logs/call-logs.spec.ts').name, 'Call-logs');
 eq('module: login lives under Dashboard', deriveModuleFromFile('ui/dashboard/login.spec.ts').name, 'Dashboard');
-eq('baseline: files add up per module and side', moduleBaseline({ 'ui/billing/billing.spec.ts': 6, 'rbac/billing/billing.rbac.spec.ts': 2, 'ui/formFields/leadFieldLimits.spec.ts': 3, 'ui/leads/leads.spec.ts': 40, 'ui/leads/more.spec.ts': 2 }), { 'UI:Billing': 6, 'RBAC:Billing': 2, 'UI:Leads — Field Limits': 3, 'UI:Leads': 42 });
+eq('baseline: files add up per module and side', moduleBaseline({ 'ui/setup/billing/billing.spec.ts': 6, 'rbac/setup/billing/billing.rbac.spec.ts': 2, 'ui/formFields/leadFieldLimits.spec.ts': 3, 'ui/leads/leads.spec.ts': 40, 'ui/leads/more.spec.ts': 2 }), { 'UI:Billing': 6, 'RBAC:Billing': 2, 'UI:Leads — Field Limits': 3, 'UI:Leads': 42 });
 
 // ── verdict and colour rules ──
 const report = (o: Record<string, unknown> = {}): ParsedReport =>

@@ -135,6 +135,11 @@ extract_module() {
     else
       module="formFields"
     fi
+  elif echo "$file" | grep -qE "^(src/modules|tests/ui|tests/rbac)/setup/[^/]+/"; then
+    # WHY (2026-12-09, Billing moved under Setup): `setup` only groups the modules of the Setup pages. The module is the folder inside it
+    # (src/modules/setup/billing/, tests/ui/setup/billing/, tests/rbac/setup/billing/), selected as tests/{ui,rbac}/setup/<module>/ below;
+    # a file directly in src/modules/setup/ (SetupAccessPage.ts) falls through to the generic branch and selects every Setup module.
+    module="setup/$(echo "$file" | sed -E 's#^(src/modules|tests/ui|tests/rbac)/setup/([^/]+)/.*#\2#')"
   elif echo "$file" | grep -qE "^src/modules/[^/]+/"; then
     module=$(echo "$file" | sed 's|^src/modules/||' | cut -d'/' -f1)
   elif echo "$file" | grep -qE "^tests/ui/[^/]+/"; then
@@ -280,7 +285,7 @@ while IFS= read -r file; do
       echo "  + tests/rbac/$module.rbac.spec.ts" >&2
     fi
 
-    # A module whose RBAC tests sit in their own folder (tests/rbac/<module>/, e.g. billing, shortcuts)
+    # A module whose RBAC tests sit in their own folder (tests/rbac/<module>/, e.g. shortcuts; Billing is tests/rbac/setup/billing/, see the setup branch above)
     # is selected like the flat file above. formFields has its own branch earlier and never gets here.
     if [ -d "tests/rbac/$module" ]; then
       TEST_PATHS="$TEST_PATHS tests/rbac/$module/"

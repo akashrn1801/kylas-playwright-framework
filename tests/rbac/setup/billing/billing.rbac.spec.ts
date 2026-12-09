@@ -1,9 +1,9 @@
-import { test, expect } from '../../../src/fixtures/index';
-import { BillingApi } from '../../../src/modules/billing/BillingApi';
-import { BillingPage } from '../../../src/modules/billing/BillingPage';
-import { config } from '../../../config/config';
-import { applyKnownBugVerdict } from '../../../src/utils/knownIssue';
-import { logger } from '../../../src/utils/logger';
+import { test, expect } from '../../../../src/fixtures/index';
+import { BillingApi } from '../../../../src/modules/setup/billing/BillingApi';
+import { SetupAccessPage } from '../../../../src/modules/setup/SetupAccessPage';
+import { config } from '../../../../config/config';
+import { applyKnownBugVerdict } from '../../../../src/utils/knownIssue';
+import { logger } from '../../../../src/utils/logger';
 
 // Billing — restricted user (read-only: only page opens and GETs; nothing that changes a subscription).
 
@@ -14,9 +14,9 @@ test.describe('Billing (restricted user, read-only)', () => {
   // WHY: billing is an admin area; hidden in the UI and refused by the API.
   // Observed live on QA 2026-11-26: both pages "Forbidden"; subscription-details HTTP 400, code 001019.
   test('@regression @prodSafe restricted user cannot open the billing pages or read the subscription details', async ({ restrictedPage }) => {
-    const billing = new BillingPage(restrictedPage);
-    expect(await billing.openAndReadForbidden('usage-statistics'), 'usage-statistics shows "Forbidden"').toBe(true);
-    expect(await billing.openAndReadForbidden('subscription-details'), 'subscription-details shows "Forbidden"').toBe(true);
+    const setup = new SetupAccessPage(restrictedPage);
+    expect(await setup.openAndReadVerdict('/setup/billing/usage-statistics'), 'usage-statistics shows "Forbidden"').toBe('forbidden');
+    expect(await setup.openAndReadVerdict('/setup/billing/subscription-details'), 'subscription-details shows "Forbidden"').toBe('forbidden');
 
     const api = await BillingApi.forPage(restrictedPage);
     try {

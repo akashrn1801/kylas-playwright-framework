@@ -1,5 +1,5 @@
 import { CapacityRow, CapacityView, buildCapacityView } from './AccountCapacity';
-import type { CapacityData } from '../modules/billing/capacity';
+import type { CapacityData } from '../modules/setup/billing/capacity';
 import { RunTimes } from './RunTimes';
 import { ParsedReport, TestResult, deriveModuleFromFile } from './ReportParser';
 import { listSpecModules } from './SpecModules';

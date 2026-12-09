@@ -33,6 +33,19 @@ interface DealFormTotals {
   actual: number;
 }
 
+// Menus as seen live on staging (2026-12-08). Admin's row menu adds Reassign; a read-only share keeps three items and can only Clone from
+// the detail menu.
+export const DEAL_ROW_MENU = {
+  adminOwn: ['Open in new tab', 'Edit', 'Reassign', 'Clone', 'Send WA Message', 'Delete'],
+  restrictedOwn: ['Open in new tab', 'Edit', 'Clone', 'Send WA Message', 'Delete'],
+  readOnlyShare: ['Open in new tab', 'Clone', 'Send WA Message'],
+};
+export const DEAL_BULK_BAR = {
+  own: ['Email', 'Update', 'Whatsapp', 'Export', 'Delete'],
+  readOnlyShare: ['Email', 'Whatsapp', 'Export'],
+};
+export const DEAL_READ_ONLY_DETAIL_MENU = ['Clone'];
+
 export class DealsPage extends BasePage {
   // ──────────────────────────────────────────────────────────
   // Retry Config
@@ -2265,6 +2278,23 @@ export class DealsPage extends BasePage {
         `cloneDeal: Clone Deal modal did not close within 10s after clicking its close (X) button — ${(error as Error).message}`
       );
     }
+  }
+
+  /**
+   * Finds the deal in the list (fresh list + search, retried while the search index catches up), then checks its row menu and, with the
+   * row ticked, the bulk bar. Both must hold exactly the given buttons, in order.
+   */
+  async assertRowMenuAndBulkBar(name: string, dealId: number | string, rowMenu: string[], bulkBar: string[]): Promise<void> {
+    await this.retryFindDeal(name);
+    await this.assertListRowMenuAndBulkBar(dealId, rowMenu, bulkBar, `Deal #${dealId}`);
+  }
+
+  /** The detail page's menu must hold exactly these items, in this order; the menu is left closed. */
+  async assertDetailMenu(expected: string[]): Promise<void> {
+    await this.openEllipsisMenu();
+    const actual = (await this.page.locator('.dropdown-menu.show a.dropdown-item').allInnerTexts()).map((text) => text.trim());
+    await this.page.keyboard.press('Escape');
+    expect(actual, 'Deal detail menu items').toEqual(expected);
   }
 
   async cloneDeal(): Promise<number | null> {
