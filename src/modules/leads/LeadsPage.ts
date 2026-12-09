@@ -3808,23 +3808,31 @@ export class LeadsPage extends BasePage {
 
   // Opens the "View Lead" link and returns the ids of the leads that list shows (empty while the
   // search index has not caught up). The new tab is closed again.
+  //
+  // WHY the list's own search answer is awaited, not `#totalRecords` (staging 2026-12-09, leads.spec.ts:905 failed 6 of 6 on dev and on the
+  // resilience branch): the tab shows `#totalRecords` with the placeholder "0 items" first and the rows 124-209 ms later, when its
+  // `POST /v1/search/lead` answers (5 of 5 measurements). Reading the rows the moment the total appeared returned [] on every poll, which looked
+  // like index lag; the API search had found the lead after 0 s and the real index delay is 0.6-1.1 s. Now: the answer decides. HTTP not OK = a named
+  // failure; `totalElements` 0 = the index really has not caught up ([] and the caller polls on); otherwise the rows are waited for, then read.
   async getLeadIdsListedByViewLeadLink(): Promise<number[]> {
     const [listTab] = await Promise.all([
       this.page.context().waitForEvent('page', { timeout: config.timeouts.expect }),
       this.viewLeadLink().click(),
     ]);
     try {
-      // Evidence for the next failure: which request fills this list and what it answered (the e-mail filter may differ from the API search)
-      listTab.on('response', (res) => {
-        if (/\/v1\/search\/lead/.test(res.url()) && res.request().method() === 'POST') {
-          logger.info(`View Lead list request: POST ${res.url()} -> HTTP ${res.status()} body ${(res.request().postData() ?? '').slice(0, 300)}`);
-        }
+      // armed at once: the tab's search goes out about a second after it opens
+      const searchAnswered = listTab.waitForResponse((res) => res.request().method() === 'POST' && /\/v1\/search\/lead/.test(res.url()), {
+        timeout: config.timeouts.navigation,
       });
-      await listTab.waitForLoadState('domcontentloaded');
-      await expect(listTab.locator('#totalRecords').first()).toBeVisible({ timeout: config.timeouts.navigation });
-      const checkboxIds = await listTab
-        .locator('.rt-tr[role="row"] input[id^="check_"]:not(#check_all)')
-        .evaluateAll((inputs) => inputs.map((input) => input.id));
+      searchAnswered.catch(() => undefined);
+      const answer = await searchAnswered;
+      logger.info(`View Lead list request: POST ${new URL(answer.url()).pathname} -> HTTP ${answer.status()} body ${(answer.request().postData() ?? '').slice(0, 300)}`);
+      if (!answer.ok()) throw new Error(`The View Lead list's search answered HTTP ${answer.status()}`);
+      const { totalElements } = (await answer.json()) as { totalElements?: number };
+      if (!totalElements) return [];
+      const rows = listTab.locator('.rt-tr[role="row"] input[id^="check_"]:not(#check_all)');
+      await expect(rows.first(), 'The View Lead list has rows once its search found leads').toBeAttached({ timeout: config.timeouts.expect });
+      const checkboxIds = await rows.evaluateAll((inputs) => inputs.map((input) => input.id));
       return checkboxIds.map((id) => Number(id.replace('check_', '')));
     } finally {
       await listTab.close();
