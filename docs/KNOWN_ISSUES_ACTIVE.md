@@ -12,7 +12,7 @@
 ## A. Failing / flaky tests
 
 ### KI-98 — Staging 429/5xx under load: retry policy proved offline only (class b, 2026-12-09)
-- **Status:** hardened, not yet run on staging · **Since:** 2026-12-09 · **What/limits/next check:** [ADR 0030](./adr/0030-transient-retry-policy-and-load-shaping.md), audit [BACKEND_CALL_AUDIT.md](./BACKEND_CALL_AUDIT.md); the Notes/Reports 0-element cause is open. **2026-12-09, sandbox #271:** the 429-page refresh used its 4 attempts (about 22-23 s) and gave up on two Leads RBAC logins, both passed on retry; wait unchanged until the shard 2 log shows how long the page really lasted.
+- **Status:** hardened, not yet run on staging · **Since:** 2026-12-09 · **What/limits/next check:** [ADR 0030](./adr/0030-transient-retry-policy-and-load-shaping.md), audit [BACKEND_CALL_AUDIT.md](./BACKEND_CALL_AUDIT.md); the Notes/Reports 0-element cause is open. **2026-12-09, sandbox #271 shard 2:** every Kylas API 429 (102) fell in one window of 60.0 s (11:53:00.354-11:54:00.002 UTC); two Leads RBAC logins gave up after 4 refreshes (22-23 s waited), 24-31 s early, and passed on retry once the window had ended. The ladder is now 7 refreshes of 3/5/8/12/15/15 s (ADR 0030), proved offline only (P1-P8, `check:transient-retry`); one episode, so confirm on the next shard log. **Call-logs `call-logs.spec.ts:156` (class c/d):** its first Leads load hit L68's Kanban view (`view=kanban` in the trace 12:46:07.650 and again after the reload 12:50:11); `call-logs` tests read the shared per-user list view without the `leadListPreferenceLock` reader lock.
 
 ### KI-97 — Deals: the share-rule page may show every switch off after a save from the page (class a, staging)
 - **Status:** open, seen once, not reproduced since · **Since:** 2026-12-08
