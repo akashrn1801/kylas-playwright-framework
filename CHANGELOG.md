@@ -9,6 +9,7 @@ Format: `- YYYY-MM-DD — <type>: <what> (<hash>)`. Detail lives in git history 
 
 ## Unreleased
 
+- 2026-12-09 — test(leads): L66/L72 fail by name on a wrong page
 - 2026-12-09 — feat(resilience, ADR 0030): one retry policy for API, login and setup, 429-page refresh, pressure card in the email, login stagger, duration-weighted planner (KI-98)
 - 2026-12-09 — refactor(billing): `src/modules/billing/` and `tests/{ui,rbac}/billing/` moved under `setup/` (8 tests unchanged); `setup/` only groups Setup-page modules, so the module name derivation, `specModules`, `check-scenarios` and `detect-tests.sh` read the folder inside it and the label stays "Billing" (`check:email-units`); `SetupAccessPage.openAndReadVerdict` replaces `BillingPage.openAndReadForbidden`.
 - 2026-12-09 — test(deals, contacts, companies, leads, quotations, products): own row menu and bulk bar (D52, C24, CO24, D11, CR2, COR2), read-only share tests merged and exact (COR12 retitled: Add Contact, Add Deal and Clone are expected), Q38/Q39 and restricted quotation menus, PS17, L56 phone text; shared `BasePage.assertListRowMenuAndBulkBar` / `assertBulkBarForRow` ([ADR 0029](docs/adr/0029-exact-menu-and-bulk-bar-assertions-and-the-setup-folder.md)).
