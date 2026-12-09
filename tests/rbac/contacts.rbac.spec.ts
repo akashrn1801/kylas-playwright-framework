@@ -1,5 +1,10 @@
 import { test, expect } from '../../src/fixtures/index';
-import { ContactsPage } from '../../src/modules/contacts/ContactsPage';
+import {
+  ContactsPage,
+  CONTACT_ROW_MENU,
+  CONTACT_BULK_BAR,
+  CONTACT_READ_ONLY_DETAIL_MENU,
+} from '../../src/modules/contacts/ContactsPage';
 import {
   generateContactData,
   generateAdminContactData,
@@ -41,6 +46,9 @@ test.describe('Contacts RBAC', () => {
     await contactsPage.goToContactsList();
     const contactId = await contactsPage.createContact(contactData);
     await contactsPage.assertContactCreated(contactData, contactId ?? undefined);
+    expect(contactId, 'The created contact id').not.toBeNull();
+    // Live 2026-12-08: the owner's row menu has no Reassign for a restricted user
+    await contactsPage.assertRowMenuAndBulkBar(contactData.firstName, contactId!, CONTACT_ROW_MENU.restrictedOwn, CONTACT_BULK_BAR.own);
     logger.success('CR2 passed');
   });
 
@@ -79,7 +87,10 @@ test.describe('Contacts RBAC', () => {
 
   // ── CR5 ───────────────────────────────────────────────────
 
-  test('@regression admin shares contact Read only restricted user sees only Clone in ellipsis not Delete Share Reassign', async ({
+  // WHY one test for the read-only share (merged with the old CR12, "no productivity icons"): both need the same shared contact. The exact
+  // sets were read live on staging (2026-12-08): the detail menu offers Add Deal and Clone (not only Clone); the list row offers Open in new
+  // tab, Clone and Send WA Message; the bulk bar Email, Whatsapp, Run Campaign and Export; the right panel shows none of the icons.
+  test('@regression admin shares contact Read only restricted user sees the exact read-only menus and no productivity icons', async ({
     adminPage,
     restrictedPage,
   }) => {
@@ -95,16 +106,17 @@ test.describe('Contacts RBAC', () => {
     // WHY: Share with Read only — no extra permissions
     await adminContactsPage.shareContact(restrictedUserName, []);
     await restrictedContactsPage.goToContactDetailsById(contactId!);
-    await restrictedContactsPage.openEllipsisMenu();
-    // WHY: Read only — restricted should NOT see Delete, Share, Reassign
-    await restrictedContactsPage.assertEllipsisOptionNotVisible('Delete');
-    await restrictedContactsPage.assertEllipsisOptionNotVisible('Share');
-    await restrictedContactsPage.assertEllipsisOptionNotVisible('Reassign');
-    // WHY: Read only — Clone and Add Deal should be visible
-    const cloneOption = restrictedPage.locator('.dropdown-menu.show a.dropdown-item').filter({ hasText: 'Clone' });
-    await expect(cloneOption).toBeVisible({ timeout: 5000 });
-    const addDealOption = restrictedPage.locator('.dropdown-menu.show a.dropdown-item').filter({ hasText: 'Add Deal' });
-    await expect(addDealOption).toBeVisible({ timeout: 5000 });
+    await restrictedContactsPage.assertDetailMenu(CONTACT_READ_ONLY_DETAIL_MENU);
+    await restrictedContactsPage.assertRightPanelIconNotVisible('Notes');
+    await restrictedContactsPage.assertRightPanelIconNotVisible('Tasks');
+    await restrictedContactsPage.assertRightPanelIconNotVisible('Meetings');
+    await restrictedContactsPage.assertRightPanelIconNotVisible('Call Logs');
+    await restrictedContactsPage.assertRowMenuAndBulkBar(
+      contactData.firstName,
+      contactId!,
+      CONTACT_ROW_MENU.readOnlyShare,
+      CONTACT_BULK_BAR.readOnlyShare
+    );
     logger.success('CR5 passed');
   });
 
@@ -430,32 +442,6 @@ test.describe('Contacts RBAC', () => {
   });
 
   // ── CR11 removed — Quotation panel empty for restricted user (app behavior)
-
-    // ── CR12 ──────────────────────────────────────────────────
-
-  test('@regression admin shares contact Read only restricted user sees no productivity icons', async ({
-    adminPage,
-    restrictedPage,
-  }) => {
-    test.setTimeout(480000);
-    const adminContactsPage = new ContactsPage(adminPage);
-    const restrictedContactsPage = new ContactsPage(restrictedPage);
-    const contactData = generateSharedContactData();
-    await adminContactsPage.goToContactsList();
-    const contactId = await adminContactsPage.createContact(contactData);
-    expect(contactId).not.toBeNull();
-    await adminContactsPage.searchAndOpenContact(contactData.firstName, contactId ?? undefined);
-    const restrictedUserName = await adminContactsPage.getLoggedInUserName('restricted');
-    // WHY: Share with Read only — no extra permissions
-    await adminContactsPage.shareContact(restrictedUserName, []);
-    await restrictedContactsPage.goToContactDetailsById(contactId!);
-    // WHY: Read only — NO productivity icons should be visible
-    await restrictedContactsPage.assertRightPanelIconNotVisible('Notes');
-    await restrictedContactsPage.assertRightPanelIconNotVisible('Tasks');
-    await restrictedContactsPage.assertRightPanelIconNotVisible('Meetings');
-    await restrictedContactsPage.assertRightPanelIconNotVisible('Call Logs');
-    logger.success('CR12 passed');
-  });
 
   // ── CR13 ──────────────────────────────────────────────────
 

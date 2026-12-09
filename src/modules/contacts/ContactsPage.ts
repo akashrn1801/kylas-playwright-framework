@@ -23,6 +23,18 @@ class TransientContactSaveError extends Error {
   }
 }
 
+// Menus as seen live on staging (2026-12-08). Admin's row menu adds Reassign; a read-only share keeps only the three non-editing items.
+export const CONTACT_ROW_MENU = {
+  adminOwn: ['Open in new tab', 'Edit', 'Reassign', 'Clone', 'Send WA Message', 'Delete'],
+  restrictedOwn: ['Open in new tab', 'Edit', 'Clone', 'Send WA Message', 'Delete'],
+  readOnlyShare: ['Open in new tab', 'Clone', 'Send WA Message'],
+};
+export const CONTACT_BULK_BAR = {
+  own: ['Email', 'Update', 'Whatsapp', 'Run Campaign', 'Export', 'Delete'],
+  readOnlyShare: ['Email', 'Whatsapp', 'Run Campaign', 'Export'],
+};
+export const CONTACT_READ_ONLY_DETAIL_MENU = ['Add Deal', 'Clone'];
+
 export class ContactsPage extends BasePage {
   // ──────────────────────────────────────────────────────────
   // 1. Retry Config
@@ -1073,6 +1085,23 @@ export class ContactsPage extends BasePage {
       description: 'Contact delete (DELETE /v1/contacts/{id})',
     });
     logger.success('Contact deleted');
+  }
+
+  /**
+   * Finds the contact in the list (fresh list + search, retried while the search index catches up), then checks its row menu and, with the
+   * row ticked, the bulk bar. Both must hold exactly the given buttons, in order.
+   */
+  async assertRowMenuAndBulkBar(firstName: string, contactId: number | string, rowMenu: string[], bulkBar: string[]): Promise<void> {
+    await this.retryFindContact(firstName);
+    await this.assertListRowMenuAndBulkBar(contactId, rowMenu, bulkBar, `Contact #${contactId}`);
+  }
+
+  /** The detail page's menu must hold exactly these items, in this order; the menu is left closed. */
+  async assertDetailMenu(expected: string[]): Promise<void> {
+    await this.openEllipsisMenu();
+    const actual = (await this.page.locator('.dropdown-menu.show a.dropdown-item').allInnerTexts()).map((text) => text.trim());
+    await this.page.keyboard.press('Escape');
+    expect(actual, 'Contact detail menu items').toEqual(expected);
   }
 
   async cloneContact(): Promise<number | null> {
