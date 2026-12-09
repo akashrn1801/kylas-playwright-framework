@@ -263,8 +263,12 @@ async function main(): Promise<void> {
   const lag = await failureOf(() => waitForRecordSearchable({ entity: 'lead', id: 7, request: 'POST /v1/search/global-search', timeoutMs: 2_500, search: async () => [1, 2] }));
   check(!!lag && /KI-43/.test(lag.message) && /not searchable after/.test(lag.message), 'a real poll timeout (the id never listed) says KI-43', lag?.message ?? 'did not fail');
   const keepStarted = Date.now();
-  await failureOf(() => waitForRecordSearchable({ entity: 'lead', id: 7, request: 'r', timeoutMs: 20_000, search: async () => { throw thrown429; } }));
-  check(Date.now() - keepStarted < 5_000, 'a thrown error ends the wait at once (not after the 20 s limit)', `${Date.now() - keepStarted} ms`);
+  // ADR 0030: a thrown 429/5xx is an answer about the environment and the poll goes on (the next check); any OTHER thrown error ends the wait at once
+  await failureOf(() => waitForRecordSearchable({ entity: 'lead', id: 7, request: 'r', timeoutMs: 20_000, search: async () => { throw new Error('globalSearchLeadIds failed: HTTP 400 {"code":"x"}'); } }));
+  check(Date.now() - keepStarted < 5_000, 'a thrown definitive error (HTTP 400) ends the wait at once (not after the 20 s limit)', `${Date.now() - keepStarted} ms`);
+  let transientCalls = 0;
+  await waitForRecordSearchable({ entity: 'lead', id: 7, request: 'r', timeoutMs: 10_000, search: async () => { if (++transientCalls < 3) throw thrown429; return [7]; } });
+  check(transientCalls === 3, 'two thrown 429s inside the poll do not fail it: the third answer lists the id (ADR 0030)', `${transientCalls}`);
   let ok = 0;
   await waitForRecordSearchable({ entity: 'lead', id: 7, request: 'r', timeoutMs: 2_500, search: async () => (++ok < 2 ? [] : [7]) });
   check(true, 'an id that shows up is accepted', '');

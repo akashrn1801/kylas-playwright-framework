@@ -1,0 +1,3 @@
+# Pressure fixture
+
+`recovery-by-shard.json` is SYNTHETIC: events shaped like the retry policy's real output (ADR 0030), modelled on the failures of the first sandbox run on 6f13e59 (429 on `getSmartLists`, `createLead`, `findRules` and `/users/login`; 500 on `GET /v1/meetings/layout/list` and `PUT /v1/meetings/{id}`; the app's 429 page; slow `?id=` detail reads) so the report and the email can be proven offline. The counts are NOT from a real run; the shard artifacts of that run were not available when it was written. Replace it with the merged `misc-errors.json` `recoveryByShard` of a real run when one exists.

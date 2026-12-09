@@ -96,8 +96,30 @@ function checkReal(): { violations: string[]; summary: string } {
   return { violations, summary: `real @regression: ${plan.shards.length} shard(s) of ${plan.shards.map((s) => s.testCount).join('/')} (${plan.testCount} tests, ${planned.size} files) + stage ${[...stage.values()].reduce((a, b) => a + b, 0)} in ${stage.size} file(s)` };
 }
 
+// ADR 0030: duration weights. Two shards, files of equal test count but 10x different measured time: count packing puts the two slow files
+// together by tie order, duration packing must split them; unmeasured files weigh tests x the median; no weights = unchanged count packing.
+function checkWeighted(): string[] {
+  const out: string[] = [];
+  const entries: FileEntry[] = ['a', 'b', 'c', 'd'].map((f) => ({ file: `${f}.spec.ts`, testCount: 5 }));
+  const seconds = new Map([
+    ['a.spec.ts', { seconds: 1000, tests: 5 }],
+    ['b.spec.ts', { seconds: 900, tests: 5 }],
+    ['c.spec.ts', { seconds: 100, tests: 5 }],
+    ['d.spec.ts', { seconds: 100, tests: 5 }],
+  ]);
+  const shards = binPack(entries, 10, seconds);
+  const slowTogether = shards.some((s) => s.files.includes('a.spec.ts') && s.files.includes('b.spec.ts'));
+  if (shards.length !== 2 || slowTogether) out.push(`weighted: the two slow files must be in different shards, got ${JSON.stringify(shards.map((s) => s.files))}`);
+  const unmeasured = binPack([...entries, { file: 'e.spec.ts', testCount: 5 }], 10, seconds);
+  if (unmeasured.reduce((n, s) => n + s.files.length, 0) !== 5) out.push('weighted: an unmeasured file was dropped');
+  const plain = JSON.stringify(binPack(entries, 10));
+  if (plain !== JSON.stringify(binPack(entries, 10, new Map()))) out.push('weighted: empty weights must equal the count-based plan');
+  return out;
+}
+
 function main(): void {
   const synthetic = checkSynthetic();
+  synthetic.violations.push(...checkWeighted());
   const real = checkReal();
   const violations = [...synthetic.violations, ...real.violations];
   if (violations.length === 0) {
