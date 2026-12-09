@@ -1069,6 +1069,40 @@ export class BasePage {
     }
   }
 
+  // WHY (2026-12-08, staging, reproduced on purpose): the app's keyboard shortcuts listen on the document and are ignored only
+  // while an editable element has focus. A `keyboard.type()` that lands on BODY (the click that should have focused the field
+  // missed, or a re-render took the focus) types nothing and fires chords instead: on /sales/tasks/list a bare `g` then `d` went
+  // to /sales/deals/list with no click, and `c` then a letter opens an Add form. The poll waits for the focus the preceding
+  // click should have set, then types; when it never arrives the failure names the element that has the focus.
+  protected async typeIntoFocusedField(text: string, description: string, options: { delay?: number } = {}): Promise<void> {
+    await this.withSessionExpiryRecovery(() =>
+      expect
+        .poll(() => this.describeFocusForTyping(), {
+          timeout: config.timeouts.expect,
+          message: `${description}: typing needs an editable field with the focus (shortcut chords fire when the focus is on the page)`,
+        })
+        .toBe('editable')
+    );
+    logger.info(`Typing into ${description}`);
+    await this.page.keyboard.type(text, options);
+  }
+
+  private async describeFocusForTyping(): Promise<string> {
+    return this.page.evaluate(() => {
+      const el = document.activeElement as HTMLElement | null;
+      if (!el) return 'no element has the focus';
+      const tag = el.tagName.toLowerCase();
+      const type = (el as HTMLInputElement).type;
+      const nonTextInputs = ['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'image', 'range', 'color'];
+      const editable =
+        tag === 'textarea' ||
+        (tag === 'input' && !nonTextInputs.includes(type)) ||
+        el.isContentEditable ||
+        el.getAttribute('role') === 'textbox';
+      return editable ? 'editable' : `the focus is on <${tag}${el.id ? `#${el.id}` : ''}>, not an editable field`;
+    });
+  }
+
   // WHY this exists (2026-09-21, Form Field Limit feature): confirmed live
   // that every standard (non-custom) field across this app's create/edit
   // forms is addressable by its real HTML `name` attribute (e.g.
@@ -1828,6 +1862,70 @@ export class BasePage {
       await tryRecoverSessionForPage(this.page, urlBeforeAssertion);
       await expect(this.page).toHaveURL(expectedUrl);
     }
+  }
+
+  // WHY these three live here (2026-12-08, live findings): every list module has a row menu and a bulk bar, and each was asserted by hand
+  // or not at all (Deals and Companies had no check; their toggle is a bare `button.btn.dropdown-toggle`, Leads and Contacts wrap it in
+  // `.text-format-dd`, so the toggle is passed in by the module's page object). One exact, ordered comparison, used by the UI and the RBAC
+  // specs of every module, means a new, removed or reordered action fails by name instead of going unnoticed.
+  async readRowMenuItems(row: Locator, toggle: Locator, description: string): Promise<string[]> {
+    await this.withSessionExpiryRecovery(() => expect(row, `${description}: the row`).toBeVisible({ timeout: config.timeouts.navigation }));
+    await row.hover();
+    await this.click(toggle, `${description} menu toggle`);
+    const items = this.page.locator('.dropdown-menu.show .dropdown-item');
+    await expect(items.first(), `${description}: the menu items`).toBeVisible({ timeout: config.timeouts.expect });
+    const options = (await items.allTextContents()).map((text) => text.trim()).filter(Boolean);
+    await this.page.keyboard.press('Escape');
+    return options;
+  }
+
+  async assertRowMenuExact(row: Locator, toggle: Locator, expected: string[], description: string): Promise<void> {
+    logger.info(`Asserting ${description} menu equals: ${expected.join(', ')}`);
+    const actual = await this.readRowMenuItems(row, toggle, description);
+    expect(actual, `${description} menu items`).toEqual(expected);
+    logger.success(`${description} menu matches`);
+  }
+
+  async assertBulkBarExact(bar: Locator, expected: string[], description: string): Promise<void> {
+    logger.info(`Asserting ${description} equals: ${expected.join(', ')}`);
+    // WHY visible first: a bar that is absent or hidden reads as no buttons, which would satisfy an empty expectation
+    await this.withSessionExpiryRecovery(() => expect(bar, `${description}: the bar`).toBeVisible({ timeout: config.timeouts.expect }));
+    await this.withSessionExpiryRecovery(() =>
+      expect
+        .poll(async () => (await bar.locator('button').allInnerTexts()).map((text) => text.trim()), {
+          timeout: config.timeouts.expect,
+          message: description,
+        })
+        .toEqual(expected)
+    );
+  }
+
+  // WHY a click at the checkbox's own position (staging 2026-12-08, Tasks and Companies): the visible box is a 15 x 15 pseudo-element at the
+  // top-left of its `.custom-control` wrapper, so the wrapper's centre misses it and a plain `check()` is not what a user does. The bar
+  // exists only while a row is ticked: tick, read the bar, untick again (nothing on the bar is clicked).
+  async assertBulkBarForRow(control: Locator, checkbox: Locator, bar: Locator, expected: string[], description: string): Promise<void> {
+    await this.withSessionExpiryRecovery(() => expect(control, `${description}: the row checkbox`).toBeVisible({ timeout: config.timeouts.expect }));
+    await control.click({ position: { x: 7, y: 7 }, timeout: config.timeouts.expect });
+    await this.withSessionExpiryRecovery(() => expect(checkbox, `${description}: the row should be ticked`).toBeChecked({ timeout: config.timeouts.expect }));
+    await this.assertBulkBarExact(bar, expected, description);
+    await control.click({ position: { x: 7, y: 7 }, timeout: config.timeouts.expect });
+    await this.withSessionExpiryRecovery(() => expect(checkbox, `${description}: the row should be unticked`).not.toBeChecked({ timeout: config.timeouts.expect }));
+  }
+
+  // Companies, Contacts and Deals share one list structure (staging 2026-12-08): a react-table `.rt-tr` per record holds its `#check_<id>`
+  // and one bare `button.btn.dropdown-toggle` (the `.quick-filter-trigger` buttons beside the cells carry the same classes and are excluded).
+  // The caller finds the record first (fresh list + search); this checks its row menu, then the bulk bar with the row ticked.
+  async assertListRowMenuAndBulkBar(recordId: number | string, rowMenu: string[], bulkBar: string[], description: string): Promise<void> {
+    const row = this.page.locator('.rt-tbody .rt-tr').filter({ has: this.page.locator(`#check_${recordId}`) }).first();
+    await this.withSessionExpiryRecovery(() => expect(row, `${description}: the list row`).toBeVisible({ timeout: config.timeouts.expect }));
+    await this.assertRowMenuExact(row, row.locator('button.btn.dropdown-toggle:not(.quick-filter-trigger)'), rowMenu, `${description} row`);
+    await this.assertBulkBarForRow(
+      row.locator('.custom-control').first(),
+      row.locator(`#check_${recordId}`),
+      this.page.locator('.bulk-actions').first(),
+      bulkBar,
+      `${description} bulk action bar buttons`
+    );
   }
 
   // ─── Utility ──────────────────────────────────────────────
