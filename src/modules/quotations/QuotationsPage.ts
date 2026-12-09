@@ -48,6 +48,17 @@ class QuotationLayoutLoadError extends Error {
   }
 }
 
+// Menus as seen live on staging (2026-12-08). The owner's quotation has all four; a quotation that someone else created is missing
+// Delete. "Send for Approval" is only ever read here, never clicked: it starts an approval flow.
+export const QUOTATION_ROW_MENU = {
+  own: ['Edit', 'Send for Approval', 'Delete', 'Download'],
+  createdByAnother: ['Edit', 'Send for Approval', 'Download'],
+};
+// The detail page's menu: the owner's also holds Delete and Send Over Email; a restricted user's view of another's quotation does not.
+export const QUOTATION_DETAIL_MENU = {
+  createdByAnother: ['Send for Approval', 'Download'],
+};
+
 export class QuotationsPage extends BasePage {
   // ─── 1. Retry config ────────────────────────────────────────────────────────
   // WHY: Centralised in config.searchRetry — single place to tune retry behaviour
@@ -71,6 +82,14 @@ export class QuotationsPage extends BasePage {
       .filter({ hasText: quotationNumber })
       .locator('button.btn.dropdown-toggle')
       .first();
+
+  // staging 2026-12-08: the list is a react-table; one `.rt-tr` per quotation, its first `.rt-td` holds the id
+  private readonly listRowById = (quotationId: string): Locator =>
+    this.page
+      .locator('.rt-tbody .rt-tr')
+      .filter({ has: this.page.locator('.rt-td', { hasText: new RegExp(`^\\s*${quotationId}\\s*$`) }) })
+      .first();
+  private readonly rowMenuToggle = (row: Locator): Locator => row.locator('button.dropdown-toggle');
 
   // Modal
   private readonly modal = (): Locator => this.page.locator('#editEntityModal');
@@ -209,6 +228,15 @@ export class QuotationsPage extends BasePage {
       .first();
   private readonly ellipsisMenuItem = (text: string): Locator =>
     this.page.locator('.dropdown-menu .dropdown-item').filter({ hasText: text });
+  // WHY direct children only (staging 2026-12-08): the owner's Delete item holds a second `.delete-button.dropdown-item` inside itself,
+  // so every `.dropdown-item` read or filter by "Delete" meets it twice
+  private readonly detailMenuItems = (): Locator => this.page.locator('.dropdown-menu.show > .dropdown-item');
+  private readonly deleteConfirmModal = (): Locator => this.page.locator('#confirmModal');
+  // Detail fields (staging 2026-12-08): read-only timestamps are `.read-only-info` blocks (label + `span.title`, "-" while unset); the
+  // approval state has its own container; each product row's HSN Or SAC Code and Country Of Origin are `.hsnSacCode` / `.countryOfOrigin`
+  private readonly readOnlyDetailValue = (label: string): Locator =>
+    this.page.locator('.read-only-info').filter({ has: this.page.locator('label', { hasText: new RegExp(`^\\s*${label}\\s*$`) }) }).locator('span.title');
+  private readonly approvalStateField = (): Locator => this.page.locator('.quotation__approval-state__field-value');
 
   // Toast
   private readonly successToast = (): Locator =>
@@ -2600,6 +2628,85 @@ export class QuotationsPage extends BasePage {
     logger.success(`Downloaded: ${filename} (${stats.size} bytes)`);
     return { filename, size: stats.size };
   }
+  // ─── 9. Menus, delete and detail fields (live findings, 2026-12-08) ───────────────────────────────────────
+
+  /** The row menu of one listed quotation (search for it first) must hold exactly these items, in this order. */
+  async assertRowMenu(quotationId: string, expected: string[]): Promise<void> {
+    const row = this.listRowById(quotationId);
+    await this.withSessionExpiryRecovery(() =>
+      expect(row, `The list row of quotation #${quotationId}`).toBeVisible({ timeout: config.timeouts.expect })
+    );
+    await this.assertRowMenuExact(row, this.rowMenuToggle(row), expected, `Quotation row #${quotationId}`);
+  }
+
+  /** The detail page's menu (open the detail first) must hold exactly these top-level items; the page is left as it was. */
+  async assertDetailMenu(expected: string[]): Promise<void> {
+    await this.click(this.ellipsisMenuButton(), 'quotation detail menu');
+    await this.withSessionExpiryRecovery(() =>
+      expect(this.detailMenuItems().first(), 'The detail menu').toBeVisible({ timeout: config.timeouts.expect })
+    );
+    const actual = (await this.detailMenuItems().allInnerTexts()).map((text) => text.trim());
+    await this.page.keyboard.press('Escape');
+    expect(actual, 'Quotation detail menu items').toEqual(expected);
+  }
+
+  // Staging 2026-12-08: the detail menu's Delete opens #confirmModal "Delete Quotation / Are you sure you want to delete the quotation?"
+  // with Cancel / "Yes, Delete", answers DELETE /v1/quotations/<id> 200 and stays on the list.
+  async deleteQuotation(quotationId: string): Promise<void> {
+    logger.info(`Deleting quotation #${quotationId} from its detail menu`);
+    await this.click(this.ellipsisMenuButton(), 'quotation detail menu');
+    await this.click(this.detailMenuItems().filter({ hasText: /^\s*Delete\s*$/ }).first(), 'Delete in the quotation menu');
+    await this.withSessionExpiryRecovery(() =>
+      expect(this.deleteConfirmModal(), 'The delete confirmation').toContainText('Are you sure you want to delete the quotation?', {
+        timeout: config.timeouts.expect,
+      })
+    );
+    await this.saveAndAwait(() => this.click(this.deleteConfirmModal().locator('#confirm'), 'confirm quotation delete'), {
+      method: 'DELETE',
+      urlRe: new RegExp(`^/v1/quotations/${quotationId}/?$`),
+      description: `Quotation delete (DELETE /v1/quotations/${quotationId})`,
+    });
+    await this.assertOnListPage();
+    logger.success(`Quotation #${quotationId} deleted`);
+  }
+
+  /** A deleted quotation's own URL no longer loads it: the detail GET is refused (live, an unknown id answers 422). */
+  async assertQuotationGone(quotationId: string): Promise<void> {
+    const answer = this.armResponseWaitWithRecovery(
+      (res) => res.request().method() === 'GET' && new RegExp(`^/v1/quotations/${quotationId}/?$`).test(new URL(res.url()).pathname),
+      `Quotation #${quotationId} detail GET`,
+      20000
+    );
+    answer.catch(() => undefined);
+    await this.navigateTo(`${config.appUrl}/sales/quotations/details/${quotationId}`);
+    const status = (await answer).status();
+    expect(status, `GET /v1/quotations/${quotationId} after the delete`).toBe(422);
+    logger.success(`Quotation #${quotationId} is gone (detail GET ${status})`);
+  }
+
+  /** Approval State and the three read-only timestamps of a quotation that was just created as a draft (live: "Draft" and "-"). */
+  async assertDraftApprovalFields(): Promise<void> {
+    await this.withSessionExpiryRecovery(async () => {
+      await expect(this.approvalStateField(), 'Approval State').toContainText('Draft', { timeout: config.timeouts.expect });
+      for (const label of ['Sent At', 'Closed At', 'Approval State Changed At']) {
+        await expect(this.readOnlyDetailValue(label), `${label} of an unsent draft`).toHaveText(/^\s*-\s*$/, { timeout: config.timeouts.expect });
+      }
+    });
+  }
+
+  /** The first product row shows its HSN Or SAC Code and Country Of Origin with labels and a value. */
+  async assertProductRowTaxDetails(): Promise<{ hsnSacCode: string; countryOfOrigin: string }> {
+    const read = async (cls: string, label: string): Promise<string> => {
+      const block = this.page.locator(`.${cls}`).first();
+      await this.withSessionExpiryRecovery(async () => {
+        await expect(block.locator('.title'), `${label} label`).toHaveText(label, { timeout: config.timeouts.expect });
+        await expect(block.locator('.value'), `${label} value`).toHaveText(/\S/, { timeout: config.timeouts.expect });
+      });
+      return ((await block.locator('.value').textContent()) ?? '').trim();
+    };
+    return { hsnSacCode: await read('hsnSacCode', 'HSN Or SAC Code'), countryOfOrigin: await read('countryOfOrigin', 'Country Of Origin') };
+  }
+
   async performSearchPublic(value: string): Promise<void> {
     await this.performSearch(value);
   }
