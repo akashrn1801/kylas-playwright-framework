@@ -1,5 +1,5 @@
 import { test, expect } from '../../src/fixtures/index';
-import { TasksPage } from '../../src/modules/tasks/TasksPage';
+import { TasksPage, TASK_ROW_MENU } from '../../src/modules/tasks/TasksPage';
 import { logger } from '../../src/utils/logger';
 import { config } from '../../config/config';
 import {
@@ -256,15 +256,16 @@ test.describe('Tasks RBAC', () => {
     // WHY: The admin's assignment write and this read happen on separate
     // sessions — searchTaskById() is a single navigation + wait with no retry,
     // so if propagation genuinely lags, it silently warns and moves on,
-    // leaving assertDeleteOptionNotVisible() to open the ellipsis on a task
+    // leaving assertRowMenu() to open the ellipsis on a task
     // row that was never confirmed present. assertTaskInList() retries across
     // fresh navigations via retryFindTask() (config.searchRetry), which is
     // the same mechanism assertTaskCreated() above already relies on.
     await restrictedTasks.goToTasksList();
     await restrictedTasks.assertTaskInList(adminData.name, taskId);
 
-    // WHY: Restricted user is only assignee — cannot delete admin-owned task
-    await restrictedTasks.assertDeleteOptionNotVisible(taskId!);
+    // WHY: Restricted user is only assignee — cannot delete or share an admin-owned task. The whole menu is asserted (staging
+    // 2026-12-08: Edit, Change Due Date, Mark as Completed, Clone), which includes the absence of Delete and Share.
+    await restrictedTasks.assertRowMenu(taskId!, TASK_ROW_MENU.assignedToRestricted);
     logger.success('TK20 passed');
   });
 

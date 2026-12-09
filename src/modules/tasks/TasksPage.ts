@@ -13,6 +13,17 @@ import { NotesPage } from '../notes/NotesPage';
 
 class InaccessibleRelationError extends Error {}
 
+// The row menu of a listed task per state (staging 2026-12-08). The UI and the RBAC specs both assert against these.
+export const TASK_ROW_MENU = {
+  open: ['Edit', 'Change Due Date', 'Mark as Completed', 'Share', 'Clone', 'Delete'],
+  completed: ['Edit', 'Change Due Date', 'Share', 'Clone', 'Delete'],
+  // an admin task assigned to the restricted user: no Share, no Delete
+  assignedToRestricted: ['Edit', 'Change Due Date', 'Mark as Completed', 'Clone'],
+};
+
+// The smartlist buttons above the list (staging 2026-12-08); "My Tasks" is the one that is active on load.
+export const TASK_SMART_LISTS = ['My Tasks', 'My Open Tasks Today', 'My Open Tasks Tomorrow', 'My High Priority Tasks'];
+
 // WHY: the shape of a task-save error response body — a dynamic API response,
 // not something Playwright/TypeScript can know statically. Captures exactly
 // the one field this file's error-classification method reads (confirmed
@@ -115,7 +126,7 @@ export class TasksPage extends BasePage {
   private readonly detailPanelEditButton = () =>
     this.page.locator('.title-wrapper .page-header-action button[data-original-title="Edit"]');
 
-  // WHY: 3-dot ellipsis on list item row — opens Edit/Change Due Date/Mark as Completed/Clone menu
+  // WHY: 3-dot ellipsis on list item row — opens Edit/Change Due Date/Mark as Completed/Share/Clone/Delete (see TASK_ROW_MENU)
   private readonly listItemEllipsisButton = (taskId: number) =>
     this.page.locator(`li#task_${taskId} button.btn-transparent`);
 
@@ -127,6 +138,45 @@ export class TasksPage extends BasePage {
 
   private readonly detailPanelMarkCompleteButton = () =>
     this.page.locator('button.btn-outline-primary.btn-sm', { hasText: 'Mark as complete' });
+
+  // ──────────────────────────────────────────────────────────
+  // Locators — Row selection, delete, Internals, list controls
+  // ──────────────────────────────────────────────────────────
+
+  // WHY a click at the box's own position (staging 2026-12-08, measured): the visible box is the empty label's ::before, 15 x 15 at the top-left
+  // of a 39 x 125 `.custom-control` wrapper (the label itself is 0 x 2, never visible), so the wrapper's centre, the label and a plain
+  // `check()` on the input all miss it; a click at (7, 7) of the wrapper hits the label's box like a user's click and ticks the row.
+  private readonly taskRowCheckboxControl = (taskId: number) =>
+    this.page.locator(`li#task_${taskId} .custom-control:has(#check_${taskId})`);
+
+  private readonly taskRowCheckbox = (taskId: number) => this.page.locator(`li#task_${taskId} #check_${taskId}`);
+
+  private readonly bulkActionBar = () => this.page.locator('.bulk-actions').first();
+
+  private readonly deleteConfirmModal = () => this.page.locator('#confirmModal');
+
+  private readonly internalsDetailTab = () =>
+    this.page.locator('a.nav-item.nav-link').filter({ hasText: /^\s*Internals\s*$/ });
+
+  private readonly smartListButton = (label: string) =>
+    this.page.getByRole('button', { name: label, exact: true });
+
+  // staging 2026-12-08 (live): the app keeps the last smartlist chosen per user, so which one is active on load is a stored preference;
+  // the active one is the only `button.quick-access-button` that carries the class `active`
+  private readonly activeSmartListButton = () => this.page.locator('button.quick-access-button.active');
+
+  private readonly filtersButton = () => this.page.locator('[data-original-title="Filters"]').first();
+
+  private readonly filterPanel = () => this.page.locator('#filterModal');
+
+  private readonly filterPanelCloseButton = () => this.filterPanel().locator('button.close').first();
+
+  // staging 2026-12-08: each inline message is a `span.invalid-feedback` inside its field's `.form-group`; the form footer repeats the
+  // errors as `p.help-text.error` ("Status is a required field") with a (1/n) pager
+  private readonly fieldsWithInlineError = () =>
+    this.detailedTaskModal().locator('.form-group').filter({ has: this.page.locator('.invalid-feedback') });
+
+  private readonly footerErrorSummary = () => this.detailedTaskModal().locator('.helptext-wrapper .help-text.error');
 
   // ──────────────────────────────────────────────────────────
   // Constructor
@@ -1587,16 +1637,161 @@ export class TasksPage extends BasePage {
     logger.success(`Status confirmed: ${expectedStatus}`);
   }
 
-  async assertDeleteOptionNotVisible(taskId: number): Promise<void> {
-    logger.info(`Asserting Delete option not visible for task ${taskId}`);
-    await this.openListItemEllipsis(taskId);
-    const deleteOption = this.page.locator('.dropdown-menu.show .dropdown-item', {
-      hasText: 'Delete',
+  // ──────────────────────────────────────────────────────────
+  // Row menu, bulk bar, delete, Internals, required fields, list controls (live findings, 2026-12-08)
+  // ──────────────────────────────────────────────────────────
+
+  /** The row menu of one listed task must hold exactly these items, in this order (shared helper in BasePage). */
+  async assertRowMenu(taskId: number, expected: string[]): Promise<void> {
+    await this.assertRowMenuExact(this.taskListItemById(taskId), this.listItemEllipsisButton(taskId), expected, `Task row #${taskId}`);
+  }
+
+  // WHY ticking the row then unticking it: the bar exists only while a row is selected (staging: `.bulk-actions` holds the buttons
+  // Update and Export, classes bulk-update-cta / bulk-export-cta); only their labels are read, nothing is clicked.
+  async assertBulkBar(taskId: number, expected: string[]): Promise<void> {
+    logger.info(`Ticking the row of task ${taskId}`);
+    await this.assertBulkBarForRow(this.taskRowCheckboxControl(taskId), this.taskRowCheckbox(taskId), this.bulkActionBar(), expected, 'Task bulk action bar buttons');
+  }
+
+  // Staging 2026-12-08: the row menu's Delete opens #confirmModal ("Delete Task / Are you sure you want to delete this task?",
+  // Cancel / Delete) and answers DELETE /v1/tasks/<id> 200; no toast.
+  async deleteTask(taskId: number): Promise<void> {
+    logger.info(`Deleting task ${taskId} via the row menu`);
+    await this.clickEllipsisOption(taskId, 'Delete');
+    await this.withSessionExpiryRecovery(() =>
+      expect(this.deleteConfirmModal(), 'The delete confirmation').toContainText('Are you sure you want to delete this task?', {
+        timeout: config.timeouts.expect,
+      })
+    );
+    await this.saveAndAwait(
+      () => this.click(this.deleteConfirmModal().locator('button').filter({ hasText: /^\s*Delete\s*$/ }), 'confirm task delete'),
+      {
+        method: 'DELETE',
+        urlRe: new RegExp(`^/v1/tasks/${taskId}/?$`),
+        description: `Task delete (DELETE /v1/tasks/${taskId})`,
+      }
+    );
+    logger.success(`Task ${taskId} deleted`);
+  }
+
+  // WHY the search answer is awaited first: `?id=` answers with a list of the one task, so the empty list means something only
+  // after that answer arrived (an unrendered list also has no row).
+  async assertTaskDeleted(taskId: number): Promise<void> {
+    logger.info(`Asserting task ${taskId} is gone`);
+    const searched = this.armResponseWaitWithRecovery(
+      (res) => res.request().method() === 'POST' && /\/v1\/tasks\/search/.test(new URL(res.url()).pathname),
+      `Tasks search for ?id=${taskId}`,
+      config.timeouts.navigation
+    );
+    searched.catch(() => undefined);
+    await this.navigateTo(`${config.appUrl}/sales/tasks/list?id=${taskId}`);
+    const answer = await searched;
+    expect(answer.ok(), `POST /v1/tasks/search for ?id=${taskId} should answer 2xx`).toBeTruthy();
+    await this.withSessionExpiryRecovery(() =>
+      expect(this.taskListItemById(taskId), `Task ${taskId} should be gone`).toHaveCount(0, { timeout: config.timeouts.expect })
+    );
+    logger.success(`Task ${taskId} confirmed gone`);
+  }
+
+  /** Reads one field of the open task's detail by its container id (`[id="<internal name>"] .title`), on the tab it is on. */
+  async readTaskDetailField(containerId: string): Promise<string> {
+    const value = this.page.locator(`[id="${containerId}"] .title`).first();
+    await this.withSessionExpiryRecovery(() => expect(value, `Task detail field ${containerId}`).toBeVisible({ timeout: config.timeouts.expect }));
+    return ((await value.textContent()) ?? '').trim();
+  }
+
+  /** Internals tab (staging 2026-12-08: Original Due Date and Completed At, "-" while unset). */
+  async openTaskInternalsTab(): Promise<void> {
+    await this.click(this.internalsDetailTab(), 'Internals tab');
+  }
+
+  // WHY Escape before cancelling: an invalid react-select opens a full-viewport overlay that swallows the next click (watch-items.md).
+  // Staging 2026-12-08 (live): with only the Name filled the Save is refused in the browser and no POST /v1/tasks is sent; only Name and
+  // Status are required (Type and Priority are not: a task with only Name and Status saves), so the form shows "This is a required field"
+  // under Status and the footer summary "Status is a required field".
+  async readRequiredFieldMessagesWithNameOnly(
+    name: string
+  ): Promise<{ inline: Array<{ field: string; message: string }>; summary: string[]; postsSent: number }> {
+    await this.openDetailedTaskForm();
+    await this.fillTaskName(name);
+    const posts = this.watchRequests((r) => r.method() === 'POST' && /^\/v1\/tasks\/?$/.test(new URL(r.url()).pathname));
+    try {
+      await this.click(this.detailedTaskSaveButton(), 'save button');
+      await this.withSessionExpiryRecovery(() =>
+        expect(this.fieldsWithInlineError().first(), 'A required-field message should appear').toBeVisible({ timeout: config.timeouts.expect })
+      );
+      // WHY the footer is awaited too (staging 2026-12-08, 3 live rounds): the inline message shows ~0.15 s after Save, the footer summary ~1 s after
+      await this.withSessionExpiryRecovery(() =>
+        expect(this.footerErrorSummary().first(), 'The footer error summary should appear').toBeVisible({ timeout: config.timeouts.expect })
+      );
+      const clean = (text: string | null): string => (text ?? '').replace(/\s+/g, ' ').trim();
+      const groups = this.fieldsWithInlineError();
+      const inline: Array<{ field: string; message: string }> = [];
+      for (let i = 0; i < (await groups.count()); i++) {
+        inline.push({
+          field: clean(await groups.nth(i).locator('label').first().textContent()).replace(/\s*\*$/, ''),
+          message: clean(await groups.nth(i).locator('.invalid-feedback').first().textContent()),
+        });
+      }
+      const summary = (await this.footerErrorSummary().allTextContents()).map(clean).filter(Boolean);
+      return { inline, summary, postsSent: posts.sentCount() };
+    } finally {
+      posts.stop();
+      await this.page.keyboard.press('Escape');
+      await this.closeDetailedModalIfOpen();
+    }
+  }
+
+  /** Loads the default list and returns the query of its first search (staging: page=0, size=10, sort=dueDate,asc). */
+  async readDefaultListSearchQuery(): Promise<{ page: string | null; size: string | null; sort: string | null }> {
+    const searched = this.armResponseWaitWithRecovery(
+      (res) => res.request().method() === 'POST' && /^\/v1\/tasks\/search\/?$/.test(new URL(res.url()).pathname),
+      'Default Tasks list search (POST /v1/tasks/search)',
+      config.timeouts.navigation
+    );
+    searched.catch(() => undefined);
+    await this.navigateTo(`${config.appUrl}/sales/tasks/list`);
+    const answer = await searched;
+    expect(answer.ok(), 'The default Tasks list search should answer 2xx').toBeTruthy();
+    const query = new URL(answer.url()).searchParams;
+    return { page: query.get('page'), size: query.get('size'), sort: query.get('sort') };
+  }
+
+  async assertActiveSmartList(label: string): Promise<void> {
+    await this.withSessionExpiryRecovery(async () => {
+      await expect(this.activeSmartListButton(), 'Exactly one smartlist is active').toHaveCount(1, { timeout: config.timeouts.expect });
+      await expect(this.activeSmartListButton(), `Smartlist "${label}" should be the active one`).toHaveText(label, { timeout: config.timeouts.expect });
     });
-    const visible = await deleteOption.isVisible().catch(() => false);
-    if (visible) throw new Error('Delete option should NOT be visible for restricted user');
-    await this.page.keyboard.press('Escape');
-    logger.success('Delete option correctly absent');
+  }
+
+  // Makes `label` the active smartlist. Selecting the active one sends no search, so it is only clicked when another one is active.
+  async selectSmartList(label: string): Promise<void> {
+    await this.withSessionExpiryRecovery(() => expect(this.activeSmartListButton()).toHaveCount(1, { timeout: config.timeouts.expect }));
+    if ((await this.activeSmartListButton().innerText()).trim() === label) {
+      logger.info(`Smartlist "${label}" is already active`);
+      return;
+    }
+    logger.info(`Selecting smartlist "${label}"`);
+    await this.saveAndAwait(() => this.click(this.smartListButton(label), `smartlist ${label}`), {
+      method: 'POST',
+      urlRe: /^\/v1\/tasks\/search\/?$/,
+      description: `Tasks list search after selecting "${label}"`,
+    });
+  }
+
+  // Staging 2026-12-08: the Filters panel (`#filterModal`, no backdrop, ignores Escape, closes with its X) opens with the default
+  // "Created At = Current Month" filter and "Smart List Filters Applied".
+  async assertDefaultFiltersPanel(): Promise<void> {
+    await this.click(this.filtersButton(), 'Filters button');
+    await this.withSessionExpiryRecovery(async () => {
+      const panel = this.filterPanel();
+      await expect(panel, 'The filters panel').toContainText('Filter Tasks by', { timeout: config.timeouts.expect });
+      await expect(panel, 'The default Created At filter').toContainText('Created At', { timeout: config.timeouts.expect });
+      await expect(panel, 'The default period').toContainText('Current Month', { timeout: config.timeouts.expect });
+      await expect(panel, 'The smartlist filters note').toContainText('Smart List Filters Applied', { timeout: config.timeouts.expect });
+    });
+    await this.click(this.filterPanelCloseButton(), 'close the filters panel');
+    await this.withSessionExpiryRecovery(() => expect(this.filterPanel()).toBeHidden({ timeout: config.timeouts.expect }));
   }
 
   // ──────────────────────────────────────────────────────────
