@@ -1,6 +1,6 @@
 import { test, expect } from '../../../src/fixtures/index';
 import { safeWaitForURL } from '../../../src/utils/navigation';
-import { DealsPage } from '../../../src/modules/deals/DealsPage';
+import { DealsPage, DEAL_ROW_MENU, DEAL_BULK_BAR } from '../../../src/modules/deals/DealsPage';
 import {
   generateDealData,
   generateAdminDealData,
@@ -863,5 +863,19 @@ test.describe('Deals', () => {
     if (!dealId) throw new Error('Deal ID not captured after create');
     await dealsPage.updateDealAttachingProduct(data, data.name, dealId, fixture.name);
     logger.success('D51 passed');
+  });
+
+  // Live findings 2026-12-08: the owner's row menu and bulk bar of a deal
+  test('@regression admin should see the row menu and bulk bar of an own deal', async ({ adminPage }) => {
+    test.setTimeout(480000);
+    const dealsPage = new DealsPage(adminPage);
+    const data = generateAdminDealData();
+    await dealsPage.goToDealsList();
+    const dealId = await dealsPage.createDeal(data);
+    expect(dealId, 'The created deal id').not.toBeNull();
+
+    await dealsPage.assertRowMenuAndBulkBar(data.name, dealId!, DEAL_ROW_MENU.adminOwn, DEAL_BULK_BAR.own);
+
+    logger.success('D52 passed');
   });
 });

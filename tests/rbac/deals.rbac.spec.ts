@@ -1,7 +1,12 @@
 import type { Request } from '@playwright/test';
 import { test, expect } from '../../src/fixtures/index';
 import { safeWaitForURL } from '../../src/utils/navigation';
-import { DealsPage } from '../../src/modules/deals/DealsPage';
+import {
+  DealsPage,
+  DEAL_ROW_MENU,
+  DEAL_BULK_BAR,
+  DEAL_READ_ONLY_DETAIL_MENU,
+} from '../../src/modules/deals/DealsPage';
 import { getTaskRelationTargets } from '../../src/modules/tasks/TaskRelationTargets';
 import {
   generateDealData,
@@ -211,6 +216,9 @@ test.describe('Deals RBAC', () => {
     await dealsPage.goToDealsList();
     const dealId = await dealsPage.createDeal(dealData);
     await dealsPage.assertDealCreated(dealData, dealId ?? undefined);
+    expect(dealId, 'The created deal id').not.toBeNull();
+    // Live 2026-12-08: the owner's row menu has no Reassign for a restricted user
+    await dealsPage.assertRowMenuAndBulkBar(dealData.name, dealId!, DEAL_ROW_MENU.restrictedOwn, DEAL_BULK_BAR.own);
     logger.success('D11 passed');
   });
 
@@ -475,7 +483,10 @@ test.describe('Deals RBAC', () => {
   // Share — individual permissions
   // ──────────────────────────────────────────────────────────
 
-  test('@regression admin shares deal Read only restricted user sees only Clone in ellipsis not Delete Share Reassign', async ({
+  // WHY one test for the read-only share (merged with the old D23, "no productivity icons"): both need the same shared deal. The exact
+  // sets were read live on staging (2026-12-08): the detail menu offers only Clone; the list row offers Open in new tab, Clone and Send WA
+  // Message; the bulk bar only Email, Whatsapp and Export; the right panel shows none of the productivity icons.
+  test('@regression admin shares deal Read only restricted user sees the exact read-only menus and no productivity icons', async ({
     adminPage,
     restrictedPage,
   }) => {
@@ -491,24 +502,13 @@ test.describe('Deals RBAC', () => {
 
     const restrictedDealsPage = new DealsPage(restrictedPage);
     await restrictedDealsPage.goToDealDetailsById(dealId);
-    await restrictedDealsPage.openEllipsisMenu();
-    const dropdownMenu = restrictedPage.locator('.dropdown-menu.show');
-    await expect(
-      dropdownMenu.locator('a.dropdown-item').filter({ hasText: 'Clone' }),
-      'Clone should be visible for read-only share'
-    ).toBeVisible({ timeout: 5000 });
-    await expect(
-      dropdownMenu.locator('a.dropdown-item').filter({ hasText: 'Delete' }),
-      'Delete should be hidden for read-only share'
-    ).toBeHidden({ timeout: 3000 });
-    await expect(
-      dropdownMenu.locator('a.dropdown-item').filter({ hasText: 'Share' }),
-      'Share should be hidden for read-only share'
-    ).toBeHidden({ timeout: 3000 });
-    await expect(
-      dropdownMenu.locator('a.dropdown-item').filter({ hasText: 'Reassign' }),
-      'Reassign should be hidden for read-only share'
-    ).toBeHidden({ timeout: 3000 });
+    await restrictedDealsPage.assertDetailMenu(DEAL_READ_ONLY_DETAIL_MENU);
+    await restrictedDealsPage.assertRightPanelIconNotVisible('Notes');
+    await restrictedDealsPage.assertRightPanelIconNotVisible('Tasks');
+    await restrictedDealsPage.assertRightPanelIconNotVisible('Meetings');
+    await restrictedDealsPage.assertRightPanelIconNotVisible('Call Logs');
+    await restrictedDealsPage.assertRightPanelIconNotVisible('Quotations');
+    await restrictedDealsPage.assertRowMenuAndBulkBar(dealData.name, dealId, DEAL_ROW_MENU.readOnlyShare, DEAL_BULK_BAR.readOnlyShare);
     logger.success('D16 passed');
   });
 
@@ -814,30 +814,6 @@ test.describe('Deals RBAC', () => {
       timeout: 15000,
     });
     logger.success('D22 passed');
-  });
-
-  test('@regression admin shares deal Read only restricted user sees no productivity icons', async ({
-    adminPage,
-    restrictedPage,
-  }) => {
-    test.setTimeout(480000);
-    const adminDealsPage = new DealsPage(adminPage);
-    const dealData = generateSharedDealData();
-    await adminDealsPage.goToDealsList();
-    const dealId = await adminDealsPage.createDeal(dealData);
-    if (!dealId) throw new Error('Deal ID not captured — cannot share');
-    await adminDealsPage.goToDealDetailsById(dealId);
-    const restrictedUserName = await adminDealsPage.getLoggedInUserName('restricted');
-    await adminDealsPage.shareDeal(restrictedUserName, []);
-
-    const restrictedDealsPage = new DealsPage(restrictedPage);
-    await restrictedDealsPage.goToDealDetailsById(dealId);
-    await restrictedDealsPage.assertRightPanelIconNotVisible('Notes');
-    await restrictedDealsPage.assertRightPanelIconNotVisible('Tasks');
-    await restrictedDealsPage.assertRightPanelIconNotVisible('Meetings');
-    await restrictedDealsPage.assertRightPanelIconNotVisible('Call Logs');
-    await restrictedDealsPage.assertRightPanelIconNotVisible('Quotations');
-    logger.success('D23 passed');
   });
 
   // ──────────────────────────────────────────────────────────
