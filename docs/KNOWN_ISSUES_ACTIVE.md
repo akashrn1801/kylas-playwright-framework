@@ -12,7 +12,7 @@
 ## A. Failing / flaky tests
 
 ### KI-98 — Staging 429/5xx under load: retry policy proved offline only (class b, 2026-12-09)
-- **Status:** hardened, not yet run on staging · **Since:** 2026-12-09 · **What/limits/next check:** [ADR 0030](./adr/0030-transient-retry-policy-and-load-shaping.md), audit [BACKEND_CALL_AUDIT.md](./BACKEND_CALL_AUDIT.md); the Notes/Reports 0-element cause is open.
+- **Status:** hardened, not yet run on staging · **Since:** 2026-12-09 · **What/limits/next check:** [ADR 0030](./adr/0030-transient-retry-policy-and-load-shaping.md), audit [BACKEND_CALL_AUDIT.md](./BACKEND_CALL_AUDIT.md); the Notes/Reports 0-element cause is open. **2026-12-09, sandbox #271:** the 429-page refresh used its 4 attempts (about 22-23 s) and gave up on two Leads RBAC logins, both passed on retry; wait unchanged until the shard 2 log shows how long the page really lasted.
 
 ### KI-97 — Deals: the share-rule page may show every switch off after a save from the page (class a, staging)
 - **Status:** open, seen once, not reproduced since · **Since:** 2026-12-08
@@ -100,29 +100,11 @@
 - **Status:** open, cause found, fix awaiting verification · **Since:** staging `leads.rbac.spec.ts:762` (12/12 fail), 698
 - **What:** own lead's ellipsis menu had only "Clone" and "Trigger Sequence" although the API said `recordActions.delete: true`. Cause: `restricted.json` (re-auth of a signed-out page, 17:04Z) lacked `userId/tenantId/userName/slingApp`; rebuilt: both pass 2/2. Fix: state guard + globalSetup key check (ADR 0017); close after the next full runs.
 
-### KI-68 — App shell stuck on "Loading" after a direct-URL navigation (2026-11-16)
-- **Status:** open, intermittent, backend/network side proven by the network log · **Since:** staging `leads.rbac.spec.ts:744` x24 (2 of 24)
-- **What:** after `goto /sales/leads/details/<id>` the page stayed on the splash: `GET /v1/entities/label` and `/v1/tenants` were never answered (HAR -1), so no lead GET followed; `waitForLeadDetailsPage()` failed by name.
-
-### KI-67 — Clone lead form: Last Name sometimes loses the " Copy" pre-fill (2026-11-16)
-- **Status:** open, tracked; tests do not fail on it (owner 2026-11-17: not an app bug) · **Since:** sandbox 38855451748 (2026-10-16); staging 2/24, 3/24 at 4 workers
-- **What:** store-hook probe: passing opens (38/38) go FORM_SUCCESS(44) -> INITIALIZE(42) 3-21 ms later -> `CHANGE lastName "X Copy"`; the failing open (1 of 39) CHANGEs first (no field registered), then INITIALIZE(42) wipes it.
-- **Test:** `cloneLead(original)` must pass (form open, original first name, save gives a NEW id); a missing " Copy" only adds a `known-issue` annotation + warning.
+### KI-63, KI-64, KI-67 and KI-68: open, moved verbatim to [watch-items.md](./known-issues/watch-items.md) on 2026-12-09 to keep this file inside 30k.
 
 ### KI-66: open, moved verbatim to [products-and-services.md](./known-issues/products-and-services.md) on 2026-12-08 to keep this file inside 30k.
 
 ### KI-65: open, moved verbatim to [products-and-services.md](./known-issues/products-and-services.md) on 2026-12-08 to keep this file inside 30k.
-
-### KI-64 — `assertNoFormErrors` 1.5 s grace sleep and per-module sleeps remain (2026-11-05)
-- **Status:** open, deliberate leftover (ADR 0016, B3; sleeps go to B6) · **Since:** 2026-11-04 plan RC4
-- **What:** `BasePage.assertNoFormErrors(context, confirmedSave?)` skips the 1.5 s pause only when the caller passes its confirmed save response (Tasks edit, due-date; Contacts edit; Meetings create; Call Logs edit). Others keep the pause. Other `waitForTimeout` left: ADR 0014 backoffs (`BasePage` ~1041, `authManager` ~167).
-- **Next check:** migrate the other callers to pass their `saveAndAwait` response; never raise the 1.5 s.
-
-### KI-63 — `BasePage.click()` legs stack to ~150 s worst case (2026-11-05)
-- **Status:** open, deliberate leftover (ADR 0016, B2) · **Since:** 2026-11-04 plan RC1
-- **What:** render wait (60 s) + click (15 s) + recovery render wait (60 s) + click (15 s) can exceed the 120 s CI test budget; the test then fails as "Test timeout" without the named step. Not merged into one deadline because that would cut a slow-but-healthy recovery.
-- **Mitigation:** the sign-out racer starts recovery within seconds, so the second leg normally has its full budget; CI `actionTimeout` is now 60 s (was 90 s).
-- **Next check:** after the sandbox 10-worker run, grep for "Test timeout of 120000ms" whose last step is a `click`.
 
 ### KI-62 — App crash `QuotationApprovalStateFieldValue` on a freshly loaded company page with quotations (2026-11-05)
 - **Status:** open, app (not reported, owner decision plan section 8); test avoids the trigger · **Since:** 2026-11-04
@@ -201,4 +183,4 @@
 - **KI-79 — formFields tests tagged `@smoke @prodSafe` but not `@regression`** (18 tests: FF…1 to 3 for company, contact, deal, lead, productsAndServices, task). Status: decision needed · Since: 2026-11-26. A `--grep @regression` run skips them; tagging them changes the formFields matrix in regression selections. `check:conventions` rule `missing-regression-tag` allows these 6 files through `MISSING_REGRESSION_ALLOWLIST`; remove the entries when decided.
 - **KI-78 — the parser keeps a second leading tag in `TestResult.title`** (`@prodSafe admin: ...`, 41 tests). Status: accepted · Since: 2026-11-26. `ReportParser` strips only the first tag because run history keys on the title (`normalizeTestTitle`); changing it would reset recurring-flaky history for those 41 tests once. The email strips every leading tag for display only.
 - **Moved verbatim to [known-issues/watch-items.md](./known-issues/watch-items.md), still open, IDs stable:** KI-11, 16, 21, 23-26, 35, 44, 50, 53/54/55 (2026-11-26); KI-30 to KI-33 (2026-11-18). **KI-80** (six Kylas shortcut quirks the tests avoid) moved verbatim to [known-issues/keyboard-shortcuts.md](./known-issues/keyboard-shortcuts.md) (2026-12-02).
-- **Watch items moved to watch-items.md (2026-11-04), still open, IDs stable:** KI-01, 02, 06, 07, 12, 13, 14, 15, 18, 19, 34, 36, 37, 38, 45, 46, 47 (status and next check live there).
+- **Watch items moved to watch-items.md (2026-11-04), still open, IDs stable:** KI-01, 02, 06, 07, 12, 13, 14, 15, 18, 19, 34, 36, 37, 38, 45, 46, 47 (status and next check live in [watch-items-2026-11.md](./known-issues/watch-items-2026-11.md), rotated there 2026-12-09).
