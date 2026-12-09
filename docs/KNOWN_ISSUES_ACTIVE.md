@@ -3,7 +3,7 @@
 > **Purpose:** The only list of OPEN problems in this repo — one short entry each. Resolved history lives in [known-issues/](./known-issues/README.md); real Kylas product bugs are tracked outside this repo.
 > **Read when:** triaging a failure ("is this already known?"), picking up follow-up work, or closing/adding an issue at the end of a task (Definition of Done step 3).
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-12-09 @ 1ff9c9b
+> **Last verified:** 2026-12-09 @ ddfa037
 
 **Rules.** Open items only. Entry ≤ 8 lines: Status · Since · What · Evidence / next check · History link. IDs (`KI-nn`) are stable — never renumber. When an item is closed, move a ≤15-line summary to its topic file (template in [CONTRIBUTING_TESTS.md](./CONTRIBUTING_TESTS.md#size-policy)) and delete the entry here. Status: **open** (confirmed, not fixed) · **inconclusive** (investigated, no root cause; do not re-close without new evidence) · **unverified** (carried over, not re-checked against the repo on the date above).
 
@@ -11,16 +11,20 @@
 
 ## A. Failing / flaky tests
 
+### KI-97 — Deals: the share-rule page may show every switch off after a save from the page (class a, staging)
+- **Status:** open, seen once, not reproduced since · **Since:** 2026-12-08
+- **Evidence:** (restricted tab) deal rule saved with update on: PUT 200, the restricted user got it; the reopened page (after 30 s too) shows all switches off. The share POST id is the rule id for leads only: use the row's `#check_<id>`. 2026-12-09: 5 never-saved rules, page = API.
+
 ### KI-92 — Fixture POST: one `400 001002` in globalSetup, token valid 0.3 s later; unexplained (sandbox 48043499497)
 - **Status:** hardened (name-checked retry, `globalSetup.ts`), root cause not confirmed; no staging run yet · **Since:** 2026-12-08 · [evidence](./known-issues/session-expiry-and-auth.md)
 
 ### KI-91 — Three first-attempt setup failures, cause not established (QA 2026-12-08)
 - **Status:** open, **unexplained** (not labelled flakes; all passed on re-run) · **Since:** 2026-12-08
-- **Evidence:** (1) deals.rbac:559 07:15Z: Add Contact company lookup "returned no options after 1 attempt(s) — no transient network error was seen" 30 s after the company was saved; response status not logged. (2) contacts.rbac:469 08:02Z: `GET /v1/contacts/491527` not seen within 15 s on `goToContactDetailsById`, the reload retry failed too; the note, task and meeting before it were fine; no trace kept. (3) reports.rbac:336 08:23Z (class b, proven): `POST /v3/reports/search?page=0&size=10&sort=updatedAt,desc` answered HTTP 500 (n/a body); 6/6 on re-run. None is 01503001 or a start-up 429 (the 429s in those runs are Sentry `envelope` posts). **Next check:** keep `test-results/` before any re-run; on a recurrence read the trace's network for the lookup / detail GET.
+- **Evidence:** (1) deals.rbac:559 07:15Z: Add Contact company lookup returned no options 30 s after the company was saved; status not logged. (2) contacts.rbac:469 08:02Z: `GET /v1/contacts/491527` not seen in 15 s, the reload retry failed too; no trace kept. (3) reports.rbac:336 08:23Z (class b, proven): `POST /v3/reports/search` answered HTTP 500; 6/6 on re-run. None is 01503001 or a start-up 429 (the 429s in those runs are Sentry `envelope` posts). (4) 2026-12-09: both fresh logins failed attempt 1 ("no userId"), attempt 2 passed. (5) 2026-12-08 TK28: `page.goto` 60 s timeout, bundles 19-40 s, 1.9 s later. **Next check:** keep `test-results/` before any re-run; on a recurrence read the trace's network for the lookup / detail GET.
 
 ### KI-90 — QA custom-field Date picker changes with the frontend build; `selectDateCustomField` knows only the old one (class a, QA 2026-12-08)
 - **Status:** open, not fixed (outside the notes work; the helper needs to handle both widgets, a decision) · **Since:** 2026-12-08
-- **Evidence:** builds `index.973155bc916142e6` (6/6 fresh Add Lead loads), `55b17866537d8f20`, `7f4d52f9d3ca54bd` render `react-datepicker` + `moment-date-picker` (nav `aria-label` "Previous month"/"Next month", month/year dropdowns); `e3b386f48e136752` (46/46) and `bbf98e22433a8f40` (6/6) render the react-dates one the helper waits for (`getByLabel('Move forward to switch to the next month.')`, `BasePage.ts:3419`, 10 s). 9 failures at that line in one day (CO9, deals:559 and :977, leads.rbac:474, tasks.spec:129, tasks.rbac:214; build captured in 5 traces, all new picker). QA serves different builds within the hour. **Next check:** same probe (open Add Lead, click `customFieldValues.cfDate`).
+- **Evidence:** builds `index.973155bc916142e6` (6/6 fresh Add Lead loads), `55b17866537d8f20`, `7f4d52f9d3ca54bd` render `react-datepicker` + `moment-date-picker` (nav `aria-label` "Previous month"/"Next month", month/year dropdowns); `e3b386f48e136752` (46/46) and `bbf98e22433a8f40` (6/6) render the react-dates one the helper waits for (`BasePage.ts:3419`, 10 s wait for 'Move forward to switch to the next month.'). 9 failures at that line in one day (CO9, deals:559/:977, leads.rbac:474, tasks.spec:129, tasks.rbac:214; 5 traces, all new picker). QA serves different builds within the hour. **Next check:** same probe (open Add Lead, click `customFieldValues.cfDate`).
 
 ### KI-85 — Staging: `POST /v1/notes/tasks/related/search` answers 404 `NOT_FOUND`; the lead's Tasks notes tab is empty (class b: staging backend lacks the endpoint)
 - **Status:** open (env/backend, for the stage owners); tests adapted · **Since:** 2026-12-07 (QA has the endpoint; the Meetings related endpoint works on staging, NT6 passes)
@@ -36,8 +40,8 @@
 - **1 (app, found):** the `g` chords exist only for items of the nav list (`GET /v1/ui/apps/settings`, or IndexedDB); until it is in, only `g s` works and the rest are silently ignored, while Ctrl+K already works (probe: `g l` before 0/6, after 6/6). App owners: inert while the nav loads, intended? "Profile disabled" and "Loading..." in aria snapshots are NOT signals.
 - **2-3 (env):** QA bundle 404s, staging 429 bursts (ForbiddenHome, `createLead`), slow staging start-up (KS11b ~14 s, no 429).
 - **4 (app + core race, inferred):** `j` on a list-opened lead is dropped until its `notes/relation` and `tasks/relation` responses are in, and after any details-page reload; `BasePage.waitForEntityDetailPage` can reload after the response had arrived, dropping the list context. Test hardened (`skipDriftReload`); a core fix needs a ripple check and a full regression.
-- **Staging 429 bursts again (2026-12-07 ~18:55Z and ~19:05Z, 2 workers, no retries beyond ADR 0024):** run 1 50/57 (5 ForbiddenHome after start-up 429s on all 3 attempts, 1 `createLead` 429 x3, 1 `users/me` never answered; 193 recovered); the 7 re-run 7/7 (3 recovered); run 2 48/57 (6 ForbiddenHome, 1 `createLead`, 1 `users/me`, KS7a on the app's own "Whoa! Too many requests at once!" page: 429 on `tenants/usage`, `score-rules/fields`, `search/lead`; 220 recovered). Different tests each run; a calm probe (3 list loads) had 0 x 429. Class b, not a test fault; the retry below is the answer to these runs.
-- **Burst-aware retry (2026-12-08, owner decision, [ADR 0024](adr/0024-shortcuts-bounded-429-recovery-exception-to-no-retries.md) amended; offline-proven, staging run pending):** the 3 attempts (1 s, 2 s) were used up inside bursts that lasted 1 to 6 minutes. Now every `ShortcutsApi` call and page load repeats on HTTP 429 ONLY: waits 2, 6, 15, 22, 28 s (Retry-After capped at 30 s on page loads; the API client exposes no headers), 5 retries, 75 s per test from its first 429, none that would leave under 30 s of the test; cleanup deletes 2 attempts 8 s apart, then a warning. Unproven: that real bursts end within 75 s. Also `waitForRecordSearchable` no longer reports a thrown 429 as KI-43. **Next check:** staging job: `rate-limit wait`, `recovered from`, `rate-limited` annotations; any "Rate limited (HTTP 429) and gave up" line gives the burst length.
+- **Staging 429 bursts again (2026-12-07 ~18:55Z and ~19:05Z, 2 workers, no retries beyond ADR 0024):** run 1 50/57 (5 ForbiddenHome, 1 `createLead`, 1 `users/me`; 193 recovered), the 7 re-run 7/7; run 2 48/57 (6 ForbiddenHome, 1 `createLead`, 1 `users/me`, KS7a on the app's "Too many requests at once!" page; 220 recovered). A calm probe had 0 x 429. Class b; the retry below answers these runs.
+- **Burst-aware retry (2026-12-08, owner decision, [ADR 0024](adr/0024-shortcuts-bounded-429-recovery-exception-to-no-retries.md) amended; offline-proven, staging run pending):** 3 attempts (1 s, 2 s) were used up inside 1-6 minute bursts. Now every `ShortcutsApi` call and page load repeats on HTTP 429 ONLY: waits 2, 6, 15, 22, 28 s, 5 retries, 75 s per test from its first 429 (details in ADR 0024); cleanup deletes 2 attempts 8 s apart. Unproven: that real bursts end within 75 s. Also `waitForRecordSearchable` no longer reports a thrown 429 as KI-43. **Next check:** staging job: `rate-limit wait` / `recovered from` annotations; a "Rate limited (HTTP 429) and gave up" line gives the burst length.
 - **Not explained:** KS5f, KS10c, KS10e, KS2 first attempts; one 31 s "Loading..." in a probe. **Next check:** staging shortcuts job; `grep -c "recovered from"`.
 
 ### KI-82 — A role's display name missing from userNames.json: tests read the wrong page (qa run 47276248898, shard 2, 2026-12-04)
@@ -135,9 +139,9 @@
 - **Status:** open (fixed only for company clone) · **Since:** 2026-10-30
 - **What:** the company clone saved while the Related Deals widget toasted an error (`POST /v4/reports/deals` 400 000000) and the test failed with "Validation errors found in company clone form". Fixed for `cloneCompany()`; `failedWriteTracker` skips POSTed reads (`/reports/`, `/search`); ~90 other callers keep the shape.
 
-### KI-58 — Staging: lead and contact creates with an e-mail or phone return 400 000000
+### KI-58 — Staging: lead and contact creates return 400 000000
 - **Status:** open, root cause not confirmed (backend/config suspected) · **Since:** 2026-10-30 (uniqueness set to EMAIL_PHONE)
-- **What:** `POST /v1/leads` with unique e-mail and phone: name only 200; e-mail only, phone only, both 400 `{"code":"000000","errorDetails":[]}`; UI lead/contact creates fail alike; company create and QA pass (also `leads.spec:141`, sandbox #240, "Unexpected error occurred!!"). Needs the Kylas backend log / staging config; a 400 is no longer retried (ADR 0014).
+- **What:** staging `POST /v1/leads/` answers 400 `{"code":"000000","message":"Unexpected error occurred!!"}` for a valid payload. 2026-10-30: every create with an e-mail or phone (`leads.spec:141`, sandbox #240). 2026-12-09 06:27Z: once (L10 set-up), 6 x 200 for the same payload a minute later: intermittent, class b. Needs the backend log; not retried (ADR 0014).
 
 ### KI-59 — Unverified siblings of the 2026-11-02 sandbox fixes
 - **Status:** open, watch · **Since:** 2026-11-02
