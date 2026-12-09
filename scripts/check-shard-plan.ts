@@ -5,17 +5,21 @@
  *   1  shards = ceil(tests / capacity) from the list in front of it (never more than there are files), whatever
  *      the list is: 10 one-test files at capacity 2 give 5 shards, 20 give 10, 7 give 4 with the last shard holding 1
  *   2  no file is split or dropped or listed twice; a file larger than the capacity sits alone in its shard
- *   3  the real `--split-stage-suites --grep @regression` plan: shards = ceil(tests / SHARD_CAPACITY), the shards
- *      differ by at most MAX_SPREAD tests, no stage (shortcuts) file is in a core shard and every other file is in one
+ *   3  the real `--split-stage-suites --grep @regression` plan: shards = ceil(tests / SHARD_CAPACITY), no stage (shortcuts) file is
+ *      in a core shard and every other file is in one. Balance: without config/fileDurations.json the shards differ by at most
+ *      MAX_SPREAD tests; WITH it (ADR 0030) the planner balances measured seconds, so the shards' work (sum of file seconds, an
+ *      unmeasured file = its tests x the median seconds per test) differs by at most MAX_SECONDS_SPREAD of the heaviest shard and
+ *      the test-count spread is not limited (count and time pull apart on purpose)
  *
  * Rule 3 runs the real planner and `playwright --list` (needs the same env as `npm run check:test-counts`).
  * Run via `npm run check:shard-plan`. Exit code 1 on any violation.
  */
-import { binPack, FileEntry, SHARD_CAPACITY } from './plan-shards';
+import { binPack, FileEntry, loadFileDurations, SHARD_CAPACITY } from './plan-shards';
 import { listFiles, runPlanner, stageDirs } from './check-shortcuts-stage';
 import { logger } from '../src/utils/logger';
 
 export const MAX_SPREAD = 5;
+export const MAX_SECONDS_SPREAD = 0.1;
 
 interface PlannedShard {
   shardId: number;
@@ -24,7 +28,14 @@ interface PlannedShard {
 }
 
 // Pure: what a plan must satisfy for `entries` (file -> tests) at `capacity`; `maxSpread` is only checked when given.
-export function planViolations(label: string, entries: Map<string, number>, shards: PlannedShard[], capacity: number, maxSpread?: number): string[] {
+export function planViolations(
+  label: string,
+  entries: Map<string, number>,
+  shards: PlannedShard[],
+  capacity: number,
+  maxSpread?: number,
+  seconds?: Map<string, { seconds: number; tests: number }>
+): string[] {
   const out: string[] = [];
   const total = [...entries.values()].reduce((a, b) => a + b, 0);
   const want = Math.max(1, Math.min(Math.ceil(total / capacity), entries.size));
@@ -41,12 +52,23 @@ export function planViolations(label: string, entries: Map<string, number>, shar
     if (sum !== shard.testCount) out.push(`${label}: shard ${shard.shardId} says ${shard.testCount} test(s) but its files hold ${sum}`);
     if (shard.files.length === 0) out.push(`${label}: shard ${shard.shardId} is empty`);
   }
-  if (maxSpread !== undefined && shards.length > 0) {
+  if (seconds && seconds.size > 0 && shards.length > 0) {
+    const work = shardWork(entries, shards, seconds);
+    const spread = (Math.max(...work) - Math.min(...work)) / Math.max(...work);
+    if (spread > MAX_SECONDS_SPREAD) out.push(`${label}: shards carry ${work.map((w) => Math.round(w)).join('/')} measured seconds, a spread of ${Math.round(spread * 100)}% of the heaviest (limit ${Math.round(MAX_SECONDS_SPREAD * 100)}%)`);
+  } else if (maxSpread !== undefined && shards.length > 0) {
     const counts = shards.map((s) => s.testCount);
     const spread = Math.max(...counts) - Math.min(...counts);
     if (spread > maxSpread) out.push(`${label}: shards hold ${counts.join('/')} test(s), a spread of ${spread} (limit ${maxSpread})`);
   }
   return out;
+}
+
+// Same weight rule as binPack: measured seconds, or tests x the median seconds per test for a file never measured.
+export function shardWork(entries: Map<string, number>, shards: PlannedShard[], seconds: Map<string, { seconds: number; tests: number }>): number[] {
+  const perTest = [...seconds.values()].filter((d) => d.tests > 0).map((d) => d.seconds / d.tests).sort((a, b) => a - b);
+  const median = perTest.length ? perTest[Math.floor(perTest.length / 2)] : 0;
+  return shards.map((s) => s.files.reduce((a, f) => a + (seconds.get(f)?.seconds ?? (entries.get(f) ?? 0) * median), 0));
 }
 
 const unitFiles = (n: number): FileEntry[] => Array.from({ length: n }, (_, i) => ({ file: `unit${i + 1}.spec.ts`, testCount: 1 }));
@@ -89,7 +111,7 @@ function checkReal(): { violations: string[]; summary: string } {
   for (const shard of plan.shards) for (const file of shard.files) planned.set(file, 0);
   const all = listFiles(args);
   const entries = new Map([...planned.keys()].map((f) => [f, all.get(f) ?? 0] as const));
-  const violations = planViolations('real --split-stage-suites --grep @regression', entries, plan.shards, SHARD_CAPACITY, MAX_SPREAD);
+  const violations = planViolations('real --split-stage-suites --grep @regression', entries, plan.shards, SHARD_CAPACITY, MAX_SPREAD, loadFileDurations());
   const inCore = [...stage.keys()].filter((f) => entries.has(f));
   if (inCore.length > 0) violations.push(`stage file(s) in a core shard: ${inCore.join(', ')}`);
   if (stage.size === 0) violations.push('the stage selection lists no test: nothing proves the shortcuts files stay out');
@@ -112,6 +134,11 @@ function checkWeighted(): string[] {
   if (shards.length !== 2 || slowTogether) out.push(`weighted: the two slow files must be in different shards, got ${JSON.stringify(shards.map((s) => s.files))}`);
   const unmeasured = binPack([...entries, { file: 'e.spec.ts', testCount: 5 }], 10, seconds);
   if (unmeasured.reduce((n, s) => n + s.files.length, 0) !== 5) out.push('weighted: an unmeasured file was dropped');
+  // The guard itself: a plan packed by COUNT must trip the seconds-spread rule on these weights, a plan packed by seconds must not.
+  const map = toMap(entries);
+  const byCount: PlannedShard[] = [{ shardId: 1, files: ['a.spec.ts', 'b.spec.ts'], testCount: 10 }, { shardId: 2, files: ['c.spec.ts', 'd.spec.ts'], testCount: 10 }];
+  if (planViolations('count-packed', map, byCount, 10, undefined, seconds).length === 0) out.push('weighted: a plan that puts the two slow files together passed the seconds-spread rule');
+  if (planViolations('seconds-packed', map, shards, 10, undefined, seconds).length > 0) out.push('weighted: the seconds-packed plan failed the seconds-spread rule');
   const plain = JSON.stringify(binPack(entries, 10));
   if (plain !== JSON.stringify(binPack(entries, 10, new Map()))) out.push('weighted: empty weights must equal the count-based plan');
   return out;

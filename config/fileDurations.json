@@ -1,0 +1,171 @@
+{
+ "generatedFrom": [
+  "run271/results.json"
+ ],
+ "files": {
+  "rbac/leads.rbac.spec.ts": {
+   "seconds": 4678,
+   "tests": 39
+  },
+  "rbac/quotations.rbac.spec.ts": {
+   "seconds": 2250,
+   "tests": 17
+  },
+  "ui/deals/deals.spec.ts": {
+   "seconds": 2836,
+   "tests": 28
+  },
+  "ui/notes/notes.spec.ts": {
+   "seconds": 259,
+   "tests": 9
+  },
+  "ui/tasks/tasks.spec.ts": {
+   "seconds": 1151,
+   "tests": 23
+  },
+  "rbac/dashboard.rbac.spec.ts": {
+   "seconds": 807,
+   "tests": 29
+  },
+  "ui/dashboard/dashboard.spec.ts": {
+   "seconds": 757,
+   "tests": 30
+  },
+  "ui/dashboard/login.spec.ts": {
+   "seconds": 37,
+   "tests": 4
+  },
+  "ui/meetings/meetings.spec.ts": {
+   "seconds": 1332,
+   "tests": 22
+  },
+  "ui/quotations/quotations.spec.ts": {
+   "seconds": 1273,
+   "tests": 26
+  },
+  "ui/setup/billing/billing.spec.ts": {
+   "seconds": 72,
+   "tests": 6
+  },
+  "rbac/formFields/taskFieldLimits.rbac.spec.ts": {
+   "seconds": 1230,
+   "tests": 31
+  },
+  "ui/formFields/taskFieldLimits.spec.ts": {
+   "seconds": 1041,
+   "tests": 39
+  },
+  "rbac/formFields/dealFieldLimits.rbac.spec.ts": {
+   "seconds": 1350,
+   "tests": 31
+  },
+  "ui/formFields/dealFieldLimits.spec.ts": {
+   "seconds": 1139,
+   "tests": 39
+  },
+  "rbac/formFields/productsAndServicesFieldLimits.rbac.spec.ts": {
+   "seconds": 1229,
+   "tests": 31
+  },
+  "ui/formFields/productsAndServicesFieldLimits.spec.ts": {
+   "seconds": 1138,
+   "tests": 39
+  },
+  "rbac/meetings.rbac.spec.ts": {
+   "seconds": 1378,
+   "tests": 12
+  },
+  "rbac/reports.rbac.spec.ts": {
+   "seconds": 2602,
+   "tests": 27
+  },
+  "ui/contacts/contacts.spec.ts": {
+   "seconds": 1648,
+   "tests": 24
+  },
+  "ui/leads/leads.spec.ts": {
+   "seconds": 4652,
+   "tests": 40
+  },
+  "ui/reports/reportEntityTabs.spec.ts": {
+   "seconds": 267,
+   "tests": 14
+  },
+  "rbac/formFields/leadFieldLimits.rbac.spec.ts": {
+   "seconds": 1148,
+   "tests": 25
+  },
+  "ui/formFields/leadFieldLimits.spec.ts": {
+   "seconds": 1606,
+   "tests": 42
+  },
+  "rbac/formFields/contactFieldLimits.rbac.spec.ts": {
+   "seconds": 1353,
+   "tests": 28
+  },
+  "ui/formFields/contactFieldLimits.spec.ts": {
+   "seconds": 1514,
+   "tests": 42
+  },
+  "rbac/shortcuts/shortcuts.rbac.spec.ts": {
+   "seconds": 59,
+   "tests": 3
+  },
+  "ui/shortcuts/shortcuts.spec.ts": {
+   "seconds": 951,
+   "tests": 54
+  },
+  "rbac/companies.rbac.spec.ts": {
+   "seconds": 2048,
+   "tests": 25
+  },
+  "rbac/contacts.rbac.spec.ts": {
+   "seconds": 2145,
+   "tests": 22
+  },
+  "rbac/deals.rbac.spec.ts": {
+   "seconds": 5214,
+   "tests": 29
+  },
+  "rbac/productsAndServices.rbac.spec.ts": {
+   "seconds": 448,
+   "tests": 7
+  },
+  "rbac/setup/billing/billing.rbac.spec.ts": {
+   "seconds": 41,
+   "tests": 2
+  },
+  "ui/call-logs/call-logs.spec.ts": {
+   "seconds": 4928,
+   "tests": 30
+  },
+  "rbac/call-logs.rbac.spec.ts": {
+   "seconds": 3134,
+   "tests": 28
+  },
+  "rbac/tasks.rbac.spec.ts": {
+   "seconds": 1051,
+   "tests": 16
+  },
+  "ui/companies/companies.spec.ts": {
+   "seconds": 1301,
+   "tests": 24
+  },
+  "ui/productsAndServices/productsAndServices.spec.ts": {
+   "seconds": 433,
+   "tests": 10
+  },
+  "ui/reports/reports.spec.ts": {
+   "seconds": 2111,
+   "tests": 38
+  },
+  "rbac/formFields/companyFieldLimits.rbac.spec.ts": {
+   "seconds": 1250,
+   "tests": 31
+  },
+  "ui/formFields/companyFieldLimits.spec.ts": {
+   "seconds": 1052,
+   "tests": 39
+  }
+ }
+}
