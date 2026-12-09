@@ -45,8 +45,13 @@ export interface ShareEntityConfig {
   apiPath: string;
 }
 
+// Labels are the options of the Share Data page's "Entity Type" filter (staging 2026-12-08: Lead, Contact, Task, Deal, Company); the API
+// paths follow the record APIs. Only Lead's whole flow has been exercised live; the others are registered for the helpers that find a rule.
 export const SHARE_ENTITIES = {
   LEAD: { label: 'Lead', apiPath: 'leads' },
+  CONTACT: { label: 'Contact', apiPath: 'contacts' },
+  COMPANY: { label: 'Company', apiPath: 'companies' },
+  DEAL: { label: 'Deal', apiPath: 'deals' },
 } as const satisfies Record<string, ShareEntityConfig>;
 
 export type ShareEntityType = keyof typeof SHARE_ENTITIES;
