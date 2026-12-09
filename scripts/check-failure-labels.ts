@@ -214,12 +214,12 @@ function replay(): Spec[] {
 }
 
 const HTML_STRIP: RegExp[] = [
-  /\s*<tr><td id="section-suspected-environment"[\s\S]*?<\/td><\/tr>/g,
-  /\s*<tr><td id="section-failure-causes"[\s\S]*?<\/td><\/tr>/g,
+  /\s*<tr><td[^>]*><a id="section-suspected-environment"[\s\S]*?<\/td><\/tr>/g,
+  /\s*<tr><td[^>]*><a id="section-failure-causes"[\s\S]*?<\/td><\/tr>/g,
   /<span style="[^"]*margin-left:4px;">[^<]*<\/span>/g,
   /\s*<div style="[^"]*"><strong style="[^"]*">Suspected cause[\s\S]*?<\/div>/g,
 ];
-const normHtml = (h: string): string => HTML_STRIP.reduce((a, r) => a.replace(r, ''), h).replace(/Generated [^<·]*·/g, 'Generated ·').replace(/\s+/g, ' ');
+const normHtml = (h: string): string => HTML_STRIP.reduce((a, r) => a.replace(r, ''), h).replace(/Generated [^<·]*·/g, 'Generated ·').replace(/(Environment suspected, not the tests|Fix \d+ failing tests?)[^<]*/g, 'ACTION').replace(/\s+/g, ' ');
 const fragments = (h: string): string[] => {
   const out: string[] = [];
   for (const r of HTML_STRIP) for (const m of h.match(r) ?? []) out.push(m.replace(/\s+/g, ' ').trim());

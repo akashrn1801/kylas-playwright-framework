@@ -370,7 +370,9 @@ export function dedupeByBuild(records: RunHistoryRecord[]): RunHistoryRecord[] {
 }
 
 /**
- * History comparable to `current`: same branch, same normalized scope, the
+ * History comparable to `current`: same normalized scope on ANY branch (2026-12-09, owner decision after sandbox #268: a sandbox run of the full regression
+ * was compared with the last sandbox run, a different selection, so Trend and "New risk" had nothing to say; the last full regression on dev or qa is the
+ * right baseline), the
  * current build's own earlier attempts removed (current replaces them), and
  * one record per build. Pre-2026-09-09 records have no `scope` and therefore
  * never match — the same designed, honest degrade computeDelta() has.
@@ -386,7 +388,6 @@ export function comparableHistory(
   return dedupeByBuild(
     historyBeforeAppend.filter(
       (r) =>
-        r.branch === current.branch &&
         r.scope === current.scope &&
         (currentKey === null || buildKey(r) !== currentKey)
     )
@@ -403,7 +404,7 @@ export function comparableHistory(
  * 499-test @regression runs (for example) interleave in the same file — see
  * RunHistoryRecord.scope's own WHY comment for the full evidence. Returns
  * previousRun: null both on the very first run for an environment AND when
- * no record with a matching branch+scope exists yet (including every
+ * no record with a matching scope exists yet (including every
  * pre-2026-09-09 record, which lacks `scope` entirely and can therefore
  * never match) — callers must render "no prior run to compare" in either
  * case, not a misleading "+N from 0."
@@ -754,7 +755,7 @@ const MODULE_STABILITY_MIN_RUNS_FOR_DIRECTION = 4;
 // qa's @regression runs interleave in the same env-keyed history file).
 // computeRecurringFlaky()/computeRecurringFailures()/computeModuleTrend()
 // had this exact gap until 2026-10-06, when all of them were moved onto the
-// shared comparableHistory() filter (same branch + scope, one record per
+// shared comparableHistory() filter (same scope on any branch, one record per
 // build) used here — a module's stability signal is exactly as vulnerable to
 // cross-branch/cross-scope contamination as the whole-run delta was.
 export function computeModuleStabilityTrend(

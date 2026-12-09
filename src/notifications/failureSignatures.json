@@ -9,6 +9,10 @@
     {
       "code": "029003",
       "note": "Invalid contact/company id: Kylas RBAC enforcement, also seen when a just-created record is not yet visible. Never used as evidence of a cause."
+    },
+    {
+      "code": "01001036",
+      "note": "PUT /v1/deals/{id} answered 404 \"you don't have enough permissions to access the associated Contact\": seen when a restricted owner cannot read a contact that is already on the deal (sandbox 45122485029, deals.rbac; staging probe 2026-11-23 as the restricted user: [new] 404, [old,new] 200, [] 200). A hint to check that the deal's existing contacts are shared with the acting user, not a verdict; never used as evidence of a cause."
     }
   ],
   "signatures": [
@@ -87,6 +91,28 @@
         "observed": "2026-10-15"
       },
       "why": "Sandbox 38690038228 had about 75 failed or flaky tests that were a react-select or list search missing a record. The classifier cannot see that the record was just created, so the breadth rule carries the weight: 8 is above the 3 flaky tests seen in a whole healthy run (stage 37953246450, main 38396600241) and well below the 37+ lookup-miss tests in the bad run; 2 modules rules out one broken page."
+    },
+    {
+      "id": "app-429-rate-limit",
+      "title": "The app answered HTTP 429 or showed its rate-limit page",
+      "label": "environment-suspected",
+      "errorPatterns": [
+        "ForbiddenHome after start-up 429s",
+        "\\bHTTP 429\\b",
+        "rate-limit page \\(\"Too many requests at once\"\\)"
+      ],
+      "errorPatternNotes": [
+        "the app showed its Forbidden home page after its start-up API calls were answered with HTTP 429",
+        "an API call was answered with HTTP 429 (the Kylas rate limiter)",
+        "the app showed its own rate-limit page (\"Too many requests at once\")"
+      ],
+      "minTests": 1,
+      "minModules": 1,
+      "kiRef": "KI-83",
+      "kiFile": "docs/KNOWN_ISSUES_ACTIVE.md",
+      "added": "2026-12-09",
+      "confirmed": false,
+      "why": "The error text itself names the backend's rate limiter (HTTP 429 or the app's rate-limit page), so no test logic is involved; one test is enough. Evidence: sandbox run #268 (2026-12-08), KS13b: \"The app showed ForbiddenHome after start-up 429s (/v1/entities/label 429, /v1/users/me/settings 429, /v1/users/me/permissions 429) on all 3 of 3 attempts\", classified unclassified until now."
     },
     {
       "id": "reports-500-01403004",

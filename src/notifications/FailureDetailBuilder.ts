@@ -12,6 +12,7 @@
  * logic does ONE thing" convention.
  */
 import { TestResult } from './ReportParser';
+import { testAnchor } from './EmailNav';
 import { FailureCategory, FailureCluster, classifyFailure } from './FailureAnalyzer';
 import { MiscError } from '../error-collector/ErrorCollector';
 import { RecurringIssue } from './RunHistory';
@@ -114,22 +115,14 @@ const DIAGNOSTIC_HINTS: Record<FailureCategory, string> = {
   unknown: 'No specific signal matched any known category — read the message/stack directly; this is an honest "not enough signal to classify," not a guess.',
 };
 
-function slugify(title: string, used: Set<string>): string {
-  const base = title
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/(^-|-$)/g, '')
-    .slice(0, 50);
-  let candidate = `test-${base}`;
+function uniqueAnchor(file: string, title: string, used: Set<string>): string {
+  // The id comes from EmailNav (module side, title slug, hash of file and title): the same test has the same id in every list, and names that
+  // slug alike no longer collide. The loop only covers the same file and title twice (two projects).
+  const base = testAnchor(file, title);
+  let candidate = base;
   let suffix = 2;
-  // WHY a collision loop, not just accepting a duplicate id: two tests with
-  // near-identical titles (truncated to the same 50-char slug) would
-  // otherwise silently share one HTML id, breaking anchor navigation for
-  // whichever one isn't first — confirmed this is a real, if rare,
-  // possibility given this codebase's per-module sequential test-labeling
-  // convention (docs/PATTERNS.md P33) rather than assumed safe.
   while (used.has(candidate)) {
-    candidate = `test-${base}-${suffix}`;
+    candidate = `${base}-${suffix}`;
     suffix += 1;
   }
   used.add(candidate);
@@ -215,7 +208,7 @@ function enrichSingleFailure(
     screenshotPaths: test.screenshotPaths,
     errorContextPath: test.errorContextPath,
     tracePath: test.tracePath,
-    anchorId: slugify(test.title, usedAnchorIds),
+    anchorId: uniqueAnchor(test.file, test.title, usedAnchorIds),
     diagnosticHint: DIAGNOSTIC_HINTS[category],
     knownIssue: knownIssue ?? undefined,
     artifactLinks: { screenshots: [] }, // replaced below once tracePath/screenshotPaths are known

@@ -8,7 +8,7 @@ import { ReportParser, ParsedReport } from './ReportParser';
 import { EmailTemplate, EmailContext, ReportFreshness } from './EmailTemplate';
 import { loadFieldConfigReset } from './FieldConfigReset';
 import { loadShardCompleteness, isIncompleteRun, ShardCompleteness } from './ShardCompleteness';
-import { RunStart } from './RunTimes';
+import { RunStart, wholeRunStart } from './RunTimes';
 import { capacityBlock } from './AccountCapacity';
 import { loadCapacityData } from '../modules/billing/capacity';
 import { RenewalFailure, describeRenewalFailure, loadRenewalFailure } from '../auth/renewalFailure';
@@ -354,7 +354,7 @@ export class NotificationService {
       allureUrl: input.allureUrl,
       jobStats: input.jobStats,
       capacity,
-      runTimes: { runStart: input.runStartedAt ?? null, runEnd: new Date(now).toISOString() },
+      runTimes: { runStart: wholeRunStart(input.runStartedAt, report.testsStart), runEnd: new Date(now).toISOString() },
       fieldConfigReset: loadFieldConfigReset(input.env),
       shardCompleteness,
       rerun: loadRerunSummary(input.env),
