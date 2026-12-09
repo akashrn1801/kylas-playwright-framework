@@ -1986,9 +1986,22 @@ export class ReportsPage extends BasePage {
     const popupPromise = this.page.context().waitForEvent('page', { timeout: config.timeouts.expect });
     await link.click();
     const popup = await popupPromise;
+    // armed at once, before anything else: the destination list's own search goes out about a second after the tab opens (see
+    // getDestinationListTotalCount, which waits for its answer)
+    const searchAnswered = popup.waitForResponse(
+      (res) => res.request().method() === 'POST' && res.ok() && ReportsPage.LIST_SEARCH_PATH.test(new URL(res.url()).pathname),
+      { timeout: config.timeouts.navigation }
+    );
+    searchAnswered.catch(() => undefined);
+    this.destinationSearchAnswers.set(popup, searchAnswered);
     await popup.waitForLoadState('domcontentloaded');
     return popup;
   }
+
+  // A list page's search is `POST /v1/search/<entity>` (leads, deals, contacts, companies) or `POST /v1/<entity>/search` (tasks, meetings,
+  // call logs, quotations). The app's own `POST /v1/ai-agent/search` also fits the path but answers 404 on staging, so only an OK answer counts.
+  private static readonly LIST_SEARCH_PATH = /^\/v\d+\/(?:search\/[\w-]+|[\w-]+\/search)\/?$/;
+  private readonly destinationSearchAnswers = new WeakMap<Page, Promise<Response>>();
 
   // WHY `span.update`, not `#totalRecords` (changed 2026-08-21, found via a
   // real live failure): confirmed live across all 8 entity types'
@@ -2005,16 +2018,38 @@ export class ReportsPage extends BasePage {
   // wording `#totalRecords` already had to tolerate (Call log says "call
   // logs", not "items"), handled by the same digit-stripping parse below,
   // no new logic needed for that part.
+  //
+  // WHY the list's own search answer is awaited first (staging 2026-12-09, measured on a report's destination page, 4 of 4 fresh loads): the
+  // count shows the placeholder "0 items" at about 1.1 s, then goes blank, then shows the real count (e.g. "415 items") at 1.7-1.9 s, together
+  // with the rows. The digit wait below accepts "0 items", and a destination count of 0 is read by verifyRunCountForEntity() as "bucket above
+  // list: benign noise", so the check could pass without comparing anything. The answer's `totalElements` is the real count: the displayed
+  // number is waited for until it equals it, then read as before. Every expected value is unchanged.
   async getDestinationListTotalCount(destinationPage: Page): Promise<number> {
+    const searchAnswered = this.destinationSearchAnswers.get(destinationPage);
+    if (!searchAnswered) {
+      throw new Error('getDestinationListTotalCount: the page was not opened through clickDrillThroughForDimensionValue(), so its search answer was not awaited');
+    }
+    let answer: Response;
+    try {
+      answer = await searchAnswered;
+    } catch (error) {
+      throw new Error(`getDestinationListTotalCount: the destination list's search was not answered OK (${String(error).split('\n')[0]})`);
+    }
+    const body = (await answer.json().catch(() => ({}))) as { totalElements?: unknown };
     const totalRecords = destinationPage.locator('span.update').first();
     await totalRecords.waitFor({ state: 'visible', timeout: config.timeouts.navigation });
-    // WHY waiting for actual digit content, not just element visibility:
-    // confirmed live (2026-08-21) — a real failure caught this element
-    // rendering with placeholder text (" items", no number at all) before
-    // its real count populated asynchronously. Visibility alone doesn't
-    // guarantee the number has arrived; polling for a digit to appear is
-    // the real readiness signal.
-    await expect(totalRecords).toHaveText(/\d/, { timeout: config.timeouts.navigation });
+    if (typeof body.totalElements === 'number') {
+      // WHY waiting for the displayed number to equal the answer's total: the element is visible with "0 items" before the answer is drawn
+      await expect
+        .poll(async () => ((await totalRecords.textContent()) ?? '').replace(/[^\d]/g, ''), {
+          timeout: config.timeouts.navigation,
+          message: `the destination list's displayed count should become the search answer's total (${body.totalElements})`,
+        })
+        .toBe(String(body.totalElements));
+    } else {
+      // an answer without a numeric total (not seen on staging): after the answer, the displayed number is waited for as before
+      await expect(totalRecords).toHaveText(/\d/, { timeout: config.timeouts.navigation });
+    }
     const text = await totalRecords.textContent();
     const count = text ? parseInt(text.replace(/[^\d]/g, ''), 10) : NaN;
     if (Number.isNaN(count)) {
