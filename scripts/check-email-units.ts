@@ -9,7 +9,7 @@ import { moduleBaseline } from '../src/notifications/SuiteBaseline';
 import { branchAdvice, computeOverallVerdict, HealthScore } from '../src/notifications/AutomationHealth';
 import { capacityColour } from '../src/modules/setup/billing/capacity';
 import { jenkinsRunStart, runTimesViolations, wholeRunStart } from '../src/notifications/RunTimes';
-import { earliestValidTime } from '../src/notifications/JobStats';
+import { earliestValidTime, shardBalance } from '../src/notifications/JobStats';
 import { classifyFailure } from '../src/notifications/FailureAnalyzer';
 import { assessCauses, isCountMismatch } from '../src/notifications/FailureClassifier';
 import { readSignatureRegistryStrict } from '../src/notifications/FailureSignatureLoader';
@@ -130,6 +130,28 @@ eq('run start: nothing parseable', earliestValidTime([null, 'x']), null);
   const cur = rec('sandbox', '14', 'regression');
   eq('baseline: the last runs of the same scope, whatever the branch', comparableHistory(history, cur).map((r) => `${r.branch}#${r.buildNumber}`), ['dev#10', 'qa#12']);
   eq('baseline: another selection is never compared', comparableHistory(history, rec('sandbox', '14', 'smoke')).map((r) => r.buildNumber), ['11']);
+}
+
+// ── Shard balance compares only the shards that share the work (sandbox #271: the 2m 45s rerun job made 98% apart out of 5 shards) ──
+{
+  const MIN = 60_000;
+  const job = (name: string, minutes: number) => ({ name, durationMs: Math.round(minutes * MIN) });
+  const run271 = [
+    job('playwright-selective (shard 1/5)', 130.6),
+    job('playwright-selective (shard 2/5)', 97),
+    job('playwright-selective (shard 3/5)', 92),
+    job('playwright-selective (shard 4/5)', 69),
+    job('playwright-selective (shard 5/5)', 49),
+    job('playwright-rerun (failed+flaky)', 2.75),
+    job('playwright-formFields (Leads)', 20),
+    job('playwright-shortcuts', 6),
+    job('merge reports', 3),
+  ];
+  const b = shardBalance(run271);
+  eq('shard balance #271: the 5 selective shards only', b && { count: b.count, minMs: b.minMs, maxMs: b.maxMs, pct: Math.round(b.spread * 100) }, { count: 5, minMs: 49 * MIN, maxMs: Math.round(130.6 * MIN), pct: 62 });
+  eq('shard balance: the full-suite shards (playwright-ci) count too, the rerun does not', shardBalance([job('playwright-ci (shard 1/3)', 60), job('playwright-ci (shard 2/3)', 54), job('playwright-rerun (failed+flaky)', 3)])?.count, 2);
+  eq('shard balance: a manual rerun, formFields and shortcuts are not shards', shardBalance([job('playwright-manual-rerun (run 5)', 3), job('playwright-formFields (Leads)', 20), job('playwright-shortcuts', 9), job('playwright-selective (shard 1/1)', 40)]), null);
+  eq('shard balance: even shards read 0% apart', shardBalance([job('playwright-selective (shard 1/2)', 30), job('playwright-selective (shard 2/2)', 30)])?.spread, 0);
 }
 
 process.stdout.write(failed === 0 ? `check:email-units — all ${total} checks pass\n` : `check:email-units — ${failed} of ${total} FAILED\n`);

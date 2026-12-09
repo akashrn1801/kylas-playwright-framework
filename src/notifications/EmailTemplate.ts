@@ -21,7 +21,7 @@ import { EnrichedCluster, FailureDetail, RegressionStatus } from './FailureDetai
 import { MiscErrorReport } from '../error-collector/ErrorCollector';
 import { redactSensitiveText } from './redact';
 import { groupBackgroundErrors } from './BackgroundErrors';
-import { JobStats, detectJobOverlaps, buildJobRecoveryRows } from './JobStats';
+import { JobStats, detectJobOverlaps, buildJobRecoveryRows, shardBalance } from './JobStats';
 import { LAYERS, PressureCounts, summarizePressure, sumCounts } from './EnvironmentPressure';
 import { FieldConfigResetReport } from './FieldConfigReset';
 import { ShardCompleteness, isIncompleteRun, isScopedRun } from './ShardCompleteness';
@@ -2063,13 +2063,12 @@ ${aired}
     // still `in_progress` at query time, with no `completed_at` yet, so
     // JobStats.computeJobStats() correctly excludes it) — an always-present
     // "0 jobs excluded" line would be noise on the common case.
-    // Shard balance (2026-12-09): how far apart the test shards finished, as a share of the longest; a warning above 25% (one shard holding the run back)
-    const shardMs = sortedJobs.filter((j) => /^playwright-/i.test(j.name) && !/formFields|shortcuts/i.test(j.name)).map((j) => j.durationMs);
-    const spread = shardMs.length >= 2 ? (Math.max(...shardMs) - Math.min(...shardMs)) / Math.max(...shardMs) : 0;
-    const balanceLine =
-      shardMs.length < 2
-        ? ''
-        : `<div style="font-size:11px;color:${spread > 0.25 ? FAIL : SLATE};margin-top:8px;">${spread > 0.25 ? '⚠ ' : ''}Shard balance across ${shardMs.length} shards: ${this.formatDuration(Math.min(...shardMs))} to ${this.formatDuration(Math.max(...shardMs))} (${Math.round(spread * 100)}% apart${spread > 0.25 ? ', above 25%: one shard holds the run back' : ''})</div>`;
+    // Shard balance (2026-12-09): how far apart the shards that share the work finished, as a share of the longest; a warning above 25% (one shard holding the run back).
+    // Only those shards count (shardBalance): the rerun, formFields and shortcuts jobs do other work and are not part of the balance.
+    const balance = shardBalance(sortedJobs);
+    const balanceLine = !balance
+      ? ''
+      : `<div style="font-size:11px;color:${balance.spread > 0.25 ? FAIL : SLATE};margin-top:8px;">${balance.spread > 0.25 ? '⚠ ' : ''}Shard balance across ${balance.count} shards: ${this.formatDuration(balance.minMs)} to ${this.formatDuration(balance.maxMs)} (${Math.round(balance.spread * 100)}% apart${balance.spread > 0.25 ? ', above 25%: one shard holds the run back' : ''})</div>`;
     const incompleteNote =
       stats.incompleteJobCount > 0
         ? `<div style="font-size:11px;color:${MUTED};margin-top:8px;">${stats.incompleteJobCount} job${stats.incompleteJobCount === 1 ? '' : 's'} still in progress at query time (excluded from the total above) — typically this merge+notify job itself.</div>`
