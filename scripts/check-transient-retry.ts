@@ -13,6 +13,7 @@ import { AddressInfo } from 'net';
 import { APIRequestContext } from '@playwright/test';
 import { ApiClient, ApiResult } from '../src/utils/apiClient';
 import { retryClock, retryLedger, toRecoveryEvent } from '../src/utils/pressure';
+import { RATE_LIMIT_PAGE } from '../src/auth/authManager';
 import {
   ConcurrencyGate,
   LatencyWindow,
@@ -415,10 +416,59 @@ async function partC(): Promise<void> {
   }
 }
 
+// ── Part P: the 429 page's ladder against a limiter window (sandbox run #271, shard 2) ────────────────────────────────────────────────
+// Measured in that log: every Kylas API 429 fell inside one window of 60.0 s (11:53:00.354 to 11:54:00.002 UTC); the old ladder (4 refreshes,
+// about 22-23 s waited) gave up 24-31 s before it ended on two Leads RBAC logins. Each refresh here also costs REFRESH_MS (click + settle).
+async function partP(): Promise<void> {
+  const REFRESH_MS = 3_500;
+  const run = async (windowMs: number | null, extra: Partial<RetryDeps>, opts: { remainingMs?: number; budgetUsedMs?: number } = {}) => {
+    const ledger = new RetryLedger();
+    const s = sim('read', { layer: 'page', ...extra }, ledger);
+    const start = s.clock.t;
+    ledger.beginTest(opts.remainingMs === undefined ? undefined : () => (opts.remainingMs as number) - (s.clock.t - start));
+    if (opts.budgetUsedMs) ledger.charge(opts.budgetUsedMs);
+    const r = await runWithRetry(s.deps, async () => {
+      s.clock.t += REFRESH_MS;
+      const clear = windowMs !== null && s.clock.t - start >= windowMs;
+      return { value: clear, outcome: { status: clear ? 200 : 429 } };
+    });
+    const waited = s.waits.reduce((a, b) => a + b, 0);
+    return { r, waited, elapsed: s.clock.t - start, waits: s.waits };
+  };
+  const ladder: Partial<RetryDeps> = { maxAttempts: RATE_LIMIT_PAGE.attempts, waitTableMs: RATE_LIMIT_PAGE.waitTableMs };
+
+  let o = await run(60_000, ladder);
+  check(o.r.value === true && o.r.attempts <= RATE_LIMIT_PAGE.attempts && !o.r.gaveUp, 'P1 the new ladder rides out a 60 s limiter window: the page clears', JSON.stringify({ attempts: o.r.attempts, elapsed: o.elapsed }));
+  check(o.elapsed >= 60_000 && o.waited <= 67_000 && o.elapsed <= 90_000, 'P2 and it does so inside the bound: waited at most 67 s, 90 s end to end', JSON.stringify({ waited: o.waited, elapsed: o.elapsed }));
+
+  o = await run(60_000, { maxAttempts: 4, backoffScale: 4 });
+  check(o.r.value === false && !!o.r.gaveUp && o.elapsed < 40_000, 'P3 mutation: the OLD ladder (4 refreshes, scale 4) gives up at the same window, 20+ s early (what #271 showed)', JSON.stringify({ attempts: o.r.attempts, elapsed: o.elapsed, waited: o.waited }));
+
+  o = await run(20_000, ladder);
+  check(o.r.value === true && o.waited <= 20_000 && o.r.attempts <= 4, 'P4 a short window (20 s) clears after about that long a wait (3 + 5 + 8 s): the ladder does not over-wait', JSON.stringify({ waited: o.waited, attempts: o.r.attempts }));
+
+  o = await run(null, ladder);
+  check(o.r.value === false && o.r.attempts === RATE_LIMIT_PAGE.attempts && !!o.r.gaveUp && o.waited <= 67_000 && o.elapsed <= 95_000, 'P5 a page that never clears fails after the 7th refresh, never unbounded', JSON.stringify({ attempts: o.r.attempts, waited: o.waited, elapsed: o.elapsed, gaveUp: o.r.gaveUp }));
+
+  o = await run(null, ladder, { remainingMs: 80_000 });
+  check(o.r.value === false && /not enough test time left/.test(o.r.gaveUp ?? '') && 80_000 - o.elapsed >= 20_000, 'P6 a test with 80 s left stops waiting while 20 s of its own time remain (reserve), instead of failing by its timeout', JSON.stringify({ elapsed: o.elapsed, gaveUp: o.r.gaveUp }));
+
+  o = await run(null, ladder, { budgetUsedMs: 50_000 });
+  check(o.r.value === false && /test budget used up/.test(o.r.gaveUp ?? '') && o.waited <= 40_000, 'P7 the per-test wait budget (90 s, 50 s already used) cuts the ladder: at most 40 s more', JSON.stringify({ waited: o.waited, gaveUp: o.r.gaveUp }));
+
+  const seen: number[] = [];
+  let rnd = 0;
+  const jitter = await run(null, { ...ladder, random: () => [0, 0.999][rnd++ % 2], warn: (t) => void seen.push(t.length) });
+  const lo = RATE_LIMIT_PAGE.waitTableMs.slice(0, jitter.waits.length).map((w) => Math.round(w * 0.85));
+  const hi = RATE_LIMIT_PAGE.waitTableMs.slice(0, jitter.waits.length).map((w) => Math.round(w * 1.15));
+  check(jitter.waits.every((w, i) => w >= lo[i] && w <= hi[i] + 1), 'P8 every pause is the table value +-15% (jitter), never outside it', JSON.stringify({ waits: jitter.waits, lo, hi }));
+}
+
 async function main(): Promise<void> {
   partA();
   await partB();
   await partC();
+  await partP();
   process.stdout.write(`\n${total - failed}/${total} checks passed\n`);
   process.exit(failed === 0 ? 0 : 1);
 }

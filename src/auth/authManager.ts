@@ -944,7 +944,7 @@ export async function tryRecoverFromRateLimit(page: Page): Promise<RateLimitPage
       const stable = await staysOutOfRateLimitPage(page, RATE_LIMIT_PAGE.settleMs);
       return { value: stable, outcome: { status: stable ? 200 : 429 } };
     },
-    { maxAttempts: RATE_LIMIT_PAGE.attempts, backoffScale: RATE_LIMIT_PAGE.backoffScale }
+    { maxAttempts: RATE_LIMIT_PAGE.attempts, waitTableMs: RATE_LIMIT_PAGE.waitTableMs }
   );
   if (!result.value) {
     throw new Error(
@@ -959,8 +959,14 @@ export interface RateLimitPageRecovery {
   refreshes: number;
   waitedMs: number;
 }
-/** Refreshes of the 429 page per recovery, the pause scale (x the 0.5-1 s, 1-2 s, 2-4 s table: about 2-4 s, 4-8 s, 8-16 s) and the stability window. */
-export const RATE_LIMIT_PAGE = { attempts: 4, backoffScale: 4, settleMs: 3000 };
+/**
+ * Refreshes of the 429 page per recovery, the pauses between them and the stability window. The ladder rides out one limiter window: sandbox run #271
+ * (shard 2) showed every Kylas API 429 inside 60.0 s (11:53:00.354 to 11:54:00.002 UTC, the clock-minute boundary), and the old 4 refreshes
+ * (about 22-23 s waited, 29-36 s after the first 429) gave up 24-31 s too early on two Leads RBAC logins. Pauses of 3, 5, 8, 12, 15 and 15 s add up
+ * to 58 s; with the settle and refresh time of each attempt the 6th refresh lands about 64 s after the first 429, the 7th is the margin. Bounded:
+ * the per-test wait budget (90 s) and the test's own clock (no wait starts that would leave less than 20 s of its timeout) stop it earlier.
+ */
+export const RATE_LIMIT_PAGE = { attempts: 7, waitTableMs: [3000, 5000, 8000, 12000, 15000, 15000], settleMs: 3000 };
 
 // True when the 429 page does not come back within `windowMs` of polling (the page may show a skeleton first, then fail its read again).
 async function staysOutOfRateLimitPage(page: Page, windowMs: number): Promise<boolean> {

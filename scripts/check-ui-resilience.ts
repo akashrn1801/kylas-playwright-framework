@@ -122,7 +122,7 @@ async function main(): Promise<void> {
     } catch (error) {
       message = String(error);
     }
-    check(/still showed its rate-limit page/.test(message) && /after 4 refreshes/.test(message) && /backend 429/.test(message), 'U4 a page that stays rate limited fails by name after the bounded refreshes', message.split('\n')[0]);
+    check(/still showed its rate-limit page/.test(message) && /after 7 refreshes/.test(message) && /backend 429/.test(message), 'U4 a page that stays rate limited fails by name after the bounded refreshes', message.split('\n')[0]);
     check(Date.now() - startedAt < 25000 && events.some((e) => e.kind === 'rate-limit-page' && e.outcome === 'failed') && events.some((e) => e.kind === 'api-retry' && e.outcome === 'failed'), 'U5 it stops within bounds and the give-up is counted');
     await page.context().close();
 

@@ -26,8 +26,11 @@ export const BASE_BACKOFF_MS = 1_000;
 export const MAX_BACKOFF_MS = 15_000;
 /** A Retry-After longer than this is capped (the wait is bounded whatever the server asks). */
 export const MAX_RETRY_AFTER_MS = 30_000;
-/** Most waiting one test may spend on retries (all its calls together). */
-export const TEST_WAIT_BUDGET_MS = 60_000;
+/**
+ * Most waiting one test may spend on retries (all its calls together). 90 s, not 60: the 429 page's recovery alone may need up to about 58 s
+ * (sandbox run #271, shard 2: one limiter window of 60.0 s, 11:53:00.354 to 11:54:00.002 UTC, held both Leads RBAC logins out).
+ */
+export const TEST_WAIT_BUDGET_MS = 90_000;
 /** No wait starts if less than this much of the test's own timeout would be left after it. */
 export const TEST_TIME_RESERVE_MS = 20_000;
 /** Most retries one worker process (or the globalSetup process) may make in a run; past it a transient answer fails at once. */
@@ -178,6 +181,11 @@ export interface RetryDeps {
   maxAttempts?: number;
   /** Multiplies the backoff table (not a Retry-After): a page that must settle after a reload needs longer pauses than an API repeat. */
   backoffScale?: number;
+  /**
+   * A fixed ladder instead of the exponential table: the pause after attempt n is `waitTableMs[n-1]` (the last entry repeats), with +-15% jitter,
+   * never above MAX_RETRY_AFTER_MS. For a wait that must outlast a known window (the 429 page); a Retry-After from the server still wins.
+   */
+  waitTableMs?: number[];
   /** Called with every attempt's duration (the latency window behind adaptiveTimeout reads it). */
   latency?: (ms: number) => void;
   /** Whether a thrown error is a transport failure (no answer). A false one (a disposed context, a bug) is rethrown at once, uncounted. */
@@ -255,6 +263,10 @@ export async function runWithRetry<T>(deps: RetryDeps, attempt: (n: number) => P
 
     let waitMs = backoffMs(n, parseRetryAfterMs(outcome.retryAfter, deps.now()), deps.random);
     if (deps.backoffScale && outcome.retryAfter === undefined) waitMs = Math.min(Math.round(waitMs * deps.backoffScale), MAX_RETRY_AFTER_MS);
+    if (deps.waitTableMs && deps.waitTableMs.length > 0 && outcome.retryAfter === undefined) {
+      const step = deps.waitTableMs[Math.min(n - 1, deps.waitTableMs.length - 1)];
+      waitMs = Math.min(Math.round(step * (0.85 + deps.random() * 0.3)), MAX_RETRY_AFTER_MS);
+    }
     // ADR 0017: the login's 000004 "Database error" is a burst answer that needs the other logins to finish: at least 5 s, then 10 s.
     if (deps.kind === 'login' && isLoginDatabaseErrorOutcome(outcome)) waitMs = Math.max(waitMs, LOGIN_DATABASE_ERROR_PAUSE_MS * n);
     const refusal = deps.ledger.refuse(waitMs);
