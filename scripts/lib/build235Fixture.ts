@@ -296,7 +296,7 @@ export function buildRerunReport(fx: Build235Fixture): JsonReport {
 export function buildJobs235(): GitHubJobEntry[] {
   const d = '2026-11-23';
   const job = (name: string, from: string, to?: string): GitHubJobEntry =>
-    ({ name, startedAt: `${d}T${from}Z`, ...(to ? { completedAt: `${d}T${to}Z` } : {}) }) as GitHubJobEntry;
+    ({ name, url: fixtureJobUrl(name, 'https://github.com/akashrn1801/kylas-playwright-framework/actions/runs/45122485029'), startedAt: `${d}T${from}Z`, ...(to ? { completedAt: `${d}T${to}Z` } : {}) }) as GitHubJobEntry;
   return [
     job('detect target + shard plan', '06:11:20', '06:12:30'),
     job('renew session if under the run window', '06:12:35', '06:13:20'),
@@ -319,6 +319,9 @@ export function buildJobs235(): GitHubJobEntry[] {
 }
 
 // ── the replay ─────────────────────────────────────────────────────────────────────────────────────────────────
+/** A stable GitHub job page for a fixture job, under the run's own URL (the id comes from its name): the CI Job Stats and Load Signals rows link to it. */
+export const fixtureJobUrl = (name: string, runUrl: string): string => `${runUrl}/job/${[...name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7)}`;
+
 export interface Replay {
   dir: string;
   first: JsonReport;

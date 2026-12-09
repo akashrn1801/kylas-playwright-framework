@@ -11,7 +11,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { moduleCoverageViolations, allModulesTable, notInRunNames, moduleTableLayoutViolations, modulesCountViolations, rowOrder as rowSort, splitRowName, ExpectedModule } from './check-scenarios';
+import { blankSideCell, moduleCoverageViolations, allModulesTable, notInRunNames, moduleTableLayoutViolations, modulesCountViolations, rowOrder as rowSort, splitRowName, ExpectedModule } from './check-scenarios';
 import { many, runScenario } from './lib/scenarioKit';
 import { collapseProblems, countsProblems, defaultTestsRoot, groupSpecModules, listSpecFiles, listSrcModuleDirs, nameProblems, readSpecTexts, srcModuleProblems } from './lib/specModules';
 import { moduleDirNames } from '../src/notifications/ReportParser';
@@ -80,9 +80,9 @@ check(collapseProblems([...okFiles, 'ui/formFields/leadsFieldLimits.spec.ts'], o
 check(collapseProblems([...okFiles, 'ui/leads/second.spec.ts', 'ui/meetings/login.spec.ts'], okDirs).length === 0, 'self-test 2: several spec files in one folder are one source (a login spec inside Dashboard is not a collapse)');
 const everyOk = render(okFiles);
 check(moduleCoverageViolations(everyOk, expectedFor(okFiles, okDirs)).length === 0, 'self-test 3: the email of the clean set has every row');
-const dropped = everyOk.replace(/<tr style="border-bottom[^>]*>(?:(?!<\/tr>)[\s\S])*>Meetings \(UI\)<\/td>[\s\S]*?<\/tr>/, '');
+const dropped = blankSideCell(everyOk, 'Meetings', 'UI');
 check(dropped !== everyOk && moduleCoverageViolations(dropped, expectedFor(okFiles, okDirs)).some((m) => /Meetings \(UI\) is in the results but has no row/.test(m)), 'self-test 3: a module side whose row is missing from the email is reported');
-const oneSide = everyOk.replace(/<tr style="border-bottom[^>]*>(?:(?!<\/tr>)[\s\S])*>Leads \(RBAC\)<\/td>[\s\S]*?<\/tr>/, '');
+const oneSide = blankSideCell(everyOk, 'Leads', 'RBAC');
 check(oneSide !== everyOk && moduleCoverageViolations(oneSide, expectedFor(okFiles, okDirs)).some((m) => /Leads \(RBAC\) is in the results but has no row/.test(m)) && !moduleCoverageViolations(oneSide, expectedFor(okFiles, okDirs)).some((m) => /Leads \(UI\)/.test(m)), 'self-test 3: with Leads (UI) shown, a missing Leads (RBAC) row alone is reported');
 const rowNames = (allModulesTable(everyOk) ?? []).map((r) => r.name);
 check(rowNames.includes('Leads (UI)') && rowNames.includes('Leads (RBAC)') && rowNames.includes('Meetings (UI)') && !rowNames.some((n) => n === 'Meetings (RBAC)' || n === 'Companies (RBAC)'), 'self-test 3: a module with only a UI spec has only its UI row; one with both has both', rowNames.join(', '));

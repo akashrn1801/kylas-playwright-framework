@@ -34,10 +34,13 @@ for (const [name, r] of [['build #235', real], ['build #235 blocked by renew-ses
   const bytes = Buffer.byteLength(r.sent);
   check(bytes < LIMIT, `size: ${name} is under 100 KiB (${kib(bytes)})`, `${kib(bytes)} (${bytes} B) is over ${kib(LIMIT)}`);
 }
-// build #235's own failures and flaky tests on today's whole suite (a row per module and side, read from the spec files): a stricter target than Gmail's clip
+// build #235's own failures and flaky tests on today's whole suite (a row per module and side, read from the spec files): the hard limit is Gmail's clip (100 KiB);
+// 95 KiB is a WARNING level only (owner decision 2026-12-09: our recipients use Outlook, so the limit is a precaution, and no feature is dropped to stay under 95)
 const full = replayBuild235({ withSkipReason: true, fixture: buildFullSuiteFixture() });
-const FULL_TARGET = 95 * 1024;
-check(Buffer.byteLength(full.sent) <= FULL_TARGET, `size: build #235's shape on today's full suite (${full.report.modules.length} rows, ${full.report.total} tests) is at most 95 KiB (${kib(Buffer.byteLength(full.sent))})`, `${kib(Buffer.byteLength(full.sent))} is over ${kib(FULL_TARGET)}`);
+const FULL_WARN = 95 * 1024;
+const fullBytes = Buffer.byteLength(full.sent);
+check(fullBytes <= LIMIT, `size: build #235's shape on today's full suite (${full.report.modules.length} rows, ${full.report.total} tests) is at most 100 KiB (${kib(fullBytes)})`, `${kib(fullBytes)} is over ${kib(LIMIT)}`);
+if (fullBytes > FULL_WARN) process.stdout.write(`WARN  the full-suite email is ${kib(fullBytes)}, above the 95 KiB warning level (the hard limit is 100 KiB)\n`);
 const worstBytes = Buffer.byteLength(worst.sent);
 process.stdout.write(`INFO  worst case (60 failed, 80 flaky, 790 background errors) is ${kib(worstBytes)} as sent (${kib(Buffer.byteLength(worst.html))} readable); not a failure\n`);
 const CLIP = 102 * 1024;
@@ -45,9 +48,9 @@ for (const [name, r] of [['build #235', real], ['worst case', worst]] as const) 
   const sent = r.sent;
   const at = (needle: string): number => Buffer.byteLength(sent.slice(0, Math.max(0, sent.indexOf(needle))));
   // three tiers (2026-11-26): 1 verdict, tiles, How the run ended, Action Required; 2 Module Analytics, Account capacity, (Rerun, Trend, cards); 3 ONE "Technical details" block at the bottom
-  const essentialsEnd = at('Account capacity</div>') > 0 ? at('Account capacity</div>') : at('Module Analytics</div>');
+  const essentialsEnd = at('>Account capacity') > 0 ? at('>Account capacity') : at('>Module Analytics');
   check(sent.includes('Technical details') && essentialsEnd < CLIP, `size: ${name}: verdict, tiles, How the run ended, Action Required, Module Analytics and Account capacity all end before the clip (${kib(essentialsEnd)})`, `${kib(essentialsEnd)}`);
-  const order = ['>Result<', 'How the run ended', 'Action Required (Automation Health', 'Module Analytics</div>', 'Technical details</div>'].map((n) => sent.indexOf(n));
+  const order = ['>Result<', 'How the run ended', 'Action Required (Automation Health', '>Module Analytics', 'Technical details</div>'].map((n) => sent.indexOf(n));
   check(order.every((o, k) => o >= 0 && (k === 0 || o > order[k - 1])), `size: ${name}: the tiers come in order (Result, How the run ended, Action Required, Module Analytics, Technical details)`, order.join(','));
   const cap = sent.indexOf('id="section-account-capacity"');
   check(cap < 0 || (cap > order[3] && cap < order[4]), `size: ${name}: Account capacity is in tier 2 (after Module Analytics, before Technical details)`, `${cap}`);

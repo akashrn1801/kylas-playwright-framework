@@ -197,6 +197,14 @@ interface SignatureHit {
   how: string;
 }
 
+/**
+ * A test that failed because two counts disagree ("report shows 7, API shows 6"). A captured HTTP error in the same attempt is only CO-OCCURRING with it: nothing
+ * shows that request produced the missing or extra record (sandbox #268: an unrelated HTTP 500 was named as the cause), so a captured response never labels it.
+ */
+export function isCountMismatch(text: string): boolean {
+  return /report shows \d+[^\n]*API shows/i.test(text) || /\bshows \d+ but the API shows\b/i.test(text);
+}
+
 function matchSignature(sig: FailureSignature, input: FailureCauseInput): SignatureHit | null {
   const text = failureText(input.test);
   const patterns = sig.errorPatterns ?? [];
@@ -205,7 +213,7 @@ function matchSignature(sig: FailureSignature, input: FailureCauseInput): Signat
     if (new RegExp(patterns[i], 'i').test(text)) return { how: `the error text shows ${sig.errorPatternNotes?.[i] ?? 'a registered pattern'}` };
   }
   const m = sig.misc;
-  if (m) {
+  if (m && !isCountMismatch(text)) {
     const urlRe = m.urlPattern ? new RegExp(m.urlPattern, 'i') : null;
     const bodyRe = m.bodyPattern ? new RegExp(m.bodyPattern, 'i') : null;
     const hit = input.related.find(
@@ -307,6 +315,20 @@ export function assessCauses(
     const t = f.test;
     const evidence: string[] = [];
     const myHits = hits.get(t) ?? new Map<string, SignatureHit>();
+
+    // A count mismatch with an HTTP error captured in the same attempt: say they co-occurred, never that one caused the other.
+    if (isCountMismatch(failureText(t))) {
+      const co = f.related.find((e) => typeof e.statusCode === 'number' && e.statusCode >= 400);
+      if (co) {
+        let pathOnly = co.url ?? '(no url)';
+        try {
+          pathOnly = new URL(pathOnly).pathname;
+        } catch {
+          /* keep as is */
+        }
+        evidence.push(`an HTTP ${co.statusCode} on ${co.method ?? 'GET'} ${redactSensitiveText(pathOnly)} was captured in the same attempt: it co-occurred with the count mismatch, nothing shows it caused it`);
+      }
+    }
 
     // Note ambiguous codes so a reader sees them, but never use them as evidence.
     for (const e of f.related) {

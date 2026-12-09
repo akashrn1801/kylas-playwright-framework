@@ -84,7 +84,7 @@ function main(): void {
 
   const rt = rerunTiles(r.html);
   check(!!rt && rt['Rerun']?.value === '1' && rt['Passed on rerun']?.value === '1' && rt['Still failing']?.value === '0' && rt['Not rerun']?.value === '1' && rt['Not rerun']?.sub === 'passed on retry' && rt['Rerun duration']?.value === '1m 4s', 'Rerun Summary tiles for #239: Rerun 1 | Passed on rerun 1 | Still failing 0 | Not rerun 1 (passed on retry) | 1m 4s', JSON.stringify(rt));
-  check(r.html.indexOf('Run Summary</div>') < r.html.indexOf('How the run ended</div>') && r.html.indexOf('How the run ended</div>') < r.html.indexOf('Rerun Summary</div>') && r.html.indexOf('Rerun Summary</div>') < r.html.indexOf('id="section-rerun"'), 'Rerun Summary tiles are the right half of the "How the run ended" card, under the Run Summary tiles');
+  check(r.html.indexOf('Run Summary</div>') < r.html.indexOf('How the run ended<') && r.html.indexOf('How the run ended<') < r.html.indexOf('Rerun Summary<') && r.html.indexOf('Rerun Summary<') < r.html.indexOf('id="section-rerun"'), 'Rerun Summary tiles are the right half of the "How the run ended" card, under the Run Summary tiles');
 
   // ── piece A (visual polish): the colour system, contrast, mobile rules ──
   const src = fs.readFileSync(path.join(__dirname, '../src/notifications/EmailTemplate.ts'), 'utf8');

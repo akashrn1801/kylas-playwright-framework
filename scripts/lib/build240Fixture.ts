@@ -7,7 +7,7 @@
 import * as path from 'path';
 import { GitHubJobEntry } from '../../src/notifications/JobStats';
 import { isExpectedBackgroundNoise } from '../../src/error-collector/errorFilters';
-import { BuildMeta, Replay, loadFixture, replayBuild235 } from './build235Fixture';
+import { BuildMeta, Replay, fixtureJobUrl, loadFixture, replayBuild235 } from './build235Fixture';
 
 export const FIXTURE_DIR_240 = path.resolve(__dirname, '../fixtures/build-240');
 
@@ -33,7 +33,7 @@ export const BUILD_240: BuildMeta = {
 // Job windows are the email's Load Signals times (IST) minus 5 h 30 min, to the minute.
 export function buildJobs240(): GitHubJobEntry[] {
   const d = '2026-11-25';
-  const job = (name: string, from: string, to?: string): GitHubJobEntry => ({ name, startedAt: `${d}T${from}Z`, ...(to ? { completedAt: `${d}T${to}Z` } : {}) }) as GitHubJobEntry;
+  const job = (name: string, from: string, to?: string): GitHubJobEntry => ({ name, url: fixtureJobUrl(name, 'https://github.com/akashrn1801/kylas-playwright-framework/actions/runs/45630312674'), startedAt: `${d}T${from}Z`, ...(to ? { completedAt: `${d}T${to}Z` } : {}) }) as GitHubJobEntry;
   return [
     job('detect target + shard plan', '14:04:00', '14:05:10'),
     job('renew session if under the run window', '14:05:15', '14:07:30'),

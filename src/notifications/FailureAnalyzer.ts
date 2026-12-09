@@ -70,6 +70,9 @@ export function classifyFailure(test: TestResult, miscErrors: MiscError[] | null
     return 'timeout';
   if (/expect\(.*\)\.(to|not)/i.test(text) || /Expected:.*\n.*Received:/i.test(text)) return 'assertion';
 
+  // two counts that disagree are an assertion on data; a captured HTTP error of the same attempt is not what failed it (FailureClassifier.isCountMismatch)
+  if (/report shows \d+[^\n]*API shows/i.test(text)) return 'assertion';
+
   const authHit = related.find((e) => e.statusCode === 401 || e.statusCode === 403);
   if (authHit || /HTTP (401|403)/.test(text)) return 'auth';
 

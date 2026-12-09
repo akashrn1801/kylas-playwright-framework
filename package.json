@@ -52,6 +52,7 @@
     "check:renew-session": "ts-node scripts/check-renew-session.ts",
     "check:rejected-session": "ts-node scripts/check-rejected-session.ts",
     "check:email-size": "ts-node scripts/check-email-size.ts",
+    "check:email-links": "ts-node scripts/check-email-links.ts",
     "check:app-time": "ts-node scripts/check-app-time.ts",
     "check:failed-write-tracker": "ts-node scripts/check-failed-write-tracker.ts",
     "check:user-display-name": "ts-node scripts/check-user-display-name.ts",
