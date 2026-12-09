@@ -3,7 +3,7 @@
 > **Purpose:** Resolved incidents and durable findings for the email/notification pipeline, the `ci/reporting-history` ledger, suite-drift detection and the reporting-phase enhancements.
 > **Read when:** changing anything under `src/notifications/`, `src/reporters/`, `scripts/merge-misc-errors.ts`; an email shows a wrong delta, a false "Suite Drift", a "No Tests Executed" verdict or an empty trend.
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-12-08 @ ae57787
+> **Last verified:** 2026-12-09 @ 1ff9c9b
 
 How the system works: [../REPORTING.md](../REPORTING.md). Open reporting items: [../KNOWN_ISSUES_ACTIVE.md](../KNOWN_ISSUES_ACTIVE.md) (KI-18). Template: [../CONTRIBUTING_TESTS.md](../CONTRIBUTING_TESTS.md#size-policy).
 
@@ -120,3 +120,9 @@ Still OPEN; IDs unchanged. Closing one: move a ≤15-line summary under it as re
 ### KI-75 — Restricted user reads `GET /v1/tenants/usage` (HTTP 200) (2026-11-26)
 - **Status:** open, Kylas bug, **not yet reported** · **Since:** 2026-11-26 (QA)
 - **Test:** `billing.rbac.spec.ts` BLR2 (`BILLING-USAGE:restricted-read`): accepted = expected failure.
+
+## Email navigation findings (2026-12-09)
+- **KI-95, `polish()` heading rule is dead code:** `renderPage()` in `src/notifications/EmailTemplate.ts` runs `addAir(body)` and then `polish(page)`. `polish()` matches `font-size:10.5px;...;color:#xxxxxx;margin(-bottom):...`, but `addAir()` has already rewritten `margin-bottom` into `padding-bottom:6px;border-bottom:1px solid #EDF0F3;margin-bottom:12px;`, so nothing matches: a full-suite render has 0 heading icons and no `class="h"`. Left unfixed (owner decision 2026-12-09: fixing restyles every heading). The back links are added by `addBackLinks()` and do not depend on it. Next: delete the dead rule, or match the post-`addAir()` style with `check:email-safety` and screenshots.
+- **KI-96, the `check:*` scripts run by hand only:** `scripts/hooks/pre-commit` runs the `waitForTimeout` grep and ESLint on staged files, `pre-push` checks branch rules, and none of the nine `.github/workflows/*.yml` or the five `Jenkinsfile*` calls any `check:` script (grep, 2026-12-09). Proposal (a separate change): one step in `dev.yml` after `npm ci`: `npx tsc --noEmit`, then `npm run check:email-links && npm run check:email-size && npm run check:scenarios && npm run check:modules && npm run check:email-safety` (offline, no secrets).
+- **Sandbox #268 `requestfailed` entries (31 in the shard files; the email said 30):** all 31 are `net::ERR_ABORTED` on resource type `xhr` (none `document`), none has a response, 28 happened in tests that passed first time and 3 in flaky tests, 0 in the one failed test (KS13b); 23 of 31 fall within 10 s of the end of their attempt (page teardown), 8 mid-test (13 s to 136 s before the end). Endpoints: `POST /v1/rules/triggers` 9, `POST /v1/ai-agent/search` 5, `GET /v1/deals/:id/pipeline` 4, `GET /v1/companies/layouts/edit/default` 3, `GET /v1/deals/layouts/edit/default` 3, `GET /v1/rules/picklist-dependencies/company/triggers` 3, `GET /v1/emails/search/smart-list/count` 2, other 2. Not proven from the report data: that each abort is a navigation (the trace would show it), so nothing was reclassified. `POST /v1/ai-agent/search` is NOT in known noise; the owner decides (it changes the health score).
+
