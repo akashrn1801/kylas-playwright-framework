@@ -1,4 +1,4 @@
-import { Page, Request, Response, expect } from '@playwright/test';
+import { Locator, Page, Request, Response, expect } from '@playwright/test';
 import { BasePage } from '@core/BasePage';
 import { getTaskRelationTargets } from '../tasks/TaskRelationTargets';
 import { logger } from '@utils/logger';
@@ -30,6 +30,15 @@ export interface RescheduleOutcome {
 }
 
 export type SelectedMedium = 'GOOGLE_MEET' | 'OUTLOOK' | 'OFFLINE';
+
+// The row menu of a listed meeting per state (staging 2026-12-08, admin; the restricted user invited to an admin meeting sees only
+// Clone). The UI and the RBAC specs both assert against these.
+export const MEETING_ROW_MENU = {
+  scheduled: ['Edit', 'Reschedule meeting', 'Cancel meeting', 'Mark as Conducted', 'Share', 'Clone', 'Delete'],
+  conducted: ['Edit', 'Reschedule meeting', 'Share', 'Clone', 'Delete'],
+  cancelled: ['Share', 'Clone', 'Delete'],
+  invitedNotOwner: ['Clone'],
+};
 
 // Records a test created itself, related to a meeting by name (see
 // createMeetingWithRelatedRecords). Omitted types are left unselected.
@@ -73,7 +82,11 @@ export class MeetingsPage extends BasePage {
   private readonly meetingsHeading = () => this.page.locator('h1.h1', { hasText: 'Meetings' });
   private readonly meetingStatusBadge = (status: string) =>
     this.page.locator('span.meeting__status', { hasText: status });
-  private readonly nameFilterInput = () => this.page.locator('input#name');
+  // the list item of one meeting and the menu toggle inside it (staging 2026-12-08: one `button.dropdown-toggle.btn-transparent` per item)
+  private readonly meetingRow = (title: string) =>
+    this.meetingsList().locator('li').filter({ has: this.meetingTitleInList(title) }).first();
+  private readonly meetingRowMenuToggle = (row: Locator) =>
+    row.locator('button.dropdown-toggle.btn-transparent');
   private readonly refreshButton = () =>
     this.page.locator('button.btn-action[data-original-title="Refresh"]');
 
@@ -169,6 +182,9 @@ export class MeetingsPage extends BasePage {
   private readonly rescheduleMeetingOption = () =>
     this.page.getByRole('link', { name: 'Reschedule meeting' });
   private readonly confirmButton = () => this.page.locator('#confirm');
+  private readonly deleteOption = () =>
+    this.page.locator('div.dropdown-menu.show a.dropdown-item', { hasText: 'Delete' });
+  private readonly deleteConfirmModal = () => this.page.locator('#confirmModal');
 
   // ──────────────────────────────────────────────────────────
   // Locators — Filter panel
@@ -202,6 +218,8 @@ export class MeetingsPage extends BasePage {
   // proven to drift entity-to-entity (the same index shift was seen on Company's detail tabs).
   private readonly otherDetailsDetailPageTab = () =>
     this.page.locator('a.nav-item.nav-link').filter({ hasText: 'Other Details' });
+  private readonly internalsDetailPageTab = () =>
+    this.page.locator('a.nav-item.nav-link').filter({ hasText: /^\s*Internals\s*$/ });
 
   // ──────────────────────────────────────────────────────────
   // Constructor
@@ -965,22 +983,6 @@ export class MeetingsPage extends BasePage {
   // Search & Open
   // ──────────────────────────────────────────────────────────
 
-  async searchMeetingInList(title: string): Promise<void> {
-    logger.info(`Searching for meeting by name: "${title}"`);
-    // B6: the filter input must be there (a missing input used to skip the search silently) and the name
-    // filter's own answer (POST /v1/meetings/search) is awaited instead of a 1 s pause
-    await this.withSessionExpiryRecovery(() =>
-      expect(this.nameFilterInput(), 'Meeting list: the name filter should be visible').toBeVisible({
-        timeout: config.timeouts.expect,
-      })
-    );
-    await this.saveAndAwait(() => this.nameFilterInput().fill(title), {
-      method: 'POST',
-      urlRe: /^\/v1\/meetings\/search\/?$/,
-      description: 'Meeting list name filter (POST /v1/meetings/search)',
-    });
-  }
-
   async openMeetingFromList(title: string): Promise<void> {
     logger.info(`Opening meeting from list: "${title}"`);
     await this.meetingTitleInList(title).waitFor({
@@ -1336,45 +1338,82 @@ export class MeetingsPage extends BasePage {
     logger.success(`Invitee "${name}" confirmed`);
   }
 
-  async assertMeetingNotInList(title: string, meetingId?: number | null): Promise<void> {
-    if (meetingId) {
-      // WHY: Navigate directly to the meeting URL as the restricted user.
-      // App shows "No meetings found" p.title when restricted user has no access.
-      // Wait for the list to fully load (not skeleton) before checking.
-      logger.info(`Asserting meeting ID ${meetingId} not accessible to current user`);
-      await this.navigateTo(`${config.appUrl}/sales/meetings/list?id=${meetingId}`);
-      await this.page
-        .waitForLoadState('networkidle', { timeout: config.timeouts.navigation })
-        .catch(() => null);
-      // WHY: Wait for skeleton loaders to disappear — skeleton uses the same
-      // list container, so waitForListReady alone is not sufficient.
-      // Wait for either "No meetings found" OR the meeting title to appear.
-      await Promise.race([
-        this.page
-          .locator('p.title', { hasText: 'No meetings found' })
-          .waitFor({ state: 'visible', timeout: 15000 }),
-        this.meetingDetailTitle().waitFor({ state: 'visible', timeout: 15000 }),
-      ]).catch(() => null);
-      const blocked = await this.page
-        .locator('p.title', { hasText: 'No meetings found' })
-        .isVisible()
-        .catch(() => false);
-      if (!blocked)
-        throw new Error(
-          `Meeting ID ${meetingId} should NOT be accessible but detail panel is visible`
-        );
-      logger.success(`Meeting ID ${meetingId} correctly blocked — "No meetings found" confirmed`);
-      return;
+  // WHY the id is required (staging 2026-12-08): the old fallback searched by name through `input#name`, which is in the DOM but
+  // hidden on the list page (the Filters panel holds a Title filter instead), so it could never have worked; every caller passes an id.
+  async assertMeetingNotInList(title: string, meetingId: number | null | undefined): Promise<void> {
+    if (!meetingId) {
+      throw new Error(
+        `Cannot assert meeting "${title}" is not accessible: no meeting id was captured, and the list has no visible name filter to fall back on`
+      );
     }
-    // Fallback: name-based search when ID not available
-    // B6: searchMeetingInList() returns once the filter's answer arrived: the positive control for the absence
-    await this.searchMeetingInList(title);
-    await this.waitForListReady();
-    const visible = await this.meetingTitleInList(title)
+    // WHY: Navigate directly to the meeting URL as the restricted user.
+    // App shows "No meetings found" p.title when restricted user has no access (and for a deleted meeting).
+    // Wait for the list to fully load (not skeleton) before checking.
+    logger.info(`Asserting meeting ID ${meetingId} not accessible to current user`);
+    await this.navigateTo(`${config.appUrl}/sales/meetings/list?id=${meetingId}`);
+    await this.page
+      .waitForLoadState('networkidle', { timeout: config.timeouts.navigation })
+      .catch(() => null);
+    // WHY: Wait for skeleton loaders to disappear — skeleton uses the same
+    // list container, so waitForListReady alone is not sufficient.
+    // Wait for either "No meetings found" OR the meeting title to appear.
+    await Promise.race([
+      this.page
+        .locator('p.title', { hasText: 'No meetings found' })
+        .waitFor({ state: 'visible', timeout: 15000 }),
+      this.meetingDetailTitle().waitFor({ state: 'visible', timeout: 15000 }),
+    ]).catch(() => null);
+    const blocked = await this.page
+      .locator('p.title', { hasText: 'No meetings found' })
       .isVisible()
       .catch(() => false);
-    if (visible) throw new Error(`Meeting "${title}" should NOT be visible but it is`);
-    logger.success(`Meeting "${title}" correctly not visible`);
+    if (!blocked)
+      throw new Error(
+        `Meeting ID ${meetingId} should NOT be accessible but detail panel is visible`
+      );
+    logger.success(`Meeting ID ${meetingId} correctly blocked — "No meetings found" confirmed`);
+  }
+
+  /** The row menu of one listed meeting must hold exactly these items, in this order (shared helper in BasePage). */
+  async assertRowMenu(title: string, expected: string[]): Promise<void> {
+    const row = this.meetingRow(title);
+    await this.assertRowMenuExact(row, this.meetingRowMenuToggle(row), expected, `Meeting row "${title}"`);
+  }
+
+  // Staging 2026-12-08: the row menu's Delete opens #confirmModal "Delete Meeting" (its `#confirm` is the red Delete button) and
+  // answers DELETE /v1/meetings/<id> 200; the deleted meeting's `?id=` URL then shows "No meetings found" (assertMeetingNotInList).
+  async deleteMeeting(title: string, meetingId: number): Promise<void> {
+    logger.info(`Deleting meeting "${title}" (#${meetingId})`);
+    const row = this.meetingRow(title);
+    await this.withSessionExpiryRecovery(() => expect(row, 'The meeting row to delete').toBeVisible({ timeout: config.timeouts.navigation }));
+    await row.hover();
+    await this.click(this.meetingRowMenuToggle(row), 'meeting row menu toggle');
+    await this.click(this.deleteOption(), 'Delete in the meeting menu');
+    await this.withSessionExpiryRecovery(() =>
+      expect(this.deleteConfirmModal(), 'The delete confirmation').toContainText(`Are you sure, you want to delete the meeting "${title}"`, {
+        timeout: config.timeouts.expect,
+      })
+    );
+    await this.saveAndAwait(() => this.click(this.deleteConfirmModal().locator('#confirm'), 'confirm meeting delete'), {
+      method: 'DELETE',
+      urlRe: new RegExp(`^/v1/meetings/${meetingId}/?$`),
+      description: `Meeting delete (DELETE /v1/meetings/${meetingId})`,
+    });
+    logger.success(`Meeting "${title}" deleted`);
+  }
+
+  /** Internals tab (staging 2026-12-08: containers conductedBy, conductedAt, cancelledBy, cancelledAt; "-" while unset). */
+  async assertMeetingInternalsField(containerId: string, expected: 'empty' | 'filled', description: string): Promise<void> {
+    await this.click(this.internalsDetailPageTab(), 'Internals tab');
+    const value = this.page.locator(`[id="${containerId}"] .title`);
+    await this.withSessionExpiryRecovery(async () => {
+      if (expected === 'empty') {
+        await expect(value, `${description} should be empty ("-")`).toHaveText(/^\s*-\s*$/, { timeout: config.timeouts.expect });
+      } else {
+        await expect(value, `${description} should hold a value`).not.toHaveText(/^\s*-?\s*$/, { timeout: config.timeouts.expect });
+      }
+    });
+    logger.success(`${description}: ${expected}`);
   }
 
   async assertEditOptionNotInMenu(): Promise<void> {

@@ -1,5 +1,5 @@
 import { test, expect } from '../../src/fixtures/index';
-import { MeetingsPage } from '../../src/modules/meetings/MeetingsPage';
+import { MeetingsPage, MEETING_ROW_MENU } from '../../src/modules/meetings/MeetingsPage';
 import { LeadsPage } from '../../src/modules/leads/LeadsPage';
 import { generateLeadData } from '../../src/data/factories/leadFactory';
 import { DealsPage } from '../../src/modules/deals/DealsPage';
@@ -244,17 +244,9 @@ test.describe('Meetings RBAC', () => {
     // Assert detail title visible
     await restrictedMeetings.assertMeetingDetailTitle(adminData.title);
 
-    // Restricted user CANNOT edit this meeting (owned by admin)
-    // The ellipsis menu should only show Clone — not Edit
-    await restrictedMeetings.openEllipsisMenu();
-    const editVisible = await restrictedPage
-      .locator('div.dropdown-menu.show a.dropdown-item', { hasText: 'Edit' })
-      .isVisible()
-      .catch(() => false);
-    if (editVisible)
-      throw new Error('Edit option should NOT be visible for restricted user on admin meeting');
-    logger.success('Edit option correctly absent — only Clone visible');
-    await restrictedPage.keyboard.press('Escape');
+    // Restricted user CANNOT edit this meeting (owned by admin): the row menu is exactly Clone (staging 2026-12-08), so Edit, Share,
+    // Delete and the status actions are absent too
+    await restrictedMeetings.assertRowMenu(adminData.title, MEETING_ROW_MENU.invitedNotOwner);
     logger.success('M12 passed');
   });
 
