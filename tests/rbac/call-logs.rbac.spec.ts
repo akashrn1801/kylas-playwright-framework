@@ -1,7 +1,7 @@
 import * as path from 'path';
 import { test, expect } from '../../src/fixtures/index';
 import { safeWaitForURL } from '../../src/utils/navigation';
-import { CallLogsPage } from '../../src/modules/call-logs/CallLogsPage';
+import { CallLogsPage, CALL_LOG_ROW_MENU } from '../../src/modules/call-logs/CallLogsPage';
 import { LeadsPage } from '../../src/modules/leads/LeadsPage';
 import {
   generateAdminCallLogData,
@@ -63,6 +63,9 @@ test.describe('Call Logs — RBAC', () => {
       await callLogsPage.assertDetailEntityHeadingContains(entityName);
       await callLogsPage.assertOutcomeOnDetail('Connected');
       await callLogsPage.assertOwnerVisible();
+      // the restricted user's own call log has the same row menu as the admin's (staging 2026-12-08)
+      await callLogsPage.goToCallLogById(callLogId!);
+      await callLogsPage.assertRowMenu(callLogId!, CALL_LOG_ROW_MENU);
       logger.success('CL20 passed');
     }
   );

@@ -22,6 +22,10 @@ import {
 //               /sales/calls/list?id=<callLogId>
 // ─────────────────────────────────────────────────────────────────────────────
 
+// The row menu of a listed call log (staging 2026-12-08, a Lead call log of the signed-in user; admin and restricted see the same
+// three items). A call log tied to a Deal can add "Associate With Deal". The UI and the RBAC specs both assert against this.
+export const CALL_LOG_ROW_MENU = ['View Details', 'Edit', 'Delete'];
+
 export class CallLogsPage extends BasePage {
   private lastSearchText = '';
   private lastSearchRowCount: number | null = null;
@@ -50,6 +54,14 @@ export class CallLogsPage extends BasePage {
 
   private readonly callLogListItemById = (id: number) =>
     this.page.locator(`li.list-group-item input#check_${id}`).locator('xpath=ancestor::li');
+
+  private readonly callLogRowMenuToggle = (id: number) =>
+    this.callLogListItemById(id).locator('button.dropdown-toggle');
+
+  // the detail panel's "More" menu (staging 2026-12-08: only Delete) and the delete confirmation
+  private readonly detailMoreButton = () => this.page.locator('main [data-original-title="More"]').first();
+
+  private readonly deleteConfirmModal = () => this.page.locator('#confirmModal');
 
   private readonly searchInput = () =>
     this.page.locator('#fulltext-search');
@@ -591,7 +603,7 @@ export class CallLogsPage extends BasePage {
               await this.page.keyboard.press('Control+A');
               await this.page.keyboard.press('Backspace');
             }
-            await this.page.keyboard.type(searchQuery, { delay: 50 });
+            await this.typeIntoFocusedField(searchQuery, 'entity search box', { delay: 50 });
             await matching.first().waitFor({ state: 'visible', timeout: 5000 });
           })
         );
@@ -1222,7 +1234,7 @@ export class CallLogsPage extends BasePage {
     await this.withSessionExpiryRecovery(() =>
       expect(ckEditable, 'Note editor should be focused before typing').toBeFocused({ timeout: config.timeouts.expect })
     );
-    await this.page.keyboard.type(noteText, { delay: 30 });
+    await this.typeIntoFocusedField(noteText, 'note editor', { delay: 30 });
     // WHY: Wait for Add button to become enabled after typing
     // Scope to modal [id="3"] section to avoid hitting wrong Add button
     await this.page.waitForFunction(() => {
@@ -1774,7 +1786,7 @@ export class CallLogsPage extends BasePage {
     await this.withSessionExpiryRecovery(() =>
       expect(ckEditable, 'Note editor should be focused before typing').toBeFocused({ timeout: config.timeouts.expect })
     );
-    await this.page.keyboard.type(noteText, { delay: 30 });
+    await this.typeIntoFocusedField(noteText, 'note editor', { delay: 30 });
     // WHY: Wait for Add button to become enabled
     await this.page.waitForFunction(() => {
       const btn = document.querySelector('.call-details button.btn.mr2.btn-primary.d-block.my-2');
@@ -1894,6 +1906,33 @@ export class CallLogsPage extends BasePage {
     const found = await this.retryFindCallLog(callLogId);
     expect(found).toBeTruthy();
     logger.success(`Call log ID ${callLogId} confirmed in list`);
+  }
+
+  /** The row menu of one listed call log must hold exactly these items, in this order (shared helper in BasePage). */
+  async assertRowMenu(callLogId: number, expected: string[]): Promise<void> {
+    await this.assertRowMenuExact(this.callLogListItemById(callLogId), this.callLogRowMenuToggle(callLogId), expected, `Call log row #${callLogId}`);
+  }
+
+  // Staging 2026-12-08: the detail panel's More menu holds only Delete; it opens #confirmModal ("Delete Call / Are you sure you
+  // want to delete this call?", Cancel / Delete) and answers DELETE /v1/call-logs/<id> 200, with no toast.
+  async deleteCallLog(callLogId: number): Promise<void> {
+    logger.info(`Deleting call log ${callLogId} from its detail panel`);
+    await this.click(this.detailMoreButton(), 'detail More menu');
+    await this.click(this.page.locator('.dropdown-menu.show .dropdown-item', { hasText: 'Delete' }), 'Delete in the More menu');
+    await this.withSessionExpiryRecovery(() =>
+      expect(this.deleteConfirmModal(), 'The delete confirmation').toContainText('Are you sure you want to delete this call?', {
+        timeout: config.timeouts.expect,
+      })
+    );
+    await this.saveAndAwait(
+      () => this.click(this.deleteConfirmModal().locator('button').filter({ hasText: /^\s*Delete\s*$/ }), 'confirm call log delete'),
+      {
+        method: 'DELETE',
+        urlRe: new RegExp(`^/v1/call-logs/${callLogId}/?$`),
+        description: `Call log delete (DELETE /v1/call-logs/${callLogId})`,
+      }
+    );
+    logger.success(`Call log ${callLogId} deleted`);
   }
 
   async assertCallLogNotInList(callLogId: number): Promise<void> {
