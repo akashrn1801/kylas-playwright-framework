@@ -92,9 +92,27 @@ export class LeadApi extends ApiClient {
       ...overrides,
     };
     await this.assertContactValuesUnused(body);
-    const lead = await this.sendOrThrow<ApiLead>('createLead', 'POST', '/leads', body);
+    // ADR 0030 / ADR 0017: a transient answer (429, 5xx, reset) is repeated only after `GET /leads/has-duplicates` shows the e-mail
+    // and phone of THIS attempt are not in the database yet; written = fail by name, no repeat; cannot tell = repeat on 429 only.
+    const lead = await this.sendOrThrow<ApiLead>('createLead', 'POST', '/leads', body, { notWritten: () => this.contactValuesNotWritten(body) });
     reportCreatedRecord('lead', lead.id);
     return lead;
+  }
+
+  /** true = none of the body's e-mails/phones exists now (the create was not written); false = one does; null = no value or no answer. */
+  private async contactValuesNotWritten(body: Record<string, unknown>): Promise<boolean | null> {
+    const values: Array<['emails' | 'phoneNumbers', string]> = [
+      ...((body.emails as Array<{ value: string }> | undefined) ?? []).map((e): ['emails', string] => ['emails', e.value]),
+      ...((body.phoneNumbers as Array<{ value: string }> | undefined) ?? []).map((p): ['phoneNumbers', string] => ['phoneNumbers', p.value]),
+    ];
+    if (values.length === 0) return null;
+    let unknown = false;
+    for (const [field, value] of values) {
+      const duplicate = await this.hasDuplicate(field, value);
+      if (duplicate === true) return false;
+      if (duplicate === null) unknown = true;
+    }
+    return unknown ? null : true;
   }
 
   /**
@@ -196,6 +214,18 @@ export class LeadApi extends ApiClient {
 
   /** The first active lead pipeline (QA has exactly one: "Default Lead Pipeline"). */
   async getLeadPipeline(): Promise<ApiPipeline> {
+    // ADR 0030 (fewer requests under pressure): two requests per call, and attachPipeline() alone calls it twice; the pipeline's shape does not
+    // change inside one client (one test). Only a success is kept, so a transient failure is still repeated by the next call.
+    this.pipelineMemo ??= this.fetchLeadPipeline().catch((error) => {
+      this.pipelineMemo = undefined;
+      throw error;
+    });
+    return this.pipelineMemo;
+  }
+
+  private pipelineMemo: Promise<ApiPipeline> | undefined;
+
+  private async fetchLeadPipeline(): Promise<ApiPipeline> {
     const search = await this.sendOrThrow<{ content: Array<{ id: number; name: string; entityType: string }> }>(
       'getLeadPipeline',
       'POST',

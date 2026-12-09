@@ -2,7 +2,8 @@ import { dismissCtrlKAnnouncement, ensureIntroSeen, installIntroPopupGuard, read
 import { Browser, BrowserContext, Page } from '@playwright/test';
 import { config, buildApiUrl } from '../../config/config';
 import { logger } from '../utils/logger';
-import { isLoginDatabaseError, isRetryableHttpStatus } from '../utils/retryableStatus';
+import { retryTransient } from '../utils/pressure';
+import { describeRepeats, looksLikeTransportError } from '../utils/transientPolicy';
 import { withLoginSlot } from './loginGate';
 import { replaceSessionIfRejected } from './rejectedSession';
 import { putSessionIntoPage, saveGuardedStorageState, saveGuardedStorageStateOrThrow } from './stateGuard';
@@ -556,45 +557,53 @@ export class AuthManager {
     // ADR 0016 / ADR 0014 §1: only a transport error, 429 or 5xx is retried (bounded, 3 tries);
     // any other 4xx is definitive and fails naming status, code and message. The one exception is the
     // exact login 400 {"code":"000004","message":"Database error"} (ADR 0017: idempotent, 2 extra tries).
-    const loginAttempts = 3;
+    // ADR 0030: the shared policy (transientPolicy.ts) paces the repeats (backoff with jitter, Retry-After, budgets, counted as
+    // layer "login"); it knows the login's one extra transient answer, 400 000004 "Database error" (ADR 0017). Any other 4xx is final.
     let token: string | undefined;
-    for (let attempt = 1; attempt <= loginAttempts; attempt++) {
-      let status: number | null = null;
-      let bodyText = '';
-      try {
-        token = await withLoginSlot(this.storageStatePath, `headless login ${role}`, async () => {
-          const response = await page.request.put(this.getLoginUrl(), {
-            data: { email: credentials.email, password: credentials.password, rememberMe: false },
+    let lastStatus: number | null = null;
+    let lastBody = '';
+    let repeats = '';
+    const loginUrlPath = '/users/login';
+    try {
+      const result = await retryTransient<string | undefined>(
+        'login',
+        `PUT ${loginUrlPath} (${role})`,
+        'login',
+        async () => {
+          const attempt = await withLoginSlot(this.storageStatePath, `headless login ${role}`, async () => {
+            const response = await page.request.put(this.getLoginUrl(), {
+              data: { email: credentials.email, password: credentials.password, rememberMe: false },
+            });
+            const status = response.status();
+            const bodyText = await response.text();
+            lastStatus = status;
+            lastBody = bodyText;
+            let tokenValue: string | undefined;
+            if (response.ok()) {
+              tokenValue = (JSON.parse(bodyText) as { token?: string }).token;
+              if (!tokenValue) throw new Error(`Headless login for role ${role} returned no token in the response body`);
+            }
+            return { tokenValue, status, bodyText, retryAfter: response.headers()['retry-after'] };
           });
-          status = response.status();
-          bodyText = await response.text();
-          if (!response.ok()) return undefined;
-          const parsed = JSON.parse(bodyText) as { token?: string };
-          if (!parsed.token) {
-            throw new Error(`Headless login for role ${role} returned no token in the response body`);
-          }
-          return parsed.token;
-        });
-      } catch (error) {
-        if (status !== null) throw error;
-        // transport error (no response): retryable
-        if (attempt === loginAttempts) {
-          throw new Error(`Headless login failed for role ${role}: no response after ${attempt} attempts (${String(error)})`);
+          return {
+            value: attempt.tokenValue,
+            outcome: { status: attempt.status, body: attempt.bodyText, retryAfter: attempt.retryAfter },
+          };
+        },
+        {
+          // only a dropped or unanswered request counts as "no response"; the "no token" error above and a lock failure are real errors
+          isTransportError: looksLikeTransportError,
         }
-        logger.warn(`Headless login for role ${role}: no response (${String(error)}) — retry ${attempt}/${loginAttempts - 1}`);
-        continue;
-      }
-      if (token) break;
-      const failedStatus = status as number | null;
-      const databaseError = failedStatus !== null && isLoginDatabaseError(failedStatus, bodyText);
-      if (failedStatus !== null && (isRetryableHttpStatus(failedStatus) || databaseError) && attempt < loginAttempts) {
-        logger.warn(`Headless login for role ${role}: HTTP ${failedStatus} — retry ${attempt}/${loginAttempts - 1}`);
-        // ADR 0017: the 000004 "Database error" is a burst answer; a short pause lets the other logins finish
-        if (databaseError) await new Promise((resolve) => setTimeout(resolve, 5000 * attempt));
-        continue;
-      }
+      );
+      token = result.value;
+      repeats = describeRepeats(result.attempts, result.waitedMs, result.gaveUp);
+    } catch (error) {
+      if (lastStatus !== null) throw error;
+      throw new Error(`Headless login failed for role ${role}: no response (${String(error)})`);
+    }
+    if (!token) {
       throw new Error(
-        `Headless login failed for role ${role}: HTTP ${failedStatus} from ${this.getLoginUrl()}. Response: ${bodyText.slice(0, 300)}`
+        `Headless login failed for role ${role}: HTTP ${lastStatus} from ${this.getLoginUrl()}. Response: ${lastBody.slice(0, 300)}${repeats}`
       );
     }
     if (!token) {
@@ -912,19 +921,55 @@ export async function isRateLimitedPage(page: Page): Promise<boolean> {
 // reload only if the button itself can't be found/clicked (e.g. the error
 // boundary rendered something even more degenerate than the confirmed-live
 // shape) — never silently does nothing.
-export async function tryRecoverFromRateLimit(page: Page): Promise<void> {
-  logger.warn(
-    '[authManager] Rate-limited page detected ("Too many requests at once") — clicking Refresh and retrying'
+export async function tryRecoverFromRateLimit(page: Page): Promise<RateLimitPageRecovery> {
+  // ADR 0030 (docs/BACKEND_CALL_AUDIT.md C1): this was ONE Refresh click followed at once by the caller's retry, into the same limiter
+  // window. Now up to RATE_LIMIT_PAGE_ATTEMPTS refreshes, each followed by a stability check (the app shows a skeleton first and
+  // the 429 page returns a second later when the read fails again), with a growing pause between them from the shared policy
+  // (counted as layer "page", inside the per-test budget). Still limited at the end: it throws, naming the refreshes and the wait.
+  logger.warn('[authManager] Rate-limited page detected ("Too many requests at once") — refreshing with backoff');
+  const result = await retryTransient<boolean>(
+    'page',
+    `refresh of the 429 page (${new URL(page.url()).pathname})`,
+    'read',
+    async () => {
+      const refreshButton = page.getByRole('button', { name: 'Refresh', exact: true });
+      const clicked = await refreshButton
+        .click({ timeout: 5000 })
+        .then(() => true)
+        .catch(() => false);
+      if (!clicked) {
+        logger.warn('[authManager] Could not click the app\'s own Refresh button — falling back to a hard page reload');
+        await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
+      }
+      const stable = await staysOutOfRateLimitPage(page, RATE_LIMIT_PAGE.settleMs);
+      return { value: stable, outcome: { status: stable ? 200 : 429 } };
+    },
+    { maxAttempts: RATE_LIMIT_PAGE.attempts, backoffScale: RATE_LIMIT_PAGE.backoffScale }
   );
-  const refreshButton = page.getByRole('button', { name: 'Refresh', exact: true });
-  const clicked = await refreshButton
-    .click({ timeout: 5000 })
-    .then(() => true)
-    .catch(() => false);
-  if (!clicked) {
-    logger.warn('[authManager] Could not click the app\'s own Refresh button — falling back to a hard page reload');
-    await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
+  if (!result.value) {
+    throw new Error(
+      `The app still showed its rate-limit page ("Too many requests at once") after ${result.attempts} refresh${result.attempts === 1 ? '' : 'es'} and ${Math.round(result.waitedMs / 1000)} s waited` +
+        `${result.gaveUp ? ` (${result.gaveUp})` : ''}: backend 429, not a missing element`
+    );
   }
+  return { refreshes: result.attempts, waitedMs: result.waitedMs };
+}
+
+export interface RateLimitPageRecovery {
+  refreshes: number;
+  waitedMs: number;
+}
+/** Refreshes of the 429 page per recovery, the pause scale (x the 0.5-1 s, 1-2 s, 2-4 s table: about 2-4 s, 4-8 s, 8-16 s) and the stability window. */
+export const RATE_LIMIT_PAGE = { attempts: 4, backoffScale: 4, settleMs: 3000 };
+
+// True when the 429 page does not come back within `windowMs` of polling (the page may show a skeleton first, then fail its read again).
+async function staysOutOfRateLimitPage(page: Page, windowMs: number): Promise<boolean> {
+  const until = Date.now() + windowMs;
+  while (Date.now() < until) {
+    if (await isRateLimitedPage(page).catch(() => false)) return false;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  return !(await isRateLimitedPage(page).catch(() => false));
 }
 
 // WHY this second, genuinely different bad-app-state check exists

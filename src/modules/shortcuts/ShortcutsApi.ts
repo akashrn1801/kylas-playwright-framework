@@ -57,6 +57,9 @@ export function annotateRateLimit(budget: RateLimitBudget): void {
 }
 
 export class ShortcutsApi extends LeadApi {
+  // ADR 0030: this client keeps its own 429 budget (ADR 0024); the shared policy is off here so the two never stack.
+  protected override readonly transientPolicyEnabled: boolean = false;
+
   static async forShortcutsPage(page: Page): Promise<ShortcutsApi> {
     testRateLimitBudget();
     return new ShortcutsApi(await ShortcutsApi.createContext(await readAccessToken(page)));

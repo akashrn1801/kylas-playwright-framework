@@ -256,6 +256,8 @@ export interface RecoveryEventLike {
   timestamp: string;
   // "POST https://host/path" for an api-429 event: the host tells a Kylas API throttle from a third party's (Sentry telemetry)
   detail?: string;
+  // ADR 0030, optional: events of the retry policy carry their layer ('api' | 'login' | 'setup' | 'page')
+  layer?: string;
 }
 
 export interface JobRecoveryRow {
@@ -340,7 +342,10 @@ export function buildJobRecoveryRows(
       rateLimitApi: events.filter((e) => e.kind === 'api-429' && !isThirdPartyUrl(e.detail)).length,
       rateLimitThirdParty: events.filter((e) => e.kind === 'api-429' && isThirdPartyUrl(e.detail)).length,
       errorBoundaryPages: events.filter((e) => e.kind === 'error-boundary-page').length,
-      setupRetries: events.filter((e) => e.kind === 'globalsetup-transient-retry').length,
+      // ADR 0030: the setup and login retries now come from the shared policy (kind api-retry, layer setup | login); the old kind stays counted
+      setupRetries: events.filter(
+        (e) => e.kind === 'globalsetup-transient-retry' || (e.kind === 'api-retry' && e.outcome === 'retrying' && (e.layer === 'setup' || e.layer === 'login'))
+      ).length,
       failedAfterRecovery: events.filter((e) => e.outcome === 'failed').length,
       peakConcurrentInWindow,
       maxConcurrentAtEvents: atEvents.length > 0 ? Math.max(...atEvents) : undefined,

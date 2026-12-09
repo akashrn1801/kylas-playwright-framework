@@ -13,6 +13,8 @@ import { selectionNeedsProductFixtures } from './productFixtureNeed';
 import { ciShortSessionVerdict, effectiveRunWindow } from './runWindow';
 import { acquireLoginSlot, clearLoginSlots } from './loginGate';
 import { isLoginDatabaseError, isRetryableHttpStatus } from '../utils/retryableStatus';
+import { observePressure, retryTransient } from '../utils/pressure';
+import { backoffMs, CallKind, parseRetryAfterMs } from '../utils/transientPolicy';
 import {
   describeSessionEnd,
   readStoredTokenFromStateFile,
@@ -356,42 +358,34 @@ async function getAccessTokenForRole(role: 'admin' | 'restricted'): Promise<stri
 // createCompany/createLead/createContact's transient-vs-real-400
 // classification in docs/known-issues/rbac-and-test-isolation.md's "RBAC test-isolation and app-bug
 // investigations" entry).
-const TRANSIENT_HTTP_ERROR_PATTERN = /\bHTTP (429|5\d\d)\b/;
-
-function isTransientHttpError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return TRANSIENT_HTTP_ERROR_PATTERN.test(message);
-}
-
-async function withTransientRetry<T>(description: string, fn: () => Promise<T>): Promise<T> {
-  const maxAttempts = 3;
-  const backoffMs = [5000, 10000];
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      return await fn();
-    } catch (error) {
-      const retryable = isTransientHttpError(error) && attempt < maxAttempts;
-      if (!retryable) throw error;
-      const delay = backoffMs[attempt - 1] ?? backoffMs[backoffMs.length - 1];
-      // WHY record here only (2026-10-06, load measurement): a pure side
-      // observation placed before the existing warn/sleep — the retry count,
-      // backoff and throw conditions above and below are untouched, and
-      // recordRecoveryEvent() can never throw.
-      ErrorCollector.recordRecoveryEvent({
-        kind: 'globalsetup-transient-retry',
-        outcome: 'retrying',
-        detail: `${description}, attempt ${attempt}/${maxAttempts}`,
-      });
-      console.warn(
-        `[globalSetup] ${description} failed (attempt ${attempt}/${maxAttempts}, transient — ` +
-          `${String(error)}) — retrying in ${delay / 1000}s...`
-      );
-      await new Promise((resolve) => setTimeout(resolve, delay));
-    }
-  }
-  // Unreachable — the loop above always either returns or throws, kept only
-  // to satisfy TypeScript's control-flow analysis.
-  throw new Error(`[globalSetup] ${description}: exhausted retries with no error captured`);
+// ADR 0030: this helper now runs on the shared policy (transientPolicy.ts): backoff with jitter, budgets, counted as layer "setup"
+// (the old fixed 5 s / 10 s waits are gone). The HTTP status is read from the error text (callers throw "HTTP <status>"). A
+// product-fixture POST passes `kind: 'create'` and a `notWritten` check (ADR 0017): it is repeated on 429, and on a 5xx or a reset only
+// when the lookup by the fixture's unique name shows nothing was written (before, a 5xx create was repeated with no check).
+async function withTransientRetry<T>(
+  description: string,
+  fn: () => Promise<T>,
+  options: { kind?: CallKind; notWritten?: () => Promise<boolean | null> } = {}
+): Promise<T> {
+  type Attempt = { ok: true; value: T } | { ok: false; error: unknown };
+  const result = await retryTransient<Attempt>(
+    'setup',
+    description,
+    options.kind ?? 'read',
+    async () => {
+      try {
+        return { value: { ok: true, value: await fn() }, outcome: { status: 200 } };
+      } catch (error) {
+        const match = /\bHTTP (\d{3})\b/.exec(error instanceof Error ? error.message : String(error));
+        // status 0 = "not an HTTP answer we know": definitive, never repeated (only a parsed 429/5xx is transient)
+        const status = match ? Number(match[1]) : 0;
+        return { value: { ok: false, error }, outcome: { status } };
+      }
+    },
+    { notWritten: options.notWritten }
+  );
+  if (!result.value.ok) throw result.value.error;
+  return result.value.value;
 }
 
 // KI-92 (sandbox run 48043499497, shard 4; hardened, root cause not confirmed): the fixture POST answered
@@ -492,8 +486,16 @@ async function ensureProductFixtures(browser: PwBrowser): Promise<void> {
       // The token is read per attempt: a recovery from 001002 may have replaced the saved state (KI-92).
       records[fixture.key] = await createFixtureRecovering(fixture.key, {
         create: () =>
-          withTransientRetry(`createOneProductFixture(${fixture.key})`, async () =>
-            createOneProductFixture(apiContext, await getAccessTokenForRole('admin'), fixture, referenceData)
+          withTransientRetry(
+            `createOneProductFixture(${fixture.key})`,
+            async () => createOneProductFixture(apiContext, await getAccessTokenForRole('admin'), fixture, referenceData),
+            {
+              kind: 'create',
+              notWritten: async () => {
+                const exists = await productNameExists(apiContext, await getAccessTokenForRole(fixture.owner), fixture.data.name);
+                return exists === null ? null : !exists;
+              },
+            }
           ),
         nameExists: async () => productNameExists(apiContext, await getAccessTokenForRole(fixture.owner), fixture.data.name),
         tokenAccepted: async () => tokenAcceptedByApi(fixture.owner, await getAccessTokenForRole(fixture.owner)),
@@ -750,7 +752,7 @@ async function establishRole(role: Role, browser: PwBrowser, forceLogin: boolean
     // allowed. 429/5xx or no answer: retry as before; the exact login 400 000004 "Database error" is
     // retried too (ADR 0017, login is idempotent); any other 4xx is definitive and fails naming
     // status, code and message.
-    let loginRejection: { status: number; body: string } | null = null;
+    let loginRejection: { status: number; body: string; retryAfter?: string } | null = null;
     // WHY: retain-on-failure, same convention as playwright.config.ts's own
     // test-level tracing — start unconditionally (cheap), only save the
     // trace to disk if this attempt actually fails, so a green CI run never
@@ -765,6 +767,7 @@ async function establishRole(role: Role, browser: PwBrowser, forceLogin: boolean
         loginRejection = {
           status: r.status(),
           body: (await r.text().catch(() => '')).slice(0, 300),
+          retryAfter: r.headers()['retry-after'],
         };
       }
     });
@@ -903,7 +906,7 @@ async function establishRole(role: Role, browser: PwBrowser, forceLogin: boolean
       console.warn(
         `[globalSetup] Login attempt ${attempt}/${maxAttempts} failed for ${role}: ${String(error)}`
       );
-      const rejection = loginRejection as { status: number; body: string } | null;
+      const rejection = loginRejection as { status: number; body: string; retryAfter?: string } | null;
       const databaseError =
         rejection !== null && isLoginDatabaseError(rejection.status, rejection.body);
       if (
@@ -917,8 +920,12 @@ async function establishRole(role: Role, browser: PwBrowser, forceLogin: boolean
         );
       }
       if (attempt < maxAttempts) {
-        console.log('[globalSetup] Retrying in 5 seconds...');
-        await new Promise((resolve) => setTimeout(resolve, 5000));
+        // ADR 0030: the wait follows the shared policy (the answer's Retry-After, else backoff with jitter), never under the old 5 s
+        // (this is the run's one, most consequential login) and counted as layer "login".
+        const waitMs = Math.max(5000, backoffMs(attempt, parseRetryAfterMs(rejection?.retryAfter, Date.now()), Math.random));
+        observePressure({ type: 'transient', layer: 'login', label: `browser login ${role}`, status: rejection?.status ?? null, attempt, waitMs });
+        console.log(`[globalSetup] Retrying in ${(waitMs / 1000).toFixed(1)} seconds...`);
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
       }
     } finally {
       if (succeeded) {

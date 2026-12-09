@@ -18,7 +18,8 @@ import { safeWaitForURL } from '../utils/navigation';
 import { ErrorCollector } from '../error-collector/ErrorCollector';
 import { SENSITIVE_FIELD_PATTERN } from '../utils/sensitiveFieldPattern';
 import { describeRequestAge } from '../utils/requestAge';
-import { trackFailedWrites, recentFailedWrite, recentFailedRead } from '../utils/failedWriteTracker';
+import { adaptiveTimeout } from '../utils/pressure';
+import { trackFailedWrites, recentFailedWrite, recentFailedRead, recentFailedReads, unansweredCalls } from '../utils/failedWriteTracker';
 import { trackPageErrors, pageErrorSignal } from '../utils/pageErrorTracker';
 
 // See BasePage.customFieldSuffix()'s own comment for what these mean and why
@@ -420,7 +421,7 @@ export class BasePage {
       await this.page.reload({ waitUntil: 'domcontentloaded' });
       await locator.waitFor({ state: 'visible', timeout });
     } catch (error) {
-      throw new Error(`${description}: not visible${failure ? ` (page request failed: ${failure}; reloaded once)` : ' (no page request failed at transport level)'}. ${String(error).split('\n')[0]} ${await this.describePageStall()}`);
+      throw new Error(`${description}: not visible${failure ? ` (page request failed: ${failure}; reloaded once)` : ' (no page request failed at transport level)'}. ${String(error).split('\n')[0]} ${await this.describePageStall()} ${await this.describeStallCauses()}`.trimEnd());
     } finally {
       this.page.off('requestfailed', onFailed);
     }
@@ -616,7 +617,7 @@ export class BasePage {
       return await fn();
     } catch (error) {
       if (!isPageRegisteredForRecovery(this.page) || !(await isSessionExpiryPage(this.page))) {
-        throw error;
+        throw await this.withStallCauses(error);
       }
       logger.warn(
         'A wrapped call failed while on a signIn/login or Forbidden page — attempting one-time session recovery'
@@ -624,6 +625,42 @@ export class BasePage {
       await tryRecoverSessionForPage(this.page, urlBeforeCall);
       return await fn();
     }
+  }
+
+  // ADR 0030 (docs/BACKEND_CALL_AUDIT.md C8): "The Notes panel should show 2 tabs ... received 0" said nothing about WHY the block was empty. When
+  // an expect or wait failed by timeout AND the page has failed or unanswered `/v1/` calls, their names (method, path, status) are appended to
+  // the message. Nothing is appended for a failure with a healthy page, the assertion itself is never weakened, and the error stays the same object.
+  protected async withStallCauses(error: unknown): Promise<unknown> {
+    try {
+      if (!(error instanceof Error) || !/Timeout \d+ms|expect\(|toHaveCount|toBeVisible|toHaveText/.test(error.message) || /\[page calls:/.test(error.message)) return error;
+      const causes = await this.describeStallCauses();
+      if (causes) error.message += `\n${causes}`;
+    } catch {
+      /* a diagnostic must never replace the real failure */
+    }
+    return error;
+  }
+
+  /** "[page calls: failed reads: GET /v1/x -> 429 (3s ago); unanswered: POST /v1/y sent 14s ago]" or '' when nothing failed or hangs. Failure path only. */
+  protected async describeStallCauses(): Promise<string> {
+    const now = Date.now();
+    const reads = recentFailedReads(this.page, 180000).slice(0, 6).map((r) => `${r.summary} (${Math.round((now - r.at) / 1000)}s ago)`);
+    const write = recentFailedWrite(this.page, 180000);
+    const api = (await this.page.requests()).filter((r) => /^\/v\d+\//.test(new URL(r.url()).pathname));
+    const unanswered = unansweredCalls(this.page, 5000)
+      .slice(0, 6)
+      .map((c) => `${c.label} sent ${Math.round(c.ageMs / 1000)}s ago`);
+    const dropped = api
+      .filter((r) => r.failure() !== null && !/ERR_ABORTED/.test(r.failure()?.errorText ?? ''))
+      .slice(0, 6)
+      .map((r) => `${r.method()} ${new URL(r.url()).pathname} (${r.failure()?.errorText ?? 'failed'})`);
+    const parts = [
+      reads.length ? `failed reads: ${reads.join('; ')}` : '',
+      write ? `last failed write: ${write}` : '',
+      unanswered.length ? `unanswered: ${unanswered.join('; ')}` : '',
+      dropped.length ? `dropped: ${dropped.join('; ')}` : '',
+    ].filter(Boolean);
+    return parts.length ? `[page calls: ${parts.join(' | ')}]` : '';
   }
 
   // WHY a separate combinator from withSessionExpiryRecovery() above, not a
@@ -674,7 +711,13 @@ export class BasePage {
       logger.warn(
         'A wrapped call failed while the app showed its own rate-limit ("Too many requests at once") error page — attempting one-time recovery'
       );
-      await tryRecoverFromRateLimit(this.page);
+      try {
+        await tryRecoverFromRateLimit(this.page);
+      } catch (recoveryError) {
+        // ADR 0030: the bounded refreshes ended with the 429 page still up; the error names the refreshes and the wait
+        ErrorCollector.recordRecoveryEvent({ kind: 'rate-limit-page', outcome: 'failed', detail: 'refreshes used up' });
+        throw recoveryError;
+      }
       // WHY the retry is wrapped only to RECORD the outcome (2026-10-06, load
       // measurement — see ErrorCollector.recordRecoveryEvent): the same fn() is
       // still awaited exactly once, and any error it throws is rethrown
@@ -798,6 +841,7 @@ export class BasePage {
     const recoverable = isPageRegisteredForRecovery(this.page) && !isSignInUrl(urlBeforeWait);
     let signOut = recoverable ? armSessionExpirySignal(this.page) : null;
     let recovered = false;
+    let rateLimitRecovered = false;
     try {
       for (;;) {
         const left = timeout - (Date.now() - startedAt);
@@ -828,7 +872,19 @@ export class BasePage {
           // inside one widget is NOT a reason to give up on a control that lives elsewhere, so it is only named when the
           // wait has run out (below).
           if (await this.isAppWideErrorScreen()) throw await this.explainAppErrorPage(description, error);
-          if (await isRateLimitedPage(this.page).catch(() => false)) throw await this.explainAppErrorPage(description, error);
+          if (await isRateLimitedPage(this.page).catch(() => false)) {
+            // ADR 0030: bounded refreshes (once per wait) instead of failing at once. The control is waited for again afterwards; when it does not
+            // come back (a refresh drops a modal that was open) the failure says so and names the refreshes, never "not rendered" alone.
+            if (rateLimitRecovered) throw await this.explainAppErrorPage(description, error);
+            rateLimitRecovered = true;
+            try {
+              await this.recoverRateLimitPageBounded();
+            } catch (recoveryError) {
+              throw new Error(`${description}: ${String(recoveryError instanceof Error ? recoveryError.message : recoveryError).split('\n')[0]}`);
+            }
+            logger.warn(`${description}: the 429 page cleared after refreshing — waiting for the control again`);
+            continue;
+          }
           // The plan-limit modal cannot go away by waiting: named at once (any other overlay only once the wait has run out, below).
           const planModal = await this.overlayError(description, error, true);
           if (planModal) throw planModal;
@@ -840,7 +896,10 @@ export class BasePage {
                 `${description}: not rendered within ${Math.round((Date.now() - startedAt) / 1000)} s; the page also shows a "Something is broken" message in a widget, which may be the cause. Original: ${error.message.split('\n')[0]}`
               );
             }
-            throw new Error(`${description}: not rendered within ${Math.round((Date.now() - startedAt) / 1000)} s. Original: ${error.message.split('\n')[0]}`);
+            const stall = await this.describeStallCauses();
+            throw new Error(
+              `${description}: not rendered within ${Math.round((Date.now() - startedAt) / 1000)} s${rateLimitRecovered ? ' (the app\'s 429 page was cleared by a refresh earlier in this wait, which may have dropped the state the control needs)' : ''}. Original: ${error.message.split('\n')[0]}${stall ? ` ${stall}` : ''}`
+            );
           }
           const failedRead = recentFailedRead(this.page, Date.now() - startedAt + FAILED_READ_GRACE_MS);
           if (failedRead && Date.now() - Math.max(failedRead.at, startedAt) >= FAILED_READ_GRACE_MS) {
@@ -862,6 +921,17 @@ export class BasePage {
     return this.page.locator('.app-error, .something-is-broken').first().isVisible().catch(() => false);
   }
 
+  /** ADR 0030: the bounded refreshes of the 429 page (authManager.tryRecoverFromRateLimit); records the outcome for the report. Throws, naming the refreshes, when the page stays. */
+  protected async recoverRateLimitPageBounded(): Promise<void> {
+    try {
+      await tryRecoverFromRateLimit(this.page);
+      ErrorCollector.recordRecoveryEvent({ kind: 'rate-limit-page', outcome: 'recovered' });
+    } catch (error) {
+      ErrorCollector.recordRecoveryEvent({ kind: 'rate-limit-page', outcome: 'failed', detail: 'refreshes used up' });
+      throw error;
+    }
+  }
+
   /**
    * One reload, only when the page is the app's own 429 rate-limit page (ADR 0014); true if it reloaded. The "Something
    * is broken" error screen and every other state are NOT recovered here: they fail fast and name the cause
@@ -869,7 +939,7 @@ export class BasePage {
    */
   protected async recoverIfRateLimitPage(): Promise<boolean> {
     if (!(await isRateLimitedPage(this.page).catch(() => false))) return false;
-    await tryRecoverFromRateLimit(this.page);
+    await this.recoverRateLimitPageBounded();
     return true;
   }
 
@@ -1460,7 +1530,9 @@ export class BasePage {
     await this.page.waitForLoadState('domcontentloaded');
 
     const attempt = (): Promise<Response> =>
-      this.armResponseWaitWithRecovery(responsePredicate, `${description} GET response`, 15000);
+      // ADR 0030: the 15 s "no answer" bound stretches (up to 30 s: the CI test budget is 120 s) while this worker's recent calls have been slow, so a loaded backend is not
+      // mistaken for navigation drift and answered with a reload (one more request for the backend). With a healthy backend it is 15 s as before.
+      this.armResponseWaitWithRecovery(responsePredicate, `${description} GET response`, adaptiveTimeout(15000, 30000));
 
     try {
       return await attempt();
@@ -1690,7 +1762,7 @@ export class BasePage {
       logger.warn(
         `${description} list showed the app's rate-limit page ("Too many requests at once") — recovering now instead of waiting out the navigation timeout`
       );
-      await tryRecoverFromRateLimit(this.page);
+      await this.recoverRateLimitPageBounded();
     }
 
     // WHY also wrapped in withRateLimitRecovery() (2026-09-29 — real CI

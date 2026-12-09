@@ -105,6 +105,14 @@ function loadSharedConfigSuiteExclusionPrefixes(): string[] {
   return prefixes;
 }
 
+/** config/fileDurations.json (written by `npm run generate:file-durations`): file -> { seconds, tests } measured in real runs; absent = count-based packing. */
+export function loadFileDurations(): Map<string, { seconds: number; tests: number }> | undefined {
+  const file = path.resolve(__dirname, '../config/fileDurations.json');
+  if (!fs.existsSync(file)) return undefined;
+  const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as { files?: Record<string, { seconds: number; tests: number }> };
+  return new Map(Object.entries(parsed.files ?? {}));
+}
+
 export interface FileEntry {
   file: string;
   testCount: number;
@@ -248,15 +256,24 @@ function collectFileCounts(report: PlaywrightListReport): Map<string, number> {
 // shards = ceil(tests / capacity), at most one per file; each file, largest first, goes into the currently lightest shard
 // (ties: the lowest id). A file whose own test count exceeds the capacity is never dropped or split — it ends up alone in
 // an over-capacity shard, logged loudly.
-export function binPack(entries: FileEntry[], capacity: number): Shard[] {
-  const sorted = [...entries].sort((a, b) => b.testCount - a.testCount || a.file.localeCompare(b.file));
+// ADR 0030: with `seconds` (file -> measured seconds from config/fileDurations.json) files are packed by DURATION, not test count: a file's
+// weight is its measured seconds, or, for a file never measured, its tests x the median seconds-per-test of the measured files. Without
+// `seconds` (or with none matching) the packing is exactly the count-based one above. The shard COUNT stays ceil(tests / capacity).
+export function binPack(entries: FileEntry[], capacity: number, seconds?: Map<string, { seconds: number; tests: number }>): Shard[] {
+  const perTest = [...(seconds?.values() ?? [])].filter((d) => d.tests > 0).map((d) => d.seconds / d.tests).sort((a, b) => a - b);
+  const median = perTest.length ? perTest[Math.floor(perTest.length / 2)] : 0;
+  const weight = (e: FileEntry): number => (median > 0 ? (seconds?.get(e.file)?.seconds ?? e.testCount * median) : e.testCount);
+  const sorted = [...entries].sort((a, b) => weight(b) - weight(a) || b.testCount - a.testCount || a.file.localeCompare(b.file));
   const total = sorted.reduce((a, e) => a + e.testCount, 0);
   const shardCount = Math.max(1, Math.min(Math.ceil(total / capacity), sorted.length));
   const shards: Shard[] = Array.from({ length: shardCount }, (_, i) => ({ shardId: i + 1, files: [], testCount: 0 }));
+  const load = shards.map(() => 0);
   for (const entry of sorted) {
-    const lightest = shards.reduce((min, shard) => (shard.testCount < min.testCount ? shard : min));
-    lightest.files.push(entry.file);
-    lightest.testCount += entry.testCount;
+    let lightest = 0;
+    for (let i = 1; i < shards.length; i++) if (load[i] < load[lightest]) lightest = i;
+    shards[lightest].files.push(entry.file);
+    shards[lightest].testCount += entry.testCount;
+    load[lightest] += weight(entry);
   }
   if (sorted.length > 0 && sorted[0].testCount > capacity) {
     logger.warn(
@@ -326,7 +343,7 @@ function main(): void {
 
   const stageSplit = splitStageSuites ? removeStageSuiteFiles(included, loadStageSuitePrefixes()) : null;
   const planned = stageSplit ? stageSplit.kept : included;
-  const shards = binPack(planned, testsPerShard);
+  const shards = binPack(planned, testsPerShard, loadFileDurations());
   const totalTestCount = planned.reduce((a, e) => a + e.testCount, 0);
   const plannedFileCount = planned.length;
 

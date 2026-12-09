@@ -22,6 +22,7 @@ import { MiscErrorReport } from '../error-collector/ErrorCollector';
 import { redactSensitiveText } from './redact';
 import { groupBackgroundErrors } from './BackgroundErrors';
 import { JobStats, detectJobOverlaps, buildJobRecoveryRows } from './JobStats';
+import { LAYERS, PressureCounts, summarizePressure, sumCounts } from './EnvironmentPressure';
 import { FieldConfigResetReport } from './FieldConfigReset';
 import { ShardCompleteness, isIncompleteRun, isScopedRun } from './ShardCompleteness';
 import { RerunSummary, RerunTestRow, FIRST_LABEL, RERUN_LABEL, FINAL_LABEL, rerunRowKey } from './RerunSummary';
@@ -513,6 +514,7 @@ export class EmailTemplate {
       this.buildModuleAnalytics(ctx),
       this.buildChangedSinceBlock(ctx),
       this.buildAccountCapacitySection(capacityView),
+      this.buildEnvironmentPressureSection(ctx),
       this.buildRerunSummarySection(ctx.rerun),
       this.buildTrendSection(ctx, testAnchors),
       this.buildFlakiestTestsSection(ctx, testAnchors),
@@ -2010,6 +2012,37 @@ ${aired}
   // buildModuleSlowestTestsSection()'s own "return '' when nothing to show"
   // convention above) or whenever the live API call itself failed for any
   // reason — never a broken-looking empty section.
+  // ADR 0030: how hard the environment pushed back during this run, per layer and per shard (EnvironmentPressure.ts). A run with none
+  // says so in one line; otherwise a headline sentence, a table by layer and the shards that saw the most. Third-party 429s
+  // (Sentry telemetry) are named apart and never counted as pressure on the Kylas API.
+  private buildEnvironmentPressureSection(ctx: EmailContext): string {
+    const shards = ctx.miscErrors?.recoveryByShard ?? (ctx.miscErrors?.recoveryEvents ? [{ shard: 'run', events: ctx.miscErrors.recoveryEvents }] : undefined);
+    const summary = summarizePressure(shards);
+    const quiet = sumCounts(summary.total) === 0;
+    const layerNames: Record<string, string> = { api: 'API calls (tests)', login: 'Login', setup: 'Setup (globalSetup)', page: 'Browser (page)' };
+    const th = (text: string, align = 'right'): string => `<th align="${align}" style="padding:4px 4px;font-size:10px;color:${MUTED};">${text}</th>`;
+    const cell = (n: number, bad = true): string => `<td style="padding:5px 4px;text-align:right;font-size:11.5px;color:${n > 0 && bad ? FAIL : SLATE};">${n}</td>`;
+    const row = (label: string, c: PressureCounts): string => `
+      <tr style="border-bottom:1px solid ${CANVAS_TINT};"><td style="padding:5px 0;font-size:11.5px;color:${INK};">${this.esc(label)}</td>${cell(c.answers429)}${cell(c.answers5xx)}${cell(c.slow)}${cell(c.retried, false)}${cell(c.recovered, false)}${cell(c.exhausted)}</tr>`;
+    const head = `<tr style="border-bottom:1px solid ${BORDER};">${th('', 'left')}${th('429')}${th('5xx')}${th('Slow')}${th('Retried')}${th('Recovered')}${th('Gave up')}</tr>`;
+    const hotShards = summary.byShard.filter((s) => sumCounts(s.counts) > 0).slice(0, 8);
+    const body = quiet
+      ? ''
+      : `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:8px;">${head}${LAYERS.map((l) => row(layerNames[l], summary.byLayer[l])).join('')}${row('All layers', summary.total)}</table>${
+          hotShards.length === 0
+            ? ''
+            : `<div style="font-size:10.5px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:${MUTED};margin:12px 0 2px;">Shards with the most pressure</div><table role="presentation" width="100%" cellpadding="0" cellspacing="0">${head}${hotShards.map((s) => row(s.shard, s.counts)).join('')}</table>`
+        }`;
+    const thirdParty = summary.thirdParty429 > 0 ? ` ${summary.thirdParty429} more 429 answers came from third-party hosts (telemetry) and are not counted.` : '';
+    return `
+<tr><td id="section-environment-pressure" style="padding:8px 28px;">
+  <div style="border:1px solid ${BORDER};border-radius:6px;padding:16px;">
+    <div style="font-size:10.5px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:${MUTED};margin-bottom:2px;">Environment pressure</div>
+    <div style="font-size:11.5px;color:${SLATE};">${this.esc(summary.headline)}${this.esc(thirdParty)}</div>${body}
+  </div>
+</td></tr>`;
+  }
+
   private buildJobStatsSection(ctx: EmailContext): string {
     const stats = ctx.jobStats;
     if (!stats || stats.jobs.length === 0) return '';

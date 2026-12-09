@@ -46,7 +46,14 @@ export type RecoveryEventKind =
   | 'globalsetup-transient-retry'
   // An API response with status 429 (2026-11-24): the app's rate limit answering a request, not the 429 PAGE. Seen by the
   // response listener for every request, whatever the test then did with it.
-  | 'api-429';
+  | 'api-429'
+  // ADR 0030 (environment pressure): a Kylas API answer with status 5xx seen by the page response listener (the 5xx twin of 'api-429').
+  | 'api-5xx'
+  // ADR 0030: one call made by the framework's own transport (API client, login, setup) that the shared retry policy had to repeat
+  // ('retrying'), that then succeeded ('recovered') or that ended transient ('failed'). `layer`, `status`, `waitMs` say which and how long.
+  | 'api-retry'
+  // ADR 0030: a call (any layer) that took SLOW_CALL_MS or longer; `layer`, `durationMs`.
+  | 'slow-call';
 
 export interface RecoveryEvent {
   kind: RecoveryEventKind;
@@ -58,6 +65,14 @@ export interface RecoveryEvent {
   timestamp: string;
   testTitle?: string;
   detail?: string;
+  // ADR 0030, all optional and additive (events written before it carry none): which part of the framework made the call
+  // ('api' | 'login' | 'setup' | 'page'), the HTTP status (null = no response), the wait before the next attempt, the call's duration
+  // and the attempt number.
+  layer?: string;
+  status?: number | null;
+  waitMs?: number;
+  durationMs?: number;
+  attempts?: number;
 }
 
 // One shard's events, attributed by merge-misc-errors.ts from the shard's own
@@ -131,6 +146,7 @@ class ErrorCollectorSingleton {
       // not an app bug, so it must not be listed as an unexpected error), which dropped the response before anything could
       // count it. It is still dropped as an error; this only adds the load-signal event.
       if (error.statusCode === 429 || /HTTP 429/i.test(error.message)) this.recordApi429(error);
+      else if (error.statusCode !== undefined && error.statusCode >= 500) this.recordApi5xx(error);
       if (isNoise(error.message, error.url)) return;
       // WHY: Filter ERR_ABORTED on non-CRM URLs — navigation aborts when page navigates away
       const isAbort = error.message && error.message.includes('ERR_ABORTED');
@@ -196,6 +212,24 @@ class ErrorCollectorSingleton {
       setTimeout(() => this.recentKeys.delete(key), 2000);
       const where = error.url ? error.url.replace(/[?#].*$/, '') : '';
       this.recordRecoveryEvent({ kind: 'api-429', outcome: 'observed', detail: `${error.method ?? ''} ${where}`.trim() });
+    } catch {}
+  }
+
+  // ADR 0030: the 5xx twin of recordApi429(), from the page response listener (layer 'page'); counted before the noise filter too.
+  private recordApi5xx(error: Pick<MiscError, 'message' | 'url' | 'method' | 'statusCode'>): void {
+    try {
+      const key = `api-5xx:${error.method ?? ''}:${error.url ?? error.message.substring(0, 50)}`;
+      if (this.recentKeys.has(key)) return;
+      this.recentKeys.add(key);
+      setTimeout(() => this.recentKeys.delete(key), 2000);
+      const where = error.url ? error.url.replace(/[?#].*$/, '') : '';
+      this.recordRecoveryEvent({
+        kind: 'api-5xx',
+        outcome: 'observed',
+        layer: 'page',
+        status: error.statusCode,
+        detail: `${error.method ?? ''} ${where}`.trim(),
+      });
     } catch {}
   }
 
