@@ -1,5 +1,5 @@
 import * as path from 'path';
-import { test, expect } from '../../../src/fixtures/index';
+import { test, expect } from '../leads/leadListPreferences';
 import { safeWaitForURL } from '../../../src/utils/navigation';
 import { CallLogsPage, CALL_LOG_ROW_MENU } from '../../../src/modules/call-logs/CallLogsPage';
 import { LeadsPage } from '../../../src/modules/leads/LeadsPage';
