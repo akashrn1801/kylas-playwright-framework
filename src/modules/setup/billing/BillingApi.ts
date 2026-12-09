@@ -13,7 +13,7 @@
  *  - `storage` is in GB, `storageCounts` in bytes.
  */
 import { Page } from '@playwright/test';
-import { ApiClient, ApiResult, readAccessToken } from '../../utils/apiClient';
+import { ApiClient, ApiResult, readAccessToken } from '../../../utils/apiClient';
 
 export type { ApiResult };
 

@@ -11,8 +11,8 @@ import * as path from 'path';
 import { MiscErrorReport } from '../../src/error-collector/ErrorCollector';
 import { RenewalFailure } from '../../src/auth/renewalFailure';
 import { RunStartSource } from '../../src/notifications/RunTimes';
-import { LiveCounts } from '../../src/modules/billing/liveCounts';
-import { CapacitySnapshot, GATE_ERROR_FILE, POST_RUN_SNAPSHOT_FILE, PRE_RUN_SNAPSHOT_FILE } from '../../src/modules/billing/capacity';
+import { LiveCounts } from '../../src/modules/setup/billing/liveCounts';
+import { CapacitySnapshot, GATE_ERROR_FILE, POST_RUN_SNAPSHOT_FILE, PRE_RUN_SNAPSHOT_FILE } from '../../src/modules/setup/billing/capacity';
 import { EmailContext, EmailTemplate } from '../../src/notifications/EmailTemplate';
 import { NotificationInput, NotificationService } from '../../src/notifications/NotificationService';
 import { ParsedReport, ReportParser } from '../../src/notifications/ReportParser';
@@ -134,7 +134,7 @@ export interface ScenarioSpec {
   /** Minutes between the last test and the moment the email is generated (merge, reports, history): default 4. */
   generatedMinutesAfterTests?: number;
   /**
-   * Capacity files the shards left (src/modules/billing/capacity.ts), written under reports/<env>/capacity/<shard>/ like the merge job's
+   * Capacity files the shards left (src/modules/setup/billing/capacity.ts), written under reports/<env>/capacity/<shard>/ like the merge job's
    * download. `pre`/`post` are the account at the start and the end of the run; omit `post` for "no post-run reading"; `shards` writes
    * that many pre-run copies (the earliest wins). `error` is a gate error marker instead of a snapshot.
    */

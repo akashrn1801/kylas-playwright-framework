@@ -19,9 +19,9 @@ import {
   storedSessionNeedsRefresh,
 } from './sessionLifetime';
 import { recordSessionInfo } from './sessionInfo';
-import { BillingApi } from '../modules/billing/BillingApi';
-import { capacityDir, runCapacityGate, selectionIsReadOnly } from '../modules/billing/capacity';
-import { readLiveCounts } from '../modules/billing/liveCounts';
+import { BillingApi } from '../modules/setup/billing/BillingApi';
+import { capacityDir, runCapacityGate, selectionIsReadOnly } from '../modules/setup/billing/capacity';
+import { readLiveCounts } from '../modules/setup/billing/liveCounts';
 import { redactTokens } from '../utils/apiClient';
 import { missingKeysInStateFile, saveGuardedStorageStateOrThrow } from './stateGuard';
 import { ensureIntroSeen } from '../utils/announcementPopup';
@@ -48,7 +48,7 @@ const GLOBAL_SETUP_TRACE_DIR = path.join(
   'global-setup-traces'
 );
 
-// Pre-run capacity snapshot (src/modules/billing/capacity.ts): same output-dir convention as the traces above, so the
+// Pre-run capacity snapshot (src/modules/setup/billing/capacity.ts): same output-dir convention as the traces above, so the
 // email step finds it next to the run's other artifacts.
 const CAPACITY_DIR = capacityDir(config.env);
 
@@ -134,7 +134,7 @@ async function globalSetup(_playwrightConfig: FullConfig): Promise<void> {
 // ──────────────────────────────────────────────────────────────────────────
 // Capacity gate (2026-11-26)
 // ──────────────────────────────────────────────────────────────────────────
-// WHY (see src/modules/billing/capacity.ts): at its record limit Kylas answers every create with the "Upgrade your plan"
+// WHY (see src/modules/setup/billing/capacity.ts): at its record limit Kylas answers every create with the "Upgrade your plan"
 // modal, which once made 57 tests fail far from the cause. ONE read-only GET /v1/tenants/usage as admin, before any test:
 // 0 records left stops the run, under the threshold or an unexpected plan only warns, and a snapshot is saved for the
 // email's "added by this run". WHY a failing call stops the run too (no "continue and hope"): without the reading the

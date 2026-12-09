@@ -10,7 +10,7 @@ import { loadFieldConfigReset } from './FieldConfigReset';
 import { loadShardCompleteness, isIncompleteRun, ShardCompleteness } from './ShardCompleteness';
 import { RunStart, wholeRunStart } from './RunTimes';
 import { capacityBlock } from './AccountCapacity';
-import { loadCapacityData } from '../modules/billing/capacity';
+import { loadCapacityData } from '../modules/setup/billing/capacity';
 import { RenewalFailure, describeRenewalFailure, loadRenewalFailure } from '../auth/renewalFailure';
 import { loadRerunSummary } from './RerunSummary';
 import { EmailAdapter } from './adapters/EmailAdapter';

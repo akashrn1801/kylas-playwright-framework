@@ -22,7 +22,7 @@ export function sourceKey(file: string): string {
   const side = /^(?:tests\/)?(ui|rbac)\//.exec(file)?.[1] ?? 'other';
   const entity = fieldLimitEntity(file);
   if (entity !== null) return `${side}:field-limits:${entity}`;
-  const seg = /^(?:tests\/)?(?:ui|rbac)\/([^/]+)/.exec(file)?.[1] ?? file;
+  const seg = /^(?:tests\/)?(?:ui|rbac)\/(?:setup\/)?([^/]+)/.exec(file)?.[1] ?? file;
   return `${side}:${seg.replace(SPEC_SUFFIX, '')}`;
 }
 
@@ -89,8 +89,9 @@ export function listSrcModuleDirs(srcModulesRoot: string = path.join(__dirname, 
 export function srcModuleProblems(srcDirs: string[], specFiles: string[], importers: Record<string, string>): string[] {
   const own = new Set<string>();
   for (const f of specFiles) {
-    const seg = /^(?:tests\/)?(?:ui|rbac)\/([^/]+)/.exec(f)?.[1];
+    const seg = /^(?:tests\/)?(?:ui|rbac)\/(?:setup\/)?([^/]+)/.exec(f)?.[1];
     if (seg) own.add(seg.replace(SPEC_SUFFIX, ''));
+    if (/^(?:tests\/)?(?:ui|rbac)\/setup\//.test(f)) own.add('setup'); // src/modules/setup groups the Setup pages' page objects, like the tests folder
   }
   return srcDirs
     .filter((d) => !own.has(d) && !Object.values(importers).some((text) => text.includes(`modules/${d}/`)))
