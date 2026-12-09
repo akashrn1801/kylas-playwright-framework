@@ -1,5 +1,10 @@
 import { test, expect } from '../../src/fixtures/index';
-import { CompaniesPage } from '../../src/modules/companies/CompaniesPage';
+import {
+  CompaniesPage,
+  COMPANY_ROW_MENU,
+  COMPANY_BULK_BAR,
+  COMPANY_READ_ONLY_DETAIL_MENU,
+} from '../../src/modules/companies/CompaniesPage';
 import { DealsPage } from '../../src/modules/deals/DealsPage';
 import {
   generateCompanyData,
@@ -43,6 +48,9 @@ test.describe('Companies RBAC', () => {
     const companyId = await companiesPage.createCompany(companyData);
 
     await companiesPage.assertCompanyCreated(companyData, companyId ?? undefined);
+    expect(companyId, 'The created company id').not.toBeNull();
+    // Live 2026-12-08: the owner's row menu has no Reassign for a restricted user; the bulk bar offers Update, Export and Delete
+    await companiesPage.assertRowMenuAndBulkBar(companyData.name, companyId!, COMPANY_ROW_MENU.restrictedOwn, COMPANY_BULK_BAR.own);
     logger.success('COR2 passed');
   });
 
@@ -293,11 +301,12 @@ test.describe('Companies RBAC', () => {
   });
 
   // ── COR12 ─────────────────────────────────────────────────
-  // WHY: "Reassign"/"Clone"/"Delete" are NOT share permission toggles (they are standalone
-  // ellipsis actions). This test matches contacts CR5: read-only share shows Clone but NOT
-  // Delete/Share/Reassign in restricted user's ellipsis menu.
+  // WHY one test for the read-only share (merged with the old COR14, "no productivity icons"): both need the same shared company. The
+  // exact sets were read live on staging (2026-12-08): "Reassign"/"Delete"/"Share" are standalone menu actions, not share toggles, and
+  // a read-only share still offers Add Contact, Add Deal and Clone in the detail menu (expected app behaviour), Open in new tab and
+  // Clone in the list row, and only Export in the bulk bar; the right panel shows none of the productivity icons.
 
-  test('@regression admin shares company Read only restricted user sees only Clone in ellipsis not Delete Share Reassign', async ({
+  test('@regression admin shares company Read only restricted user sees no Edit, the exact read-only menus and no productivity icons', async ({
     adminPage,
     restrictedPage,
   }) => {
@@ -315,14 +324,13 @@ test.describe('Companies RBAC', () => {
     await restrictedCompaniesPage.goToCompanyDetailsById(companyId!);
     // WHY: Read only — no edit button visible
     await expect(restrictedPage.locator('#edit-action-btn')).toBeHidden({ timeout: 10000 });
-    // WHY: Read only — restricted should NOT see Delete, Share, Reassign in ellipsis
-    await restrictedCompaniesPage.openEllipsisMenu();
-    await restrictedCompaniesPage.assertEllipsisOptionNotVisible('Delete');
-    await restrictedCompaniesPage.assertEllipsisOptionNotVisible('Share');
-    await restrictedCompaniesPage.assertEllipsisOptionNotVisible('Reassign');
-    // WHY: Clone IS available even for read-only share (app behavior — matches contacts)
-    const cloneOption = restrictedPage.locator('.dropdown-menu.show a.dropdown-item').filter({ hasText: 'Clone' });
-    await expect(cloneOption).toBeVisible({ timeout: 5000 });
+    await restrictedCompaniesPage.assertDetailMenu(COMPANY_READ_ONLY_DETAIL_MENU);
+    // WHY: no permissions granted — all productivity icons hidden (matches contacts CR12)
+    await restrictedCompaniesPage.assertRightPanelIconNotVisible('Notes');
+    await restrictedCompaniesPage.assertRightPanelIconNotVisible('Tasks');
+    await restrictedCompaniesPage.assertRightPanelIconNotVisible('Meetings');
+    await restrictedCompaniesPage.assertRightPanelIconNotVisible('Quotations');
+    await restrictedCompaniesPage.assertRowMenuAndBulkBar(companyData.name, companyId!, COMPANY_ROW_MENU.readOnlyShare, COMPANY_BULK_BAR.readOnlyShare);
     logger.success('COR12 passed');
   });
 
@@ -390,34 +398,6 @@ test.describe('Companies RBAC', () => {
     logger.success('Quotation created via combined permissions');
 
     logger.success('COR13 passed — all 4 productivity actions verified for restricted user');
-  });
-
-  // ── COR14 ─────────────────────────────────────────────────
-  // WHY: Verifies that read-only share hides ALL productivity icons.
-  // Matches contacts CR12 pattern.
-
-  test('@regression admin shares company read only restricted user sees no productivity icons', async ({
-    adminPage,
-    restrictedPage,
-  }) => {
-    test.setTimeout(480000);
-    const adminCompaniesPage = new CompaniesPage(adminPage);
-    const restrictedCompaniesPage = new CompaniesPage(restrictedPage);
-    const companyData = generateSharedCompanyData();
-    await adminCompaniesPage.goToCompaniesList();
-    const companyId = await adminCompaniesPage.createCompany(companyData);
-    expect(companyId).not.toBeNull();
-    await adminCompaniesPage.searchAndOpenCompany(companyData.name, companyId ?? undefined);
-    const restrictedUserName = await adminCompaniesPage.getLoggedInUserName('restricted');
-    // WHY: No permissions = read-only — no productivity icons should appear
-    await adminCompaniesPage.shareCompany(restrictedUserName, []);
-    await restrictedCompaniesPage.goToCompanyDetailsById(companyId!);
-    // WHY: All productivity icons hidden — no permissions granted
-    await restrictedCompaniesPage.assertRightPanelIconNotVisible('Notes');
-    await restrictedCompaniesPage.assertRightPanelIconNotVisible('Tasks');
-    await restrictedCompaniesPage.assertRightPanelIconNotVisible('Meetings');
-    await restrictedCompaniesPage.assertRightPanelIconNotVisible('Quotations');
-    logger.success('COR14 passed');
   });
 
   // ── COR15 ─────────────────────────────────────────────────

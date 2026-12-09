@@ -1,5 +1,5 @@
 import { test, expect } from '../../../src/fixtures/index';
-import { CompaniesPage } from '../../../src/modules/companies/CompaniesPage';
+import { CompaniesPage, COMPANY_ROW_MENU, COMPANY_BULK_BAR } from '../../../src/modules/companies/CompaniesPage';
 import { DealsPage } from '../../../src/modules/deals/DealsPage';
 import { NotesPage } from '../../../src/modules/notes/NotesPage';
 import {
@@ -527,6 +527,25 @@ test.describe('Companies', () => {
     await expect(adminPage.getByText(newFacebook)).toBeVisible({ timeout: 10000 });
 
     logger.success('CO23 passed');
+  });
+
+  // ── CO24 ──────────────────────────────────────────────────
+  // Live findings 2026-12-08: the owner's row menu and bulk bar, and the Save button that stays disabled until a Name is typed
+
+  test('@regression admin should see the row menu and bulk bar of an own company and Save disabled until the Name is filled', async ({
+    adminPage,
+  }) => {
+    test.setTimeout(480000);
+    const companiesPage = new CompaniesPage(adminPage);
+    const companyData = generateMinimalCompanyData();
+    await companiesPage.goToCompaniesList();
+    const companyId = await companiesPage.createCompany(companyData);
+    expect(companyId, 'The created company id').not.toBeNull();
+
+    await companiesPage.assertRowMenuAndBulkBar(companyData.name, companyId!, COMPANY_ROW_MENU.adminOwn, COMPANY_BULK_BAR.own);
+    await companiesPage.assertSaveDisabledUntilNameFilled(`${companyData.name}-disabled-check`);
+
+    logger.success('CO24 passed');
   });
 
 });
