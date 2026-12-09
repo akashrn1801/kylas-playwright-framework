@@ -3,12 +3,13 @@
 > **Purpose:** Newest-first, one line per significant change to the framework, CI and docs.
 > **Read when:** You need to know when something changed, or you finished work (Definition of Done step 2: add one line).
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-12-09 @ ddfa037
+> **Last verified:** 2026-12-09 @ 6f13e59
 
 Format: `- YYYY-MM-DD — <type>: <what> (<hash>)`. Detail lives in git history and in `docs/known-issues/`, `docs/adr/`. Older months are compressed to one line per theme; entries rotated out of Unreleased are in [docs/CHANGELOG_ARCHIVE.md](docs/CHANGELOG_ARCHIVE.md) and [docs/CHANGELOG_ARCHIVE_2.md](docs/CHANGELOG_ARCHIVE_2.md), [docs/CHANGELOG_ARCHIVE_3.md](docs/CHANGELOG_ARCHIVE_3.md), [docs/CHANGELOG_ARCHIVE_4.md](docs/CHANGELOG_ARCHIVE_4.md), [docs/CHANGELOG_ARCHIVE_5.md](docs/CHANGELOG_ARCHIVE_5.md), [docs/CHANGELOG_ARCHIVE_6.md](docs/CHANGELOG_ARCHIVE_6.md) (2026-11-26 to 2026-12-01: billing, email run times, Ctrl K pop-up, shortcuts piece 1).
 
 ## Unreleased
 
+- 2026-12-09 — feat(resilience, ADR 0030): one retry policy for API, login and setup, 429-page refresh, pressure card in the email, login stagger, duration-weighted planner (KI-98)
 - 2026-12-09 — refactor(billing): `src/modules/billing/` and `tests/{ui,rbac}/billing/` moved under `setup/` (8 tests unchanged); `setup/` only groups Setup-page modules, so the module name derivation, `specModules`, `check-scenarios` and `detect-tests.sh` read the folder inside it and the label stays "Billing" (`check:email-units`); `SetupAccessPage.openAndReadVerdict` replaces `BillingPage.openAndReadForbidden`.
 - 2026-12-09 — test(deals, contacts, companies, leads, quotations, products): own row menu and bulk bar (D52, C24, CO24, D11, CR2, COR2), read-only share tests merged and exact (COR12 retitled: Add Contact, Add Deal and Clone are expected), Q38/Q39 and restricted quotation menus, PS17, L56 phone text; shared `BasePage.assertListRowMenuAndBulkBar` / `assertBulkBarForRow` ([ADR 0029](docs/adr/0029-exact-menu-and-bulk-bar-assertions-and-the-setup-folder.md)).
 - 2026-12-09 — test(share data): `ShareRulesPage.findRuleIdForRecord` reads the rule id from the one full-name row's checkbox (never the share POST id) inside a 120 s bound; Contact, Company and Deal registered in `SHARE_ENTITIES` (not yet used); Leads share tests assert list id = API id.

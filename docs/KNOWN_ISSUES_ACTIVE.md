@@ -3,13 +3,16 @@
 > **Purpose:** The only list of OPEN problems in this repo — one short entry each. Resolved history lives in [known-issues/](./known-issues/README.md); real Kylas product bugs are tracked outside this repo.
 > **Read when:** triaging a failure ("is this already known?"), picking up follow-up work, or closing/adding an issue at the end of a task (Definition of Done step 3).
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-12-09 @ ddfa037
+> **Last verified:** 2026-12-09 @ 6f13e59
 
 **Rules.** Open items only. Entry ≤ 8 lines: Status · Since · What · Evidence / next check · History link. IDs (`KI-nn`) are stable — never renumber. When an item is closed, move a ≤15-line summary to its topic file (template in [CONTRIBUTING_TESTS.md](./CONTRIBUTING_TESTS.md#size-policy)) and delete the entry here. Status: **open** (confirmed, not fixed) · **inconclusive** (investigated, no root cause; do not re-close without new evidence) · **unverified** (carried over, not re-checked against the repo on the date above).
 
 ---
 
 ## A. Failing / flaky tests
+
+### KI-98 — Staging 429/5xx under load: retry policy proved offline only (class b, 2026-12-09)
+- **Status:** hardened, not yet run on staging · **Since:** 2026-12-09 · **What/limits/next check:** [ADR 0030](./adr/0030-transient-retry-policy-and-load-shaping.md), audit [BACKEND_CALL_AUDIT.md](./BACKEND_CALL_AUDIT.md); the Notes/Reports 0-element cause is open.
 
 ### KI-97 — Deals: the share-rule page may show every switch off after a save from the page (class a, staging)
 - **Status:** open, seen once, not reproduced since · **Since:** 2026-12-08
@@ -40,9 +43,9 @@
 - **1 (app, found):** the `g` chords exist only for items of the nav list (`GET /v1/ui/apps/settings`, or IndexedDB); until it is in, only `g s` works and the rest are silently ignored, while Ctrl+K already works (probe: `g l` before 0/6, after 6/6). App owners: inert while the nav loads, intended? "Profile disabled" and "Loading..." in aria snapshots are NOT signals.
 - **2-3 (env):** QA bundle 404s, staging 429 bursts (ForbiddenHome, `createLead`), slow staging start-up (KS11b ~14 s, no 429).
 - **4 (app + core race, inferred):** `j` on a list-opened lead is dropped until its `notes/relation` and `tasks/relation` responses are in, and after any details-page reload; `BasePage.waitForEntityDetailPage` can reload after the response had arrived, dropping the list context. Test hardened (`skipDriftReload`); a core fix needs a ripple check and a full regression.
-- **Staging 429 bursts again (2026-12-07 ~18:55Z and ~19:05Z, 2 workers, no retries beyond ADR 0024):** run 1 50/57 (5 ForbiddenHome, 1 `createLead`, 1 `users/me`; 193 recovered), the 7 re-run 7/7; run 2 48/57 (6 ForbiddenHome, 1 `createLead`, 1 `users/me`, KS7a on the app's "Too many requests at once!" page; 220 recovered). A calm probe had 0 x 429. Class b; the retry below answers these runs.
-- **Burst-aware retry (2026-12-08, owner decision, [ADR 0024](adr/0024-shortcuts-bounded-429-recovery-exception-to-no-retries.md) amended; offline-proven, staging run pending):** 3 attempts (1 s, 2 s) were used up inside 1-6 minute bursts. Now every `ShortcutsApi` call and page load repeats on HTTP 429 ONLY: waits 2, 6, 15, 22, 28 s, 5 retries, 75 s per test from its first 429 (details in ADR 0024); cleanup deletes 2 attempts 8 s apart. Unproven: that real bursts end within 75 s. Also `waitForRecordSearchable` no longer reports a thrown 429 as KI-43. **Next check:** staging job: `rate-limit wait` / `recovered from` annotations; a "Rate limited (HTTP 429) and gave up" line gives the burst length.
-- **Not explained:** KS5f, KS10c, KS10e, KS2 first attempts; one 31 s "Loading..." in a probe. **Next check:** staging shortcuts job; `grep -c "recovered from"`.
+- **Staging 429 bursts again (2026-12-07, 2 workers):** run 1 (~18:55Z) 50/57 (5 ForbiddenHome, 1 `createLead`, 1 `users/me`; 193 recovered), re-run 7/7; run 2 (~19:05Z) 48/57 (6 ForbiddenHome, 1 `createLead`, 1 `users/me`, KS7a on the 429 page; 220 recovered); a calm probe had 0 x 429. Class b.
+- **Burst-aware retry (2026-12-08, owner decision, [ADR 0024](adr/0024-shortcuts-bounded-429-recovery-exception-to-no-retries.md) amended; offline-proven, staging run pending):** 3 attempts (1 s, 2 s) were used up inside 1-6 minute bursts. Now every `ShortcutsApi` call and page load repeats on HTTP 429 ONLY (limits in ADR 0024). Unproven: that real bursts end within 75 s. **Next check:** staging job: `rate-limit wait` / `recovered from` annotations; a "Rate limited (HTTP 429) and gave up" line gives the burst length.
+- **Not explained:** KS5f, KS10c, KS10e, KS2 first attempts; one 31 s "Loading..." in a probe. **Next check:** staging shortcuts job.
 
 ### KI-82 — A role's display name missing from userNames.json: tests read the wrong page (qa run 47276248898, shard 2, 2026-12-04)
 - **Status:** fixed in code, not verified live (no CI run yet) · **Since:** 2026-12-04
@@ -52,7 +55,7 @@
 ### KI-03 — Quotations "auto-reveal a hidden field" is a timing outlier
 - **Status:** open · **Since:** 2026-09-09
 - **What:** `@regression admin should auto-reveal a hidden field immediately after editing it, without re-toggling` (`quotations.spec.ts`) and its restricted twin (`quotations.rbac.spec.ts`) run several times longer than the same Hide-Empty-Fields test in every other module. Recurring Companies / Products & Services Hide-Empty-Fields failures in the 2026-09-29 run match the same shape.
-- **Next check:** needs the test's own `trace.zip` (CI interleaves two workers' log lines, so the log alone cannot isolate the slow step). No guessed fix applied.
+- **Next check:** needs the test's own `trace.zip` (CI interleaves two workers' log lines). No guessed fix applied.
 
 ### KI-04 — Inconclusive one-off flakes (do not re-close without new evidence)
 - **Status:** inconclusive · **Since:** 2026-07-06 … 2026-08-03
