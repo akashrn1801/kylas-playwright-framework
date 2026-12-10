@@ -2,6 +2,8 @@
  * Offline proof of the UI half of ADR 0030 in a REAL chromium against a local fake app (nothing touches Kylas):
  *   U1-U3  the app's 429 page: bounded refreshes with backoff, counted; a page that clears is recovered; a page that never clears fails by name
  *   U4-U7  a block with 0 elements: the failure names the failed or unanswered calls; a healthy page's failure is left exactly as it was
+ *   Y1-Y6  the Leads list cached on the board (Kanban) view: the cached preference is cleared and the page reloaded on the page ladder, never a write (runs #271/#272)
+ *   Z1-Z5  the report baseline: API read, report read, API read back to back until the API reads are equal and the report equals them (run #272 R65)
  *   X1-X6  a list skeleton that clears after the old fixed 15 s bound: stretched by recent latency and by a call still in flight, bounded by the cap and the test clock (run #272 NT3)
  *   W1-W6  an Add form whose own read answered 429 and opened EMPTY: reopened, on the 429 ladder, never when filled, a named failure when it never clears (run #272)
  *   V1-V5  a react-select menu that is re-rendered shut while an attempt waits: every attempt reopens it only when it is closed (run #272, call-logs:756)
@@ -15,6 +17,7 @@ import * as http from 'http';
 import { AddressInfo } from 'net';
 import { chromium, Locator, Page, expect } from '@playwright/test';
 import { BasePage } from '../src/core/BasePage';
+import { describeStableReadings, readReportAgainstStableApi } from '../src/modules/reports/ReportsPage';
 import { RATE_LIMIT_PAGE } from '../src/auth/authManager';
 import { retryClock, retryLedger, latencyWindow } from '../src/utils/pressure';
 import { ErrorCollector } from '../src/error-collector/ErrorCollector';
@@ -35,6 +38,9 @@ interface MenuOpts {
 class Probe extends BasePage {
   listLoaded(skeleton: Locator, baseMs: number, capMs: number): Promise<void> {
     return this.waitForListLoaded(skeleton, 'probe list should finish loading', { baseMs, capMs, inFlight: /\/v1\/notes\// });
+  }
+  recoverBoard(): Promise<void> {
+    return this.recoverFromCachedBoardView({ description: 'Fake Leads', table: this.page.locator('.rt-table'), board: this.page.locator('.kanban-board') });
   }
   openForm(waitMs = 700): Promise<void> {
     return this.openFormWithRecovery({
@@ -69,12 +75,16 @@ class Probe extends BasePage {
 let limitedLoads = 0; // how many of the next /list loads get a 429 from /v1/items
 let itemsStatus = 200;
 let hangPath = false;
+const prefState = { kanbanFor: 0, hits: 0, writes: 0, loads: 0 }; // /leads: the next `kanbanFor` preference reads answer Kanban
+const apiQueue: number[] = []; // what the next /v1/api-count reads answer
+const reportQueue: number[] = []; // what the next /v1/report-total reads answer
 let layoutLimited = 0; // how many of the next /v1/layout reads get a 429
 let layoutStatus = 0; // when set, every /v1/layout read answers this status instead
 const layoutHits = { n: 0 };
 const hits = { items: 0 };
 const server = http.createServer((req, res) => {
   const url = (req.url ?? '').split('?')[0];
+  if (req.method !== 'GET' && req.method !== 'OPTIONS' && req.method !== 'HEAD') prefState.writes += 1;
   if (url === '/list') {
     res.writeHead(200, { 'content-type': 'text/html' });
     res.end(`<!doctype html><body><div id="app"></div><script>
@@ -87,6 +97,42 @@ const server = http.createServer((req, res) => {
       });
       fetch('/v1/hang').catch(() => undefined);
     </script></body>`);
+    return;
+  }
+  if (url === '/leads') {
+    prefState.loads += 1;
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end(`<!doctype html><body><div id="app"></div><script>
+      // the app's own cache: IndexedDB kylasStorage > user > preferredSmartlist; the server is asked only when the key is absent
+      const open = indexedDB.open('kylasStorage', 1);
+      open.onupgradeneeded = () => { open.result.createObjectStore('user'); open.result.createObjectStore('layoutCache'); };
+      open.onsuccess = () => {
+        const db = open.result;
+        const read = db.transaction('user').objectStore('user').get('preferredSmartlist');
+        read.onsuccess = async () => {
+          let pref = read.result;
+          if (!pref) {
+            pref = await (await fetch('/v1/search-lists/preferred')).json();
+            db.transaction('user', 'readwrite').objectStore('user').put(pref, 'preferredSmartlist');
+          }
+          document.getElementById('app').innerHTML = pref.view === 'kanban' ? '<div class="kanban-board">board</div>' : '<div class="rt-table">table</div>';
+        };
+      };
+    </script></body>`);
+    return;
+  }
+  if (url === '/v1/search-lists/preferred') {
+    prefState.hits += 1;
+    const view = prefState.kanbanFor > 0 ? 'kanban' : 'list';
+    if (prefState.kanbanFor > 0) prefState.kanbanFor -= 1;
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ view }));
+    return;
+  }
+  if (url === '/v1/api-count' || url === '/v1/report-total') {
+    const value = (url === '/v1/api-count' ? apiQueue : reportQueue).shift() ?? -1;
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(value));
     return;
   }
   if (url === '/list-skeleton') {
@@ -267,6 +313,142 @@ async function main(): Promise<void> {
     }
     check(message !== '' && !/\[page calls:/.test(message), 'U8 a failing assertion on a healthy page is left exactly as it was (nothing appended)');
     await page.context().close();
+    // Y1-Y6: the Leads list on a cached board (Kanban) view (sandbox #271/#272: L68's window, then the cache kept the board for minutes)
+    {
+      const openLeads = async (kanbanFor: number): Promise<{ page: Page; probe: Probe }> => {
+        prefState.kanbanFor = kanbanFor;
+        prefState.hits = 0;
+        prefState.writes = 0;
+        prefState.loads = 0;
+        waits.length = 0;
+        retryLedger.beginTest();
+        const page = await (await browser.newContext()).newPage();
+        const probe = new Probe(page);
+        await page.goto(`${base}/leads`);
+        return { page, probe };
+      };
+      // Y1: the context cached the board while L68's view was on; the server is back on the list view; the next load of the page still shows the board
+      let { page, probe } = await openLeads(1);
+      await page.locator('.kanban-board').waitFor({ state: 'visible' });
+      prefState.kanbanFor = 0;
+      await page.goto(`${base}/leads`);
+      await page.locator('.kanban-board').waitFor({ state: 'visible' });
+      check(prefState.hits === 1, 'Y1 setup: the second load is served from the cache (no second preference read) and still shows the board');
+      await probe.recoverBoard();
+      check((await page.locator('.rt-table').isVisible()) && !(await page.locator('.kanban-board').isVisible()), 'Y1 the cached preference is cleared, the page reloaded and the table appears', JSON.stringify(prefState));
+      check(prefState.hits === 2 && prefState.loads === 3 && prefState.writes === 0 && waits.length === 0, 'Y1 one clear + one reload (the preference was read again once), nothing written to the server, no pause needed', JSON.stringify({ ...prefState, waits }));
+      await page.context().close();
+
+      // Y2: the server's saved view stays Kanban for the next 2 reads: the ladder pauses, then the table
+      ({ page, probe } = await openLeads(3));
+      await page.locator('.kanban-board').waitFor({ state: 'visible' });
+      await probe.recoverBoard();
+      check((await page.locator('.rt-table').isVisible()) && prefState.hits === 4 && prefState.writes === 0, 'Y2 a board that persists on the server for 2 reloads is cleared and reloaded 3 times, then the table appears', JSON.stringify(prefState));
+      check(waits.length === 2 && waits[0] >= 2550 && waits[0] <= 3450 && waits[1] >= 4250 && waits[1] <= 5750, 'Y2 the pauses are the first two rungs of the page ladder (3 s, 5 s)', String(waits));
+      await page.context().close();
+
+      // Y3: never restores: a named failure after the ladder, bounded, still nothing written
+      ({ page, probe } = await openLeads(999));
+      await page.locator('.kanban-board').waitFor({ state: 'visible' });
+      let message = '';
+      try {
+        await probe.recoverBoard();
+      } catch (error) {
+        message = String(error);
+      }
+      const waitedMs = waits.reduce((a, b) => a + b, 0);
+      check(/The Fake Leads list still shows the board \(Kanban\) view after 7 reload\(s\) with the cached list preference cleared/.test(message) && /nothing was written to the account/.test(message), 'Y3 a board that never goes away fails by name after the ladder', message.slice(0, 300));
+      check(prefState.writes === 0 && waits.length === 6 && waitedMs <= 67000 && prefState.hits === 8, 'Y3 bounded (7 reloads, 6 pauses, at most 67 s) and nothing written', JSON.stringify({ ...prefState, waited: Math.round(waitedMs / 1000) }));
+      await page.context().close();
+
+      // Y4: the list view is already showing: nothing cleared, no reload
+      ({ page, probe } = await openLeads(0));
+      await page.locator('.rt-table').waitFor({ state: 'visible' });
+      await probe.recoverBoard();
+      check(prefState.hits === 1 && prefState.loads === 1 && waits.length === 0, 'Y4 a list that shows its table is not touched: no clear, no reload, no pause', JSON.stringify(prefState));
+      await page.context().close();
+
+      // Y5: mutation: without the recovery the table wait fails on the cached board (what #271/#272 showed, at 120 s there)
+      ({ page, probe } = await openLeads(1));
+      await page.locator('.kanban-board').waitFor({ state: 'visible' });
+      prefState.kanbanFor = 0;
+      await page.goto(`${base}/leads`);
+      message = '';
+      try {
+        await expect(page.locator('.rt-table'), 'Leads list table should be visible').toBeVisible({ timeout: 1500 });
+      } catch (error) {
+        message = String(error);
+      }
+      check(/Leads list table should be visible/.test(message) && !(await page.locator('.rt-table').isVisible()), 'Y5 mutation: the old table wait fails on the cached board while the server is already back on the list view', message.slice(0, 120));
+      await page.context().close();
+
+      // Y6: a table that is only slow to appear is waited for, not "recovered"
+      ({ page, probe } = await openLeads(0));
+      await page.evaluate(() => {
+        const app = document.getElementById('app');
+        if (app) app.innerHTML = '';
+        setTimeout(() => {
+          if (app) app.innerHTML = '<div class="rt-table">table</div>';
+        }, 1800);
+      });
+      await probe.recoverBoard();
+      check((await page.locator('.rt-table').isVisible()) && prefState.hits === 1 && prefState.loads === 1, 'Y6 a table that appears after 1.8 s is waited for: no clear, no reload', JSON.stringify(prefState));
+      await page.context().close();
+    }
+
+    // Z1-Z5: the R65 baseline (sandbox #272: API 5, report 7, API 4 with the reads 47 s apart). The counts come from the fake app over real fetches.
+    {
+      const page = await (await browser.newContext()).newPage();
+      await page.goto(`${base}/select`);
+      const readApi = (): Promise<number> => page.evaluate(() => fetch('/v1/api-count').then((r) => r.json()));
+      const readReport = (): Promise<number> => page.evaluate(() => fetch('/v1/report-total').then((r) => r.json()));
+      const feed = (tries: Array<[number, number, number]>): void => {
+        apiQueue.length = 0;
+        reportQueue.length = 0;
+        for (const [before, report, after] of tries) {
+          apiQueue.push(before, after);
+          reportQueue.push(report);
+        }
+      };
+      // the code this replaces: ONE bracket [min, max] of two API reads around a report read (the reads were 47 s apart in #272)
+      const oldSingleRead = async (): Promise<boolean> => {
+        const before = await readApi();
+        const report = await readReport();
+        const after = await readApi();
+        return report >= Math.min(before, after) && report <= Math.max(before, after);
+      };
+
+      feed([[4, 4, 4]]);
+      let r = await readReportAgainstStableApi(readApi, readReport);
+      check(r.ok && r.readings.length === 1 && r.report === 4 && r.api === 4, 'Z1 a count that does not move around the report is settled on the first pair', JSON.stringify(r));
+
+      feed([[5, 7, 4], [4, 5, 6], [6, 6, 6]]);
+      r = await readReportAgainstStableApi(readApi, readReport);
+      check(r.ok && r.readings.length === 3 && r.report === 6, 'Z2 a window that moves twice (5 -> 4, then 4 -> 6) is settled on the third pair, with the report equal to the stable count', JSON.stringify(r));
+
+      feed([[5, 7, 4], [4, 5, 6], [6, 3, 6], [3, 3, 2], [2, 7, 2]]);
+      r = await readReportAgainstStableApi(readApi, readReport);
+      check(!r.ok && r.readings.length === 5, 'Z3 a baseline that never settles (moving, then a stable count the report does not match) stops after 5 tries without accepting any', JSON.stringify(r));
+      check(
+        describeStableReadings(r.readings) === '#1 API 5 -> report 7 -> API 4; #2 API 4 -> report 5 -> API 6; #3 API 6 -> report 3 -> API 6; #4 API 3 -> report 3 -> API 2; #5 API 2 -> report 7 -> API 2',
+        'Z3 the failure message carries every reading',
+        describeStableReadings(r.readings)
+      );
+
+      // Z4: mutation: the old single bracket rejects the very first (moving) pair of Z2, which the stability loop reads past
+      feed([[5, 7, 4], [4, 4, 4]]);
+      check(!(await oldSingleRead()), 'Z4 mutation: the old single read fails on the moving count (API 5, report 7, API 4), the same numbers as run #272');
+      feed([[5, 7, 4], [4, 4, 4]]);
+      r = await readReportAgainstStableApi(readApi, readReport);
+      check(r.ok && r.readings.length === 2 && r.report === 4, 'Z4 and the stability loop settles on the same moving count at the second pair', JSON.stringify(r));
+
+      // Z5: a report that lags a stable count is never accepted, even once (report 7 against a stable 4 in every pair)
+      feed([[4, 7, 4], [4, 7, 4], [4, 7, 4], [4, 7, 4], [4, 7, 4]]);
+      r = await readReportAgainstStableApi(readApi, readReport);
+      check(!r.ok && r.readings.every((x) => x.before === x.after && x.report === 7), 'Z5 a report that stays 7 against a stable API count of 4 fails: the strict comparison is kept', JSON.stringify(r));
+      await page.context().close();
+    }
+
     // X1-X6: the list skeleton behind a slow call (sandbox #272 NT3: 12.9 s and 14.9 s answers, a fixed 15 s wait). Times are scaled 1:10 (base 1.5 s, cap 4.5 s).
     {
       const openSkeleton = async (ms: number, path = '/v1/notes/x'): Promise<{ page: Page; probe: Probe }> => {
