@@ -829,6 +829,16 @@ export function registerPageForRecovery(
   pageRecoveryRegistry.set(page, { authManager, role });
 }
 
+/**
+ * Gives `to` the session-recovery registration of `from` (same role, same AuthManager). For a helper page opened on the same context (a flow that builds records on a
+ * page of its own, such as TaskRelationTargets): without it the helper has no recovery at all, so a sign-out in the middle of a 75-160 s build fails it
+ * (sandbox run #273, deals.rbac:212: the app signed the restricted user out inside buildTargets and nothing recovered). No-op when `from` is not registered.
+ */
+export function inheritRecoveryRegistration(from: Page, to: Page): void {
+  const ctx = pageRecoveryRegistry.get(from);
+  if (ctx) pageRecoveryRegistry.set(to, ctx);
+}
+
 // WHY this exists (added 2026-07-20, found via deliberate stress-testing of
 // this recovery mechanism before extending it further — not a reported bug):
 // tryRecoverSessionForPage() throws if the page isn't registered, on the
@@ -960,11 +970,9 @@ export interface RateLimitPageRecovery {
   waitedMs: number;
 }
 /**
- * Refreshes of the 429 page per recovery, the pauses between them and the stability window. The ladder rides out one limiter window: sandbox run #271
- * (shard 2) showed every Kylas API 429 inside 60.0 s (11:53:00.354 to 11:54:00.002 UTC, the clock-minute boundary), and the old 4 refreshes
- * (about 22-23 s waited, 29-36 s after the first 429) gave up 24-31 s too early on two Leads RBAC logins. Pauses of 3, 5, 8, 12, 15 and 15 s add up
- * to 58 s; with the settle and refresh time of each attempt the 6th refresh lands about 64 s after the first 429, the 7th is the margin. Bounded:
- * the per-test wait budget (90 s) and the test's own clock (no wait starts that would leave less than 20 s of its timeout) stop it earlier.
+ * Refreshes of the 429 page per recovery, the pauses between them (the shared ladder: RATE_LIMIT_LADDER_MS, 73 s of pauses over 8 refreshes) and the stability
+ * window. Why the ladder is this long: see its comment in transientPolicy.ts (the limiter window is a fixed 60 s; run #273 recovered leads.rbac:1653 only on the last
+ * of 7 refreshes). Bounded: the per-test wait budget and the test's own clock (no wait starts that would leave less than 20 s of its timeout) stop it earlier.
  */
 export const RATE_LIMIT_PAGE = { attempts: RATE_LIMIT_LADDER_MS.length + 1, waitTableMs: [...RATE_LIMIT_LADDER_MS], settleMs: 3000 };
 

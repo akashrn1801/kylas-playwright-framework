@@ -14,7 +14,7 @@
 //                                                                            false/true decide; unknown repeats on 429 only
 // Never repeated: any other 4xx, an assertion, a create with no check, a create the check shows was written.
 
-export type CallKind = 'read' | 'write' | 'login' | 'create';
+export type CallKind = 'read' | 'write' | 'login' | 'create' | 'lookup';
 
 /** Which part of the framework made the call; the email groups the pressure counts by it. */
 export type CallLayer = 'api' | 'login' | 'setup' | 'page';
@@ -26,21 +26,22 @@ export const BASE_BACKOFF_MS = 1_000;
 export const MAX_BACKOFF_MS = 15_000;
 /**
  * The ladder for a 429 (rate limit) answer that carries no Retry-After, shared by the 429 page and every API call. Kylas limits in a fixed
- * window of about 60 s (sandbox run #271 shard 2: all 102 API 429s fell inside 11:53:00.354 to 11:54:00.002 UTC; run #272: createLead gave up on
- * `leads.rbac.spec.ts:1519` after 4 attempts and 6 s with the 429s lasting 18:33:36 to at least 18:34:09), and the old 1-2-4 s table ended 24-54 s too early. Pauses of 3, 5, 8, 12, 15 and
- * 15 s add up to 58 s (+-15% jitter); with the 7th attempt the last 429 is answered about 60 s after the first. Bounded by MAX_RETRY_AFTER_MS, the
- * per-test wait budget and the test's own clock like every other wait. Other transient answers (5xx, resets) keep MAX_ATTEMPTS and the backoff table.
+ * window of about 60 s. Run #271 (shard 2): all 102 API 429s inside 11:53:00.354 to 11:54:00.002 UTC. Run #273 (shard 3): the has-duplicates
+ * API ladder (3/5/8/12/15/15 s, 57 s waited) gave up at 09:16:45 while the window lasted until about 09:16:49, the 429 page of leads.rbac:1653 recovered on its 7th
+ * and LAST refresh and contacts:244 on its 6th. A seventh pause of 15 s makes the ladder 73 s (+-15%: at most 84 s), a margin past the window instead of
+ * the window's edge. Bounded by MAX_RETRY_AFTER_MS, the per-test wait budget and the test's own clock like every other wait. Other transient answers
+ * (5xx, resets) keep MAX_ATTEMPTS and the backoff table.
  */
-export const RATE_LIMIT_LADDER_MS: readonly number[] = [3_000, 5_000, 8_000, 12_000, 15_000, 15_000];
+export const RATE_LIMIT_LADDER_MS: readonly number[] = [3_000, 5_000, 8_000, 12_000, 15_000, 15_000, 15_000];
 /** Attempts per call while the answers are 429: one more than the ladder has pauses. */
 export const RATE_LIMIT_MAX_ATTEMPTS = RATE_LIMIT_LADDER_MS.length + 1;
 /** A Retry-After longer than this is capped (the wait is bounded whatever the server asks). */
 export const MAX_RETRY_AFTER_MS = 30_000;
 /**
- * Most waiting one test may spend on retries (all its calls together). 90 s, not 60: the 429 page's recovery alone may need up to about 58 s
- * (sandbox run #271, shard 2: one limiter window of 60.0 s, 11:53:00.354 to 11:54:00.002 UTC, held both Leads RBAC logins out).
+ * Most waiting one test may spend on retries (all its calls together). 100 s: one complete 429 ladder is 73 s (at most 84 s with its +15% jitter) and must still fit
+ * with the ~16 s a test may have spent on other repeats before it (it was 60 s until 2026-12-09, 90 s until the ladder grew its seventh rung on 2026-12-10).
  */
-export const TEST_WAIT_BUDGET_MS = 90_000;
+export const TEST_WAIT_BUDGET_MS = 100_000;
 /** No wait starts if less than this much of the test's own timeout would be left after it. */
 export const TEST_TIME_RESERVE_MS = 20_000;
 /** Most retries one worker process (or the globalSetup process) may make in a run; past it a transient answer fails at once. */
@@ -68,8 +69,14 @@ export function isReadOnlyPost(path: string): boolean {
   return /\/(search|lookup|global-search|has-duplicates)$/.test(p) || /\/search\//.test(p) || /\/fetch\/[a-z-]+$/.test(p);
 }
 
+/** A GET whose path ends in /lookup (or /lookup-with-fields): the live search behind a dropdown. Idempotent, answered from the search index. */
+export function isLookupGet(method: string, path: string): boolean {
+  return method.toUpperCase() === 'GET' && /\/lookup(?:-[a-z-]+)?$/.test(path.split('?')[0]);
+}
+
 export function kindOf(method: string, path: string): CallKind {
   const m = method.toUpperCase();
+  if (isLookupGet(m, path)) return 'lookup';
   if (m === 'GET') return 'read';
   if (m === 'POST') return isReadOnlyPost(path) ? 'read' : 'create';
   return 'write';
@@ -86,10 +93,29 @@ export function isLoginDatabaseErrorOutcome(o: Outcome): boolean {
   }
 }
 
+/**
+ * The ONE 400 a lookup GET may repeat (ADR 0014 exception, 2026-12-10): `{"code":"000000","message":"Connection prematurely closed BEFORE response"}`, the gateway
+ * telling that its connection to the search service closed before answering (sandbox run #273, deals.rbac:593: `GET /v1/companies/lookup?q=name:...` at 09:00:26.737 after
+ * 11.55 s). It says nothing about the request, which is an idempotent read. Exact code AND exact message, on a lookup GET only: any other 400, and any POST, PUT, PATCH
+ * or DELETE, stays definitive.
+ */
+export const PREMATURE_CLOSE_CODE = '000000';
+export const PREMATURE_CLOSE_MESSAGE = 'Connection prematurely closed BEFORE response';
+export function isPrematureCloseOutcome(o: Outcome): boolean {
+  if (o.status !== 400 || !o.body) return false;
+  try {
+    const parsed = JSON.parse(o.body) as { code?: string; message?: string };
+    return parsed.code === PREMATURE_CLOSE_CODE && parsed.message === PREMATURE_CLOSE_MESSAGE;
+  } catch {
+    return false;
+  }
+}
+
 /** True when this outcome is transient for a call of this kind. A create is decided further by its check (see decideRetry). */
 export function isTransient(kind: CallKind, o: Outcome): boolean {
   if (o.status === null) return true;
   if (TRANSIENT_STATUSES.has(o.status)) return true;
+  if (kind === 'lookup' && isPrematureCloseOutcome(o)) return true;
   return kind === 'login' && isLoginDatabaseErrorOutcome(o);
 }
 

@@ -28,6 +28,7 @@ import { LeadApi, readAccessToken, deleteLeadAndConversion, reportLeadConversion
 import { reportCreatedRecord } from '../utils/createdRecords';
 import { installIntroPopupGuard } from '../utils/announcementPopup';
 import { ShareRuleApi } from '../utils/shareRuleApi';
+import { ensureTaskRelationTargetsForRole, RELATION_TARGETS_FIXTURE_TIMEOUT_MS } from '../modules/tasks/TaskRelationTargets';
 import type { ShareEntityType } from '../core/sharePermissions';
 
 const stateFor = (role: string) =>
@@ -649,6 +650,12 @@ export interface ShareRuleCleanup {
  */
 export type TestOptions = {
   introPopupGuard: boolean;
+  /**
+   * Roles whose task relation targets (a lead, two contacts, a company and a deal owned by that user: TaskRelationTargets) a spec needs. A fixture
+   * with its own timeout builds them, once per worker, BEFORE the test clock starts (run #273: the build cost deals.rbac:1107 118 s of its 480 s).
+   * Empty by default: a spec that does not declare roles builds them lazily inside the test, as before.
+   */
+  relationTargetRoles: Array<'admin' | 'restricted'>;
 };
 
 export type TestFixtures = {
@@ -658,10 +665,22 @@ export type TestFixtures = {
   restrictedContext: BrowserContext;
   leadCleanup: LeadCleanup;
   shareRuleCleanup: ShareRuleCleanup;
+  relationTargetsReady: void;
 };
 
 export const test = base.extend<TestFixtures & TestOptions>({
   introPopupGuard: [true, { option: true }],
+
+  relationTargetRoles: [[], { option: true }],
+
+  // Auto, but a no-op unless the spec declared `relationTargetRoles`. Its own timeout keeps the (75-160 s) build out of the test's clock.
+  relationTargetsReady: [
+    async ({ browser, introPopupGuard, relationTargetRoles }, use) => {
+      for (const role of relationTargetRoles) await ensureTaskRelationTargetsForRole(browser, role, introPopupGuard);
+      await use();
+    },
+    { auto: true, timeout: RELATION_TARGETS_FIXTURE_TIMEOUT_MS },
+  ],
 
   adminPage: async ({ browser, introPopupGuard }, use, testInfo) => {
     await createRolePage(browser, 'admin', testInfo, use, introPopupGuard);

@@ -169,7 +169,7 @@ export class NotesPage extends BasePage {
       await expect(this.tab(name), `The Notes tab "${name}" should be the selected one`).toHaveAttribute('aria-pressed', 'true', {
         timeout: config.timeouts.expect,
       });
-      await this.waitForListLoaded(this.skeleton(), 'The tab list should finish loading', { inFlight: /\/notes\// });
+      await this.waitForListLoaded(this.skeleton(), 'The tab list should finish loading', { inFlight: NotesPage.NOTES_PANEL_CALLS });
     });
   }
 
@@ -231,7 +231,7 @@ export class NotesPage extends BasePage {
       urlRe: this.notesListUrl(child),
       description: `${child} notes list after refresh (GET /v1/${CHILD_ROUTES[child].notesApi}/<id>/notes)`,
     });
-    await this.withSessionExpiryRecovery(() => this.waitForListLoaded(this.accordionSkeleton(), 'The notes list should finish loading', { inFlight: /\/notes\// }));
+    await this.withSessionExpiryRecovery(() => this.waitForListLoaded(this.accordionSkeleton(), 'The notes list should finish loading', { inFlight: NotesPage.NOTES_PANEL_CALLS }));
   }
 
   // ───────────────────────────────────────────────────────

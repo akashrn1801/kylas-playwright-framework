@@ -18,8 +18,8 @@ import { safeWaitForURL } from '../utils/navigation';
 import { ErrorCollector } from '../error-collector/ErrorCollector';
 import { SENSITIVE_FIELD_PATTERN } from '../utils/sensitiveFieldPattern';
 import { describeRequestAge } from '../utils/requestAge';
-import { adaptiveTimeout, adaptiveWait, retryTransient, testTimeRoomMs } from '../utils/pressure';
-import { describeRepeats } from '../utils/transientPolicy';
+import { adaptiveTimeout, adaptiveWait, observePressure, retryClock, retryTransient, testTimeRoomMs } from '../utils/pressure';
+import { PREMATURE_CLOSE_CODE, PREMATURE_CLOSE_MESSAGE, describeRepeats, isLookupGet, isPrematureCloseOutcome } from '../utils/transientPolicy';
 import { trackFailedWrites, recentFailedWrite, recentFailedRead, recentFailedReads, unansweredCalls } from '../utils/failedWriteTracker';
 import { trackPageErrors, pageErrorSignal } from '../utils/pageErrorTracker';
 
@@ -46,6 +46,34 @@ export interface RequestWatch {
   stop(): void;
 }
 
+// WHY (sandbox run #273, deals.rbac:1107 attempt 1): `GET /v1/deals/112659` was answered in 371 ms at 09:35:44.687, but waitForEntityDetailPage() armed its
+// page.waitForResponse() at 09:35:45.161 (after navigateTo and waitForUrl), so it never saw it, waited 15 s and reloaded. A response that arrives while the
+// caller is still between "navigated" and "armed" is lost to a late waitForResponse. The page now keeps the Kylas API responses it saw (from the moment the
+// BasePage exists) and the time of its last main-frame navigation, so a wait can first look at what already arrived SINCE that navigation.
+const RECENT_RESPONSE_LIMIT = 150;
+const RECENT_RESPONSE_MAX_AGE_MS = 120000;
+const recentResponses = new WeakMap<Page, { list: Array<{ response: Response; at: number }>; navigatedAt: number; lastUsableUrl: string | null }>();
+
+function trackRecentResponses(page: Page): void {
+  if (recentResponses.has(page)) return;
+  const state = { list: [] as Array<{ response: Response; at: number }>, navigatedAt: 0, lastUsableUrl: null as string | null };
+  recentResponses.set(page, state);
+  page.on('framenavigated', (frame) => {
+    if (frame !== page.mainFrame()) return;
+    state.navigatedAt = Date.now();
+    if (!isSignInUrl(frame.url()) && frame.url().startsWith('http')) state.lastUsableUrl = frame.url();
+  });
+  page.on('response', (response) => {
+    try {
+      if (!/^\/v\d+\//.test(new URL(response.url()).pathname)) return;
+      state.list.push({ response, at: Date.now() });
+      while (state.list.length > RECENT_RESPONSE_LIMIT || (state.list.length > 0 && Date.now() - state.list[0].at > RECENT_RESPONSE_MAX_AGE_MS)) state.list.shift();
+    } catch {
+      /* an unparsable url is not an API response */
+    }
+  });
+}
+
 export class BasePage {
   protected page: Page;
 
@@ -53,6 +81,24 @@ export class BasePage {
     this.page = page;
     trackFailedWrites(page);
     trackPageErrors(page);
+    trackRecentResponses(page);
+  }
+
+  /** The last main-frame URL this page showed that was not a sign-in page (where a recovery can return to), or null. */
+  protected lastUsableUrl(): string | null {
+    return recentResponses.get(this.page)?.lastUsableUrl ?? null;
+  }
+
+  /** The latest API response matching `predicate` that arrived after the page's last main-frame navigation, or null (see trackRecentResponses). */
+  protected responseSinceNavigation(predicate: (res: Response) => boolean): Response | null {
+    const state = recentResponses.get(this.page);
+    if (!state) return null;
+    for (let i = state.list.length - 1; i >= 0; i--) {
+      const entry = state.list[i];
+      if (entry.at < state.navigatedAt) break;
+      if (predicate(entry.response)) return entry.response;
+    }
+    return null;
   }
 
   /**
@@ -834,21 +880,37 @@ export class BasePage {
     description: string,
     opts: { baseMs?: number; capMs?: number; inFlight?: RegExp } = {}
   ): Promise<void> {
+    await this.waitWhileCallsInFlight((timeoutMs) => expect(skeleton, description).toHaveCount(0, { timeout: timeoutMs }), description, opts);
+  }
+
+  /** The calls the Notes panel fills itself from: a stall of one of them (run #273, deals.rbac:565) must extend the panel's waits. */
+  protected static readonly NOTES_PANEL_CALLS = /\/notes\/|\/tenants\/usage/;
+
+  // WHY generalised (sandbox run #273, deals.rbac:565): `GET /v1/notes/relation` (sent 09:00:21.5) and `GET /v1/tenants/usage` (09:00:22.6) were still in flight when the Notes
+  // panel's fixed 15 s wait for its tabs and chips ended, although the 30 s stretch of adaptiveWait did not apply (this worker's recent calls had been fast: it only
+  // reacts to slowness already seen). `run(timeoutMs)` is any web-first wait; it gets the base (adaptive) time first; when that ends and a call matching `inFlight` is
+  // still IN FLIGHT (sent, not finished, not failed: a failed call leaves the set), it gets the rest of the cap, never beyond the test's own clock less its 20 s
+  // reserve. Nothing in flight, or the cap reached: the original failure, the same assertion.
+  protected async waitWhileCallsInFlight(
+    run: (timeoutMs: number) => Promise<unknown>,
+    description: string,
+    opts: { baseMs?: number; capMs?: number; inFlight?: RegExp } = {}
+  ): Promise<void> {
     const baseMs = opts.baseMs ?? 15000;
     const capMs = opts.capMs ?? 30000;
     const inFlight = opts.inFlight ?? /./;
     const startedAt = Date.now();
     const first = adaptiveWait(baseMs, capMs);
     try {
-      await expect(skeleton, description).toHaveCount(0, { timeout: first });
+      await run(first);
       return;
     } catch (error) {
       const ceiling = Math.max(first, Math.min(capMs, testTimeRoomMs()));
       const left = ceiling - (Date.now() - startedAt);
       const pending = unansweredCalls(this.page, 0).filter((c) => inFlight.test(c.label));
       if (left < 1000 || pending.length === 0) throw error;
-      logger.info(`${description}: still loading after ${Math.round((Date.now() - startedAt) / 1000)}s with ${pending.length} call(s) in flight (${pending.map((c) => c.label).slice(0, 3).join(', ')}) — waiting up to ${Math.round(left / 1000)}s more`);
-      await expect(skeleton, description).toHaveCount(0, { timeout: left });
+      logger.info(`${description}: still waiting after ${Math.round((Date.now() - startedAt) / 1000)}s with ${pending.length} call(s) in flight (${pending.map((c) => c.label).slice(0, 3).join(', ')}) — waiting up to ${Math.round(left / 1000)}s more`);
+      await run(left);
     }
   }
 
@@ -980,16 +1042,45 @@ export class BasePage {
    * TimeoutError the plain waitFor threw, so nothing that passes today changes.
    */
   protected async waitForRendered(locator: Locator, description: string, timeout = config.timeouts.navigation): Promise<void> {
+    const state = { onSignInAtStart: false, returnedTo: '' };
+    try {
+      await this.waitForRenderedInner(locator, description, timeout, state);
+    } catch (error) {
+      // WHY named (run #273, deals.rbac:212): the failure used to blame "a read the page makes failed (400)" while the page was on /signIn
+      if (state.onSignInAtStart && error instanceof Error && !/was already on the sign-in page/.test(error.message)) {
+        error.message += `\n[the page was already on the sign-in page when this wait started; the session was recovered and the page returned to ${state.returnedTo}, where the control is not there]`;
+      }
+      throw error;
+    }
+  }
+
+  private async waitForRenderedInner(
+    locator: Locator,
+    description: string,
+    timeout: number,
+    state: { onSignInAtStart: boolean; returnedTo: string }
+  ): Promise<void> {
     const SLICE_MS = 5000;
     const FAILED_READ_GRACE_MS = 15000;
     const startedAt = Date.now();
     // ADR 0016 (session-expiry batch): a sign-out (the app navigating to /signIn, or a 401 on an API read: the same signal armResponseWaitWithRecovery uses) ends the wait at once and runs the
     // existing session recovery, instead of the locator waiting out its slices on the sign-in page. One recovery per
     // call; a second sign-out in the same wait is reported by name.
-    const urlBeforeWait = this.page.url();
+    let urlBeforeWait = this.page.url();
+    let recovered = false;
+    // Run #273, deals.rbac:212: the app signed the user out ~100 ms BEFORE this wait started (a 400 001002), so the sign-out signal could not be armed (the page was
+    // already on /signIn) and the wait sat on the sign-in page for 16 s. A page that is already there is recovered at once, then the wait goes on.
+    if (isPageRegisteredForRecovery(this.page) && isSignInUrl(urlBeforeWait)) {
+      const returnTo = this.lastUsableUrl() ?? `${config.appUrl.replace(/\/+$/, '')}/sales/home`;
+      logger.warn(`${description}: the page was already on the sign-in page (${urlBeforeWait}) when this wait started — recovering the session now and returning to ${returnTo}`);
+      state.onSignInAtStart = true;
+      state.returnedTo = returnTo;
+      await tryRecoverSessionForPage(this.page, returnTo);
+      recovered = true;
+      urlBeforeWait = this.page.url();
+    }
     const recoverable = isPageRegisteredForRecovery(this.page) && !isSignInUrl(urlBeforeWait);
     let signOut = recoverable ? armSessionExpirySignal(this.page) : null;
-    let recovered = false;
     let rateLimitRecovered = false;
     try {
       for (;;) {
@@ -1525,31 +1616,57 @@ export class BasePage {
   // ~3 × wait, no infinite retry). A non-transient failure (zero real results, or
   // an HTTP 4xx/5xx where the server responded) is NOT retried — it falls straight
   // through to a loud throw.
+  // ADR 0014 exception (2026-12-10, sandbox run #273, deals.rbac:593): the lookup GET behind the Company search answered HTTP 400 {"code":"000000","message":"Connection
+  // prematurely closed BEFORE response"} after 11.55 s (`GET /v1/companies/lookup?q=name:DLR... Company`, sent 09:00:26.737, 27.5 s after the company was created), the
+  // options never came, and the failure said "no transient network error was seen". That one exact answer to a lookup GET is now repeated on the shared policy
+  // (transientPolicy.isPrematureCloseOutcome: exact code and message, lookup GET only; counted as a transient; the same ladder and budgets): the search is re-typed.
+  // Any other 400 still falls through to the loud failure at once.
   protected async fillSearchAndWaitForOptions(
     searchInput: Locator,
     options: Locator,
     searchTerm: string,
     description: string
   ): Promise<void> {
+    const outcome = await retryTransient<{ ok: boolean; error: string; premature: string | null }>(
+      'page',
+      `${description}: live search`,
+      'lookup',
+      async () => {
+        const r = await this.searchOnceForOptions(searchInput, options, searchTerm, description);
+        return {
+          value: r,
+          outcome: r.premature
+            ? { status: 400, body: JSON.stringify({ code: PREMATURE_CLOSE_CODE, message: PREMATURE_CLOSE_MESSAGE }) }
+            : { status: r.ok ? 200 : 204 },
+        };
+      },
+      // the duration of a whole search (typing, waiting for options) is not an API call's: it must not feed the latency window nor count as a slow call
+      { latency: () => undefined, observe: (event) => (event.type === 'slow' ? undefined : observePressure(event)) }
+    );
+    const r = outcome.value;
+    if (r.ok) return;
+    throw new Error(
+      r.premature
+        ? `${description}: live search for "${searchTerm}" kept answering ${r.premature}${describeRepeats(outcome.attempts, outcome.waitedMs, outcome.gaveUp)}`
+        : r.error
+    );
+  }
+
+  /** One pass of the live search (the former body of fillSearchAndWaitForOptions): the network-error re-triggers inside it are unchanged. */
+  private async searchOnceForOptions(
+    searchInput: Locator,
+    options: Locator,
+    searchTerm: string,
+    description: string
+  ): Promise<{ ok: boolean; error: string; premature: string | null }> {
     const maxAttempts = 3;
-    // WHY 1500ms: sized to the observed blip duration, not a guess — the run's
-    // DNS errors resolved within a couple of seconds; 1.5s lets a brief blip
-    // clear before re-searching without materially slowing the genuine-outage
-    // give-up path. Only ever paid when a transient error was actually seen.
     const transientRetryWaitMs = 1500;
     let lastTransient: string | null = null;
-    // WHY counted, not printed as `maxAttempts` (sandbox run 40821683680,
-    // leads.spec:543): a failure with no transient network error breaks out
-    // after the FIRST attempt, but the message said "after 3 attempt(s)" —
-    // wrongly implying the search had been re-triggered twice.
     let attemptsMade = 0;
+    let premature: string | null = null;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       attemptsMade = attempt;
-      // Scoped listener armed BEFORE triggering the search so the failure event
-      // can't be missed; records the transient error text synchronously, then is
-      // removed in `finally`. Matches only backend API requests (/v1.. /v9..) so
-      // a transient failure on an unrelated static asset doesn't trigger a retry.
       let transientErr: string | null = null;
       const onRequestFailed = (req: import('@playwright/test').Request): void => {
         const err = req.failure()?.errorText ?? '';
@@ -1557,7 +1674,33 @@ export class BasePage {
           transientErr = err;
         }
       };
+      // the exact premature-close 400 on a lookup GET (see the ADR 0014 exception above); the body is read as the answer arrives
+      const bodyReads: Array<Promise<void>> = [];
+      let resolvePremature: () => void = () => undefined;
+      const prematureSeen = new Promise<void>((resolve) => {
+        resolvePremature = resolve;
+      });
+      const onResponse = (res: Response): void => {
+        try {
+          const path = new URL(res.url()).pathname;
+          if (res.status() !== 400 || !isLookupGet(res.request().method(), path)) return;
+          bodyReads.push(
+            res
+              .text()
+              .then((text) => {
+                if (isPrematureCloseOutcome({ status: 400, body: text })) {
+                  premature = `HTTP 400 ${PREMATURE_CLOSE_CODE} "${PREMATURE_CLOSE_MESSAGE}" on GET ${path}`;
+                  resolvePremature();
+                }
+              })
+              .catch(() => undefined)
+          );
+        } catch {
+          /* not a parsable API response */
+        }
+      };
       this.page.on('requestfailed', onRequestFailed);
+      this.page.on('response', onResponse);
 
       let optionsAppeared = false;
       try {
@@ -1568,18 +1711,37 @@ export class BasePage {
             timeout: config.timeouts.expect,
           });
         }
+        premature = null;
         await searchInput.fill(searchTerm);
-        optionsAppeared = await options
-          .first()
-          .waitFor({ state: 'visible', timeout: config.timeouts.expect })
-          .then(() => true)
-          .catch(() => false);
+        // the options, or the premature-close answer (nothing more will come for this search: no point in waiting out the rest of the time)
+        optionsAppeared = await Promise.race([
+          options
+            .first()
+            .waitFor({ state: 'visible', timeout: config.timeouts.expect })
+            .then(() => true)
+            .catch(() => false),
+          prematureSeen.then(() => false),
+        ]);
+        if (!optionsAppeared && !premature) {
+          // a lookup still in flight when the options wait ended (the 400 of run #273 came after 11.55 s) is waited for, up to 20 s and the test clock, so its answer is known
+          const room = Math.max(0, Math.min(20000, testTimeRoomMs()));
+          await expect
+            .poll(() => unansweredCalls(this.page, 0).filter((c) => /\/lookup/.test(c.label)).length, { timeout: room || 1 })
+            .toBe(0)
+            .catch(() => undefined);
+          await Promise.all(bodyReads);
+          optionsAppeared = await options.first().isVisible().catch(() => false);
+        }
       } finally {
         this.page.off('requestfailed', onRequestFailed);
+        this.page.off('response', onResponse);
       }
 
       if (optionsAppeared) {
-        return;
+        return { ok: true, error: '', premature: null };
+      }
+      if (premature) {
+        return { ok: false, error: '', premature };
       }
 
       lastTransient = transientErr;
@@ -1587,23 +1749,22 @@ export class BasePage {
         logger.warn(
           `${description}: live search hit a transient network error (${lastTransient}) and options never loaded — waiting ${transientRetryWaitMs}ms and re-triggering search (attempt ${attempt}/${maxAttempts})`
         );
-        await this.page.waitForTimeout(transientRetryWaitMs);
+        await retryClock.wait(transientRetryWaitMs, `${description}: pause before re-triggering the live search`);
         continue;
       }
 
-      // No transient error seen (a real, non-transient failure — genuinely zero
-      // results, or a server 4xx/5xx), or retries exhausted on a persistent
-      // outage. Stop and fail loudly + fast, never hang chasing an unreachable
-      // network.
+      // No transient error seen (a real, non-transient failure — genuinely zero results, or a server 4xx/5xx), or retries exhausted on a persistent
+      // outage. Stop and fail loudly + fast, never hang chasing an unreachable network.
       break;
     }
 
-    throw new Error(
-      `${description}: live search for "${searchTerm}" returned no options after ${attemptsMade} attempt(s)` +
-        (lastTransient
-          ? ` — last transient network error: ${lastTransient}`
-          : ' — no transient network error was seen, so the search was not re-triggered')
-    );
+    return {
+      ok: false,
+      premature: null,
+      error:
+        `${description}: live search for "${searchTerm}" returned no options after ${attemptsMade} attempt(s)` +
+        (lastTransient ? ` — last transient network error: ${lastTransient}` : ' — no transient network error was seen, so the search was not re-triggered'),
+    };
   }
 
   // ─── Wait Helpers ─────────────────────────────────────────
@@ -1704,11 +1865,15 @@ export class BasePage {
     await this.waitForUrl(urlPattern, 20000);
     await this.page.waitForLoadState('domcontentloaded');
 
-    const attempt = (): Promise<Response> =>
-      // ADR 0030: the 15 s "no answer" bound stretches (up to 30 s: the CI test budget is 120 s) while this worker's recent calls have been slow, so a loaded backend is not
-      // mistaken for navigation drift and answered with a reload (one more request for the backend). With a healthy backend it is 15 s as before.
-      this.armResponseWaitWithRecovery(responsePredicate, `${description} GET response`, adaptiveTimeout(15000, 30000));
-
+    // WHY looked up first (run #273, deals.rbac:1107): the GET may already have been answered between the navigation and this wait being armed
+    const attempt = async (): Promise<Response> => {
+      const early = this.responseSinceNavigation(responsePredicate);
+      if (early) {
+        logger.debug(`${description}: the entity GET had already been answered since the navigation — not waiting for it again`);
+        return early;
+      }
+      return this.armResponseWaitWithRecovery(responsePredicate, `${description} GET response`, adaptiveTimeout(15000, 30000));
+    };
     try {
       return await attempt();
     } catch (error) {
@@ -2024,10 +2189,17 @@ export class BasePage {
     const waitForSettled = (): Promise<void> =>
       this.withSessionExpiryRecovery(async () => {
         // NT3 (run #272): the panel's own calls took 13-15 s on a loaded backend, so these waits stretch like the skeleton wait below
-        await expect(tabs, `Notes panel should show its tabs (own tab "${ownTab}")`).toBeVisible({ timeout: adaptiveWait(15000, 30000) });
-        await expect(card.locator('.notes-chip:disabled'), 'Notes panel tabs should be enabled (the panel has finished loading)').toHaveCount(0, {
-          timeout: adaptiveWait(15000, 30000),
-        });
+        await this.waitWhileCallsInFlight(
+          (timeoutMs) => expect(tabs, `Notes panel should show its tabs (own tab "${ownTab}")`).toBeVisible({ timeout: timeoutMs }),
+          `Notes panel should show its tabs (own tab "${ownTab}")`,
+          { inFlight: BasePage.NOTES_PANEL_CALLS }
+        );
+        await this.waitWhileCallsInFlight(
+          (timeoutMs) =>
+            expect(card.locator('.notes-chip:disabled'), 'Notes panel tabs should be enabled (the panel has finished loading)').toHaveCount(0, { timeout: timeoutMs }),
+          'Notes panel tabs should be enabled (the panel has finished loading)',
+          { inFlight: BasePage.NOTES_PANEL_CALLS }
+        );
         if ((await ownTabButton.getAttribute('aria-pressed', { timeout: config.timeouts.expect })) !== 'true') {
           await ownTabButton.click({ timeout: config.timeouts.expect });
         }
@@ -2037,7 +2209,7 @@ export class BasePage {
         await this.waitForListLoaded(
           card.locator('.note-skeleton__item'),
           'Notes panel should finish loading (no skeleton placeholder rows) before its note count is read',
-          { inFlight: /\/notes\// }
+          { inFlight: BasePage.NOTES_PANEL_CALLS }
         );
       });
     // Deletes the first listed note through the row's own trash button and its inline "Delete this note?" prompt.

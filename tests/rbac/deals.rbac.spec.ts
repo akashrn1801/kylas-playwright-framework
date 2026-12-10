@@ -200,6 +200,10 @@ async function createFreshContactAndCompany(
 }
 
 test.describe('Deals RBAC', () => {
+  // The task relation targets (TaskRelationTargets) every deal create without named records needs take 75-160 s to build on a fresh worker. A fixture with its
+  // own timeout builds them for both roles before the test clock starts (sandbox run #273, 1107: 118 s of its 480 s, paid again by the retry on a fresh worker).
+  test.use({ relationTargetRoles: ['admin', 'restricted'] });
+
   test('@smoke @regression @prodSafe restricted user can navigate to deals list', async ({
     restrictedPage,
   }) => {
