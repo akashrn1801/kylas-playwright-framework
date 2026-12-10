@@ -3,7 +3,7 @@
 > **Purpose:** Open or unverified items whose evidence is a one-time observation or a never-run CI/Jenkins path, moved from `docs/KNOWN_ISSUES_ACTIVE.md` to keep that file under its budget. IDs are unchanged; each is still tracked and listed in the pointer lines of the active file (some entries were shortened to conclusion + next check on 2026-12-07).
 > **Read when:** you touch the code, workflow or Jenkinsfile an entry names, or a CI/report failure looks like one of them.
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-12-09 @ 6f13e59
+> **Last verified:** 2026-12-10 @ b59b763
 
 Older entries (KI-34 to KI-07, 2026-10 and 2026-11): [watch-items-2026-11.md](./watch-items-2026-11.md).
 
@@ -124,3 +124,18 @@ Verified live on all nine tabs (Lead, Deal, Contact, Company, Task, Meeting, Cal
 - **What:** render wait (60 s) + click (15 s) + recovery render wait (60 s) + click (15 s) can exceed the 120 s CI test budget; the test then fails as "Test timeout" without the named step. Not merged into one deadline because that would cut a slow-but-healthy recovery.
 - **Mitigation:** the sign-out racer starts recovery within seconds, so the second leg normally has its full budget; CI `actionTimeout` is now 60 s (was 90 s).
 - **Next check:** after the sandbox 10-worker run, grep for "Test timeout of 120000ms" whose last step is a `click`.
+
+### KI-89 (open) — `scripts/` is not type-checked: `npx tsc --noEmit` covers only `src`, `tests`, `config` (2026-12-08)
+- **Status:** open, deliberate (owner: tsconfig unchanged for now) · **Since:** 2026-12-08
+- **What:** `tsconfig.json` `include` is `src/**/*`, `tests/**/*`, `config/**/*`; a type error in `scripts/*.ts` shows only when `ts-node` runs that script (a duplicate `const` in `check-build235.ts` did). **Method used:** a tsconfig outside the repo that extends it with absolute `include` of the three plus `scripts/**/*`, `noEmit`, `rootDir` = the repo, `typeRoots` = the repo's `node_modules/@types`; `npx tsc -p <it>` gave 0 errors on 2026-12-08.
+- **Proposed:** add `scripts/**/*` to `include` (or a `tsconfig.scripts.json` and a `typecheck` npm script for CI and pre-push). **Risk:** scripts with type errors start failing the Definition-of-Done `tsc` and pre-push; Playwright ignores `include`, so tests are unaffected. Run the outside config first and list the errors.
+
+### KI-88 (open) — `qa.yml`, `stage.yml`, `main.yml` hard-code 6 formFields and 1 shortcuts shard in the completeness check (2026-12-08)
+- **Status:** open, left as is (owner decision) · **Since:** 2026-12-08
+- **What:** `verify-shard-completeness.sh <env> <shard_total> 6 1` (`qa.yml:680`, `stage.yml:701`, `main.yml:659`). Right for today's matrices (6 entities, one shortcuts job); drop an entity or skip the shortcuts job and the run reads incomplete, and the Module Analytics "not in this run" rows (they need a complete file) disappear. `sandbox.yml:1420` derives both numbers from its plan.
+- **Proposed:** derive both from the matrices as `sandbox.yml` does (a workflow change, for review). `dev.yml`, `prod.yml` and `Jenkinsfile.qa/.prod/.sandbox/.staging` write no completeness file: no muted rows there, correct for tag subsets.
+
+### KI-87 (open) — `detect-tests.sh` keeps its own singular→plural list (2026-12-08)
+- **Status:** open, not changed (a `.github` file for the owner's direct review) · **Since:** 2026-12-08
+- **What:** `.github/scripts/detect-tests.sh:162-170`: a `case` maps a factory name (`company`, `contact`, `lead`, `deal`, `meeting`, `task`, `quotation`) to its test folder, a hand list like the one `ReportParser` had (now folder matching, [ADR 0028](../adr/0028-module-analytics-rows-per-side-and-modules-from-disk.md)).
+- **Proposed:** match `$raw`, `${raw}s`, `${raw%y}ies` against the folders under `tests/ui` and `tests/rbac` (case-insensitive, exact candidate, no prefix match); keep the `productsandservices` branch and the `*)` fallback. **Risk:** it decides which tests CI runs, so a wrong match silently runs too few or too many: needs a shell test with synthetic file lists first.
