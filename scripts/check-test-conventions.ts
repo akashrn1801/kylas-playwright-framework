@@ -538,6 +538,40 @@ function checkOneShotReadsBeforeAssertions(filePath: string): Violation[] {
   return violations;
 }
 
+// WHY (KI-99, deals.rbac.spec.ts D14): `try { ...; expect(x).toBe(y) } catch { /* redirected */ }` swallows the assertion's own failure, so the test cannot fail
+// on that line (a visible edit button was logged as "redirected"). In a spec, an expect inside a try whose catch does not rethrow is a violation: wait softly
+// inside the try, assert outside it. Page objects are not covered: their try/expect/catch blocks are probes and retries (`return false`, reload and expect again).
+function checkAssertionInSwallowingCatch(filePath: string): Violation[] {
+  const rel = toRepoRelative(filePath);
+  const text = fs.readFileSync(filePath, 'utf-8');
+  const sourceFile = ts.createSourceFile(filePath, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const violations: Violation[] = [];
+  const isExpect = (n: ts.Node): boolean =>
+    ts.isCallExpression(n) &&
+    ((ts.isIdentifier(n.expression) && n.expression.text === 'expect') ||
+      (ts.isPropertyAccessExpression(n.expression) && ts.isIdentifier(n.expression.expression) && n.expression.expression.text === 'expect'));
+  forEachDescendant(sourceFile, (node) => {
+    if (!ts.isTryStatement(node) || !node.catchClause) return;
+    let expectCall: ts.Node | undefined;
+    forEachDescendant(node.tryBlock, (n) => {
+      if (!expectCall && isExpect(n)) expectCall = n;
+    });
+    if (!expectCall) return;
+    let rethrows = false;
+    forEachDescendant(node.catchClause.block, (n) => {
+      if (ts.isThrowStatement(n)) rethrows = true;
+    });
+    if (rethrows) return;
+    violations.push({
+      rule: 'no-assertion-in-swallowing-catch',
+      file: rel,
+      line: lineOf(sourceFile, expectCall),
+      message: 'an expect() sits inside a try whose catch does not rethrow, so the assertion cannot fail the test — wait softly inside the try (safeWaitForURL(...).then(() => true, () => false)) and assert outside it',
+    });
+  });
+  return violations;
+}
+
 function loadSharedConfigDirs(): string[] {
   const raw = JSON.parse(fs.readFileSync(SHARED_CONFIG_SUITES_PATH, 'utf-8')) as Record<
     string,
@@ -568,6 +602,9 @@ function main(): void {
   }
   for (const file of [...sourceFiles, ...findSourceFiles(TESTS_ROOT)]) {
     allViolations.push(...checkOneShotReadsBeforeAssertions(file));
+  }
+  for (const file of specFiles) {
+    allViolations.push(...checkAssertionInSwallowingCatch(file));
   }
 
   if (allViolations.length === 0) {

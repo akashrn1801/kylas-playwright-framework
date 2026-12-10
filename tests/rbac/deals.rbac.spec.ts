@@ -448,15 +448,20 @@ test.describe('Deals RBAC', () => {
     // Restricted user navigates directly to admin deal via URL
     await restrictedDealsPage.navigateTo(`${config.appUrl}/sales/deals/details/${dealId}`);
 
-    try {
-      await safeWaitForURL(restrictedPage, /deals\/details\//, config.timeouts.navigation);
+    // WHY the assertion is outside any try/catch (KI-99, found 2026-12-10): it used to sit inside `try { ... } catch { /* redirected */ }`, so a visible
+    // edit button threw, was caught and logged as "redirected", and D14 could never fail on it. Only the wait for the details URL may fail softly.
+    const onDetailsPage = await safeWaitForURL(restrictedPage, /deals\/details\//, config.timeouts.navigation).then(
+      () => true,
+      () => false
+    );
+    if (onDetailsPage) {
       // Page loaded — verify edit button is NOT visible
-      const editBtn = restrictedPage.locator('#edit-action-btn');
-      // poll-ok: reported, not changed (KI-99): this assertion sits in a try with a bare catch, so a failure here would be swallowed as "redirected"
-      const editBtnVisible = await editBtn.isVisible();
-      expect(editBtnVisible).toBe(false);
+      await expect(
+        restrictedPage.locator('#edit-action-btn'),
+        'The edit button must not be visible to the restricted user on an admin-owned deal'
+      ).toBeHidden({ timeout: config.timeouts.expect });
       logger.success('Edit button not visible for restricted user on admin deal — RBAC working');
-    } catch {
+    } else {
       // Redirected away — also valid RBAC behaviour
       logger.success('Restricted user redirected from admin deal — RBAC working');
     }
