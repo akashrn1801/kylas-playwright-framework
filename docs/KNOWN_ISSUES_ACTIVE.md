@@ -3,7 +3,7 @@
 > **Purpose:** The only list of OPEN problems in this repo — one short entry each. Resolved history lives in [known-issues/](./known-issues/README.md); real Kylas product bugs are tracked outside this repo.
 > **Read when:** triaging a failure ("is this already known?"), picking up follow-up work, or closing/adding an issue at the end of a task (Definition of Done step 3).
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-12-10 @ ae6db4b
+> **Last verified:** 2026-12-10 @ 8b5464f
 
 **Rules.** Open items only. Entry ≤ 8 lines: Status · Since · What · Evidence / next check · History link. IDs (`KI-nn`) are stable — never renumber. When an item is closed, move a ≤15-line summary to its topic file (template in [CONTRIBUTING_TESTS.md](./CONTRIBUTING_TESTS.md#size-policy)) and delete the entry here. Status: **open** (confirmed, not fixed) · **inconclusive** (investigated, no root cause; do not re-close without new evidence) · **unverified** (carried over, not re-checked against the repo on the date above).
 
@@ -18,8 +18,9 @@
 
 ### KI-100 — Sandbox #272, 7 flaky tests that passed on retry (classified 2026-12-10, traces in `~/run272`; round 2 fixes 2026-12-10, staging proof pending)
 - **Fixed in code:** `contacts.spec.ts:244` + `contactFieldLimits.rbac.spec.ts:925` (b+d: `layouts/contact/create`, `score-rules/fields`, `tenants/usage`, `rules/triggers` all 429 within 1.2 s, the Add Contact form opened empty and was never rebuilt) -> `BasePage.openFormWithRecovery` (Contacts, Companies, Leads); `notes.spec.ts:82` NT3 (b: two tiny notes searches took 12.9 s and 14.9 s against a fixed 15 s skeleton wait) -> `waitForListLoaded`; `call-logs.spec.ts:756` (d: a re-rendered shut Disposition menu, all 3 re-rolls hit it) -> `reopen`; `tasks.spec.ts:433` (one-shot count); `leads.rbac.spec.ts:1519` (KI-98).
-- **Open, design pending:** `reports.spec.ts:1000` (c+d): unfiltered +-5 min window under 24 workers; API 5 at 19:25:35, report 7 at 19:25:57 (stable over 3 reads), API 4 at 19:26:22 (bracket 47 s wide). Passed on the first attempt in #271, failed once in #272.
-- **Open, design pending:** L68 writes the admin's shared Leads list view; the app caches it per browser context (IndexedDB `kylasStorage.user.preferredSmartlist`), the reader lock covers one machine only; admin readers without the lock: `meetings.spec.ts:301`, `productsAndServices.spec.ts:202/223`, `reports.spec.ts`, `meetings.rbac.spec.ts:288`, `reports.rbac.spec.ts`, `leads.rbac.spec.ts`.
+- **Fixed in code, staging proof pending:** `reports.spec.ts:1000` (c+d: unfiltered +-5 min window under 24 workers; API 5, report 7, API 4 with the reads 47 s apart) -> `ReportsPage.readReportTotalAgainstStableApi`: API read, report read, API read back to back until the two API reads are equal and the report equals them (5 tries), a named failure with every reading, never a mismatch accepted. If the report LAGS a stable count (7 against 4 in every pair) the test now fails by design: then scope the report to the test's own lead.
+- **Fixed in code, staging proof pending:** the Leads list on a cached board view (L68 flips the admin's saved view; the app caches it per context in IndexedDB `kylasStorage.user.preferredSmartlist` and does not ask the server on reload; the reader lock covers one machine) -> `BasePage.recoverFromCachedBoardView` in `LeadsPage.waitForListReady`, so every reader of the Leads list is covered: clear that key, reload, on the page ladder, no write, a named failure at the end.
+
 ### KI-97 — Deals: the share-rule page may show every switch off after a save from the page (class a, staging)
 - **Status:** open, seen once, not reproduced since · **Since:** 2026-12-08
 - **Evidence:** (restricted tab) deal rule saved with update on: PUT 200, the restricted user got it; the reopened page (after 30 s too) shows all switches off. The share POST id is the rule id for leads only: use the row's `#check_<id>`. 2026-12-09: 5 never-saved rules, page = API.

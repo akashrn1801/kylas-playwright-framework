@@ -3,7 +3,7 @@
 > **Purpose:** Newest-first, one line per significant change to the framework, CI and docs.
 > **Read when:** You need to know when something changed, or you finished work (Definition of Done step 2: add one line).
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-12-10 @ ae6db4b
+> **Last verified:** 2026-12-10 @ 8b5464f
 
 Format: `- YYYY-MM-DD — <type>: <what> (<hash>)`. Detail lives in git history and in `docs/known-issues/`, `docs/adr/`. Older months are compressed to one line per theme; entries rotated out of Unreleased are in [docs/CHANGELOG_ARCHIVE.md](docs/CHANGELOG_ARCHIVE.md) and [docs/CHANGELOG_ARCHIVE_2.md](docs/CHANGELOG_ARCHIVE_2.md), [docs/CHANGELOG_ARCHIVE_3.md](docs/CHANGELOG_ARCHIVE_3.md), [docs/CHANGELOG_ARCHIVE_4.md](docs/CHANGELOG_ARCHIVE_4.md), [docs/CHANGELOG_ARCHIVE_5.md](docs/CHANGELOG_ARCHIVE_5.md), [docs/CHANGELOG_ARCHIVE_6.md](docs/CHANGELOG_ARCHIVE_6.md) (2026-11-26 to 2026-12-01: billing, email run times, Ctrl K pop-up, shortcuts piece 1).
 
@@ -11,6 +11,8 @@ Format: `- YYYY-MM-DD — <type>: <what> (<hash>)`. Detail lives in git history 
 
 - 2026-12-09 — fix(leads): `getLeadIdsListedByViewLeadLink` reads the View Lead tab's rows only after its own `POST /v1/search/lead` answered (class d race: the list shows the placeholder "0 items" 124-209 ms before its rows; `leads.spec.ts:905` failed 6 of 6 on dev and on the resilience branch).
 - 2026-12-09 — fix(reports): `getDestinationListTotalCount` waits for the destination list's search answer (the placeholder "0 items" passed its digit wait, so the drill-through check could pass without comparing); dead `ShareRulesPage.getListedRuleCount` removed.
+- 2026-12-10 — fix(reports): R65 (`reports.spec.ts:1000`) baseline reads the API count, the report and the API count again back to back until the two API reads are equal and the report equals them (`readReportTotalAgainstStableApi`, 5 tries, named failure with every reading, no mismatch accepted); #272 had API 5, report 7, API 4 with the reads 47 s apart; proof Z1-Z5 (the old single read fails on the same numbers).
+- 2026-12-10 — fix(leads): a Leads list cached on the board (Kanban) view (L68's window, IndexedDB `kylasStorage.user.preferredSmartlist`) is recovered in the shared opener `LeadsPage.waitForListReady`: clear the key, reload, page ladder, no write, named failure (`BasePage.recoverFromCachedBoardView`; `clearApplicationCache` takes an optional store name); covers every reader on every shard; proof Y1-Y6.
 - 2026-12-10 — fix(call-logs): `selectRandomOptionWithRetry` reopens the react-select menu on each attempt only when it is closed (`reopen: {isOpen, open}`), so a menu re-rendered shut no longer fails all 3 re-rolls (#272 `call-logs.spec.ts:756`); fake-app proof V1-V5 in `check:ui-resilience` (old behaviour fails).
 - 2026-12-10 — fix(forms): `BasePage.openFormWithRecovery` closes an input-less Add form and opens it again, then continues on the 429 ladder when a page read answered 429, ending in a named failure; used by Add Contact, Add Company, Add Lead (#272 `contacts.spec.ts:244`, FFRC16); never touches an open, filled form; proof W1-W6.
 - 2026-12-10 — fix(notes): the Notes skeleton and panel waits are latency-aware (`adaptiveWait`, up to 30 s, never into the last 20 s of the test) and wait on while a notes call is still in flight (`waitForListLoaded`), same assertion (#272 NT3: answers took 12.9 s and 14.9 s against a fixed 15 s); proof X1-X6.

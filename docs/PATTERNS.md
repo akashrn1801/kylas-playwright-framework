@@ -3,7 +3,7 @@
 > **Purpose:** Short numbered do/don't rules for recurring shapes in this codebase. Each points at the real implementing method — code lives in source, not here.
 > **Read when:** Before writing any interaction, locator, wait, factory, RBAC test or shared-state feature; or when a symptom looks like a known race.
 > **Size budget:** 40k chars (hard cap 60k)
-> **Last verified:** 2026-12-10 @ ae6db4b
+> **Last verified:** 2026-12-10 @ 8b5464f
 
 The standing rules themselves are one-liners in [CLAUDE.md](../CLAUDE.md). This file holds their mechanics. Structure/background: [ARCHITECTURE.md](./ARCHITECTURE.md). Terms: [GLOSSARY.md](./GLOSSARY.md). Rule IDs below are `P<n>`.
 
@@ -173,3 +173,4 @@ Check each item before replacing a `waitForTimeout`. Each lesson comes from Call
 13. Assert with the web-first form that retries (`toHaveCount`, `toHaveText`, `toContainText`, `toHaveValue`, `toBeChecked`, `expect.poll`), never `expect(await x.count())` or a one-shot read kept in a variable (`no-one-shot-read-in-assertion`, `// poll-ok:` for a deliberate one; run #272 `tasks.spec.ts:481`).
 14. Never put an `expect` inside a `try` whose `catch` does not rethrow: wait softly inside, assert outside (`no-assertion-in-swallowing-catch`, KI-99).
 15. An Add/Create form that opens EMPTY (its own read answered 429) is closed and opened again, then on the 429 ladder: `BasePage.openFormWithRecovery()`; a react-select attempt that finds the menu shut reopens it only when it is closed (`selectRandomOptionWithRetry` `reopen`); a list skeleton waits for the call that fills it (`waitForListLoaded()`, latency-aware, bounded by the test clock).
+16. A Leads list that shows the board (Kanban) view because the context cached another test's view change is recovered by clearing `kylasStorage.user.preferredSmartlist` and reloading (`recoverFromCachedBoardView`), never by writing the account's view; a report total is compared with the API count only across back-to-back reads that did not move (`readReportAgainstStableApi`).
