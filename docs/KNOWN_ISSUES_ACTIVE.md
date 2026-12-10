@@ -3,7 +3,7 @@
 > **Purpose:** The only list of OPEN problems in this repo — one short entry each. Resolved history lives in [known-issues/](./known-issues/README.md); real Kylas product bugs are tracked outside this repo.
 > **Read when:** triaging a failure ("is this already known?"), picking up follow-up work, or closing/adding an issue at the end of a task (Definition of Done step 3).
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-12-10 @ 2fba162
+> **Last verified:** 2026-12-10 @ ae6db4b
 
 **Rules.** Open items only. Entry ≤ 8 lines: Status · Since · What · Evidence / next check · History link. IDs (`KI-nn`) are stable — never renumber. When an item is closed, move a ≤15-line summary to its topic file (template in [CONTRIBUTING_TESTS.md](./CONTRIBUTING_TESTS.md#size-policy)) and delete the entry here. Status: **open** (confirmed, not fixed) · **inconclusive** (investigated, no root cause; do not re-close without new evidence) · **unverified** (carried over, not re-checked against the repo on the date above).
 
@@ -16,16 +16,10 @@
 - **Evidence:** #271 shard 2: all 102 API 429s in one 60.0 s window (11:53:00.354-11:54:00.002 UTC), the 429 page gave up after 4 refreshes (22-23 s). #272 `leads.rbac.spec.ts:1519`: `createLead` 429 from 18:33:36 to at least 18:34:09, gave up after 4 attempts and 6 s. Now one ladder for the page and every API call: 3/5/8/12/15/15 s (+-15%), 7 attempts on 429 only, Retry-After wins, 90 s per-test budget; confirm on the next shard log.
 - **Call-logs list view (closed 2026-12-10):** `call-logs.spec.ts:156` met L68's Kanban view; the app caches the preferred list in IndexedDB `kylasStorage.user.preferredSmartlist` and does not call `GET /v1/search-lists/preferred` on reload, so a context that loaded Kanban keeps it. Fixed on one machine by the shared reader lock (2-worker proof 3/3); other shards stay open (design in CHANGELOG).
 
-### KI-99 — deals.rbac.spec.ts D14: the assertion sits in a bare catch (class d, found 2026-12-10)
-- **Status:** open, reported, not changed · `expect(editBtnVisible).toBe(false)` is inside `try { ... } catch { /* redirected */ }`, so a visible edit button would be logged as "redirected" and the test would pass. Fix: wait for the URL inside the try only, assert outside it; run the test once after, it reads an admin deal as the restricted user.
-
-### KI-100 — Sandbox #272, 7 flaky tests that passed on retry (classified 2026-12-10, traces in `~/run272`)
-- **b + d** `contacts.spec.ts:244`, `contactFieldLimits.rbac.spec.ts:925`: `GET /v1/layouts/contact/create`, `score-rules/fields`, `tenants/usage`, `rules/triggers` all 429 within 1.2 s (19:07:25.8, 20:12:19-20); the Add Contact form never rendered, nothing re-opens it. Open.
-- **b** `notes.spec.ts:82` NT3: two tiny notes searches took 12.9 s and 14.9 s (server wait 5-7 s plus 6-10 s body receive for 98-376 bytes) while `layouts/lead/detail` never finished its body; the skeleton check waits 15 s. The "unanswered" tag means "no requestfinished", not "no response".
-- **d** `call-logs.spec.ts:756`: the open Disposition menu was re-rendered by slow `call-logs/18709` (4.3 s) and `call-logs/search` (6.0 s) answers; `selectRandomOptionWithRetry` re-rolls an index but never reopens the menu, so all 3 attempts hit a closed menu (45 s).
-- **c + d** `reports.spec.ts:1000`: padded +-5 min window with no filter under 24 workers; API 5 at 19:25:35, report 7 at 19:25:57 (stable over 3 reads), API 4 at 19:26:22; the bracket assumes the count only moves between the two reads (47 s apart). Mechanism (concurrent creates/deletes vs report lag) not separated.
-- **b** `leads.rbac.spec.ts:1519`: see KI-98. **d** `tasks.spec.ts:433`: one-shot `count()` (fixed, `no-one-shot-read-in-assertion`).
-
+### KI-100 — Sandbox #272, 7 flaky tests that passed on retry (classified 2026-12-10, traces in `~/run272`; round 2 fixes 2026-12-10, staging proof pending)
+- **Fixed in code:** `contacts.spec.ts:244` + `contactFieldLimits.rbac.spec.ts:925` (b+d: `layouts/contact/create`, `score-rules/fields`, `tenants/usage`, `rules/triggers` all 429 within 1.2 s, the Add Contact form opened empty and was never rebuilt) -> `BasePage.openFormWithRecovery` (Contacts, Companies, Leads); `notes.spec.ts:82` NT3 (b: two tiny notes searches took 12.9 s and 14.9 s against a fixed 15 s skeleton wait) -> `waitForListLoaded`; `call-logs.spec.ts:756` (d: a re-rendered shut Disposition menu, all 3 re-rolls hit it) -> `reopen`; `tasks.spec.ts:433` (one-shot count); `leads.rbac.spec.ts:1519` (KI-98).
+- **Open, design pending:** `reports.spec.ts:1000` (c+d): unfiltered +-5 min window under 24 workers; API 5 at 19:25:35, report 7 at 19:25:57 (stable over 3 reads), API 4 at 19:26:22 (bracket 47 s wide). Passed on the first attempt in #271, failed once in #272.
+- **Open, design pending:** L68 writes the admin's shared Leads list view; the app caches it per browser context (IndexedDB `kylasStorage.user.preferredSmartlist`), the reader lock covers one machine only; admin readers without the lock: `meetings.spec.ts:301`, `productsAndServices.spec.ts:202/223`, `reports.spec.ts`, `meetings.rbac.spec.ts:288`, `reports.rbac.spec.ts`, `leads.rbac.spec.ts`.
 ### KI-97 — Deals: the share-rule page may show every switch off after a save from the page (class a, staging)
 - **Status:** open, seen once, not reproduced since · **Since:** 2026-12-08
 - **Evidence:** (restricted tab) deal rule saved with update on: PUT 200, the restricted user got it; the reopened page (after 30 s too) shows all switches off. The share POST id is the rule id for leads only: use the row's `#check_<id>`. 2026-12-09: 5 never-saved rules, page = API.

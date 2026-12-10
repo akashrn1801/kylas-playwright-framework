@@ -3,7 +3,7 @@
 > **Purpose:** Resolved RBAC test-isolation bugs, retracted app-bug claims, Lead lookup-field fixes, and durable per-module Hide-Empty-Fields behavior.
 > **Read when:** writing an RBAC test, suspecting an "app bug" in permissions/sharing, or touching Hide Empty Fields tests.
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-12-03 @ c562351
+> **Last verified:** 2026-12-10 @ ae6db4b
 
 Open items: [../KNOWN_ISSUES_ACTIVE.md](../KNOWN_ISSUES_ACTIVE.md) (KI-04, KI-22, KI-43). Real product bugs are tracked outside this repo. Rules: [../PATTERNS.md](../PATTERNS.md).
 
@@ -125,3 +125,9 @@ Open items: [../KNOWN_ISSUES_ACTIVE.md](../KNOWN_ISSUES_ACTIVE.md) (KI-04, KI-22
 - Fix: `TasksPage.fillRelation` uses only run-owned records (`TaskRelationTargets`: one lead, deal, contact, company per account and worker, deleted by no test), found by name with a lookup watcher (leads/contacts by first name: the lookup queries `firstName:`).
 - Same run: the 429 pages came at the end of an all-worker stall (KI-71), not from retries. The Add dropdown reloads once on the 429 page; missed saves name "NEVER SENT" / "SENT but NO ANSWER"; a missed contact update is checked before a second save.
 - Left open (one line in [KNOWN_ISSUES_ACTIVE.md](../KNOWN_ISSUES_ACTIVE.md)): a limiter change is unproven; the quotations list-layout 429 is not recovered.
+
+### D14 assertion swallowed by a bare catch (KI-99) — 2026-12-10
+- **Symptom:** `deals.rbac.spec.ts` D14 ("restricted user cannot edit admin-owned deal via direct URL") could not fail on its edit-button check.
+- **Root cause:** `expect(editBtnVisible).toBe(false)` sat inside `try { ... } catch { /* redirected */ }`: a visible button threw, was caught and logged as "redirected".
+- **Fix:** only the wait for the details URL is soft (`safeWaitForURL(...).then(() => true, () => false)`); `await expect(editBtn).toBeHidden()` runs outside any try. New rule `no-assertion-in-swallowing-catch` in `check:conventions` (specs only; mutation-proved offline). The 15 other try/expect/catch blocks in `src/` are probes or retries (`return false`, reload and expect again, `lastError` rethrown) and were left.
+- **Revert:** n/a. **Commit:** see CHANGELOG 2026-12-10.

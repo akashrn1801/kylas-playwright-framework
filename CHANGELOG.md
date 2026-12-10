@@ -3,7 +3,7 @@
 > **Purpose:** Newest-first, one line per significant change to the framework, CI and docs.
 > **Read when:** You need to know when something changed, or you finished work (Definition of Done step 2: add one line).
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-12-10 @ 2fba162
+> **Last verified:** 2026-12-10 @ ae6db4b
 
 Format: `- YYYY-MM-DD — <type>: <what> (<hash>)`. Detail lives in git history and in `docs/known-issues/`, `docs/adr/`. Older months are compressed to one line per theme; entries rotated out of Unreleased are in [docs/CHANGELOG_ARCHIVE.md](docs/CHANGELOG_ARCHIVE.md) and [docs/CHANGELOG_ARCHIVE_2.md](docs/CHANGELOG_ARCHIVE_2.md), [docs/CHANGELOG_ARCHIVE_3.md](docs/CHANGELOG_ARCHIVE_3.md), [docs/CHANGELOG_ARCHIVE_4.md](docs/CHANGELOG_ARCHIVE_4.md), [docs/CHANGELOG_ARCHIVE_5.md](docs/CHANGELOG_ARCHIVE_5.md), [docs/CHANGELOG_ARCHIVE_6.md](docs/CHANGELOG_ARCHIVE_6.md) (2026-11-26 to 2026-12-01: billing, email run times, Ctrl K pop-up, shortcuts piece 1).
 
@@ -11,6 +11,10 @@ Format: `- YYYY-MM-DD — <type>: <what> (<hash>)`. Detail lives in git history 
 
 - 2026-12-09 — fix(leads): `getLeadIdsListedByViewLeadLink` reads the View Lead tab's rows only after its own `POST /v1/search/lead` answered (class d race: the list shows the placeholder "0 items" 124-209 ms before its rows; `leads.spec.ts:905` failed 6 of 6 on dev and on the resilience branch).
 - 2026-12-09 — fix(reports): `getDestinationListTotalCount` waits for the destination list's search answer (the placeholder "0 items" passed its digit wait, so the drill-through check could pass without comparing); dead `ShareRulesPage.getListedRuleCount` removed.
+- 2026-12-10 — fix(call-logs): `selectRandomOptionWithRetry` reopens the react-select menu on each attempt only when it is closed (`reopen: {isOpen, open}`), so a menu re-rendered shut no longer fails all 3 re-rolls (#272 `call-logs.spec.ts:756`); fake-app proof V1-V5 in `check:ui-resilience` (old behaviour fails).
+- 2026-12-10 — fix(forms): `BasePage.openFormWithRecovery` closes an input-less Add form and opens it again, then continues on the 429 ladder when a page read answered 429, ending in a named failure; used by Add Contact, Add Company, Add Lead (#272 `contacts.spec.ts:244`, FFRC16); never touches an open, filled form; proof W1-W6.
+- 2026-12-10 — fix(notes): the Notes skeleton and panel waits are latency-aware (`adaptiveWait`, up to 30 s, never into the last 20 s of the test) and wait on while a notes call is still in flight (`waitForListLoaded`), same assertion (#272 NT3: answers took 12.9 s and 14.9 s against a fixed 15 s); proof X1-X6.
+- 2026-12-10 — fix(tests): D14 no longer asserts inside a try with a bare catch (KI-99 closed); new `no-assertion-in-swallowing-catch` rule in `check:conventions` (specs; mutation-proved).
 - 2026-12-10 — fix(resilience): every API call now gets the 429 ladder (3/5/8/12/15/15 s, 7 attempts on 429 only, Retry-After wins, `RATE_LIMIT_LADDER_MS` shared with the 429 page); #272 `createLead` gave up after 4 attempts and 6 s in a 60 s window; offline proof Q1-Q15 in `check:transient-retry` (old policy fails the same window); creates stay safe (check before each repeat, written = no repeat).
 - 2026-12-10 — fix(tests): one-shot reads before assertions became web-first assertions in tasks (ui, rbac), meetings (ui, rbac), deals, quotations, leads.rbac, DealsPage, ReportsPage (#272 `tasks.spec.ts:481`: Expected 2, Received 1); new `no-one-shot-read-in-assertion` rule in `check:conventions` (mutation-proved, `// poll-ok:` for a deliberate read); D14 reported (KI-99).
 - 2026-12-10 — proof(lock): call-logs:156 + L68 on 2 workers, 3/3 passed: the reader opened the Leads list 13 s after L68 finished, never inside its Kanban window; the app keeps the preferred list in IndexedDB `kylasStorage.user.preferredSmartlist` (no `GET /v1/search-lists/preferred` on reload), which explains #271's reload still on Kanban.
