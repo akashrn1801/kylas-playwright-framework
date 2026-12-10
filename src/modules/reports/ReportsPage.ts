@@ -137,6 +137,13 @@ export interface RunCountVerificationResult {
 // the list's tabs: the creatable entity types plus Email (a tab and a form option, but out of scope for report creation, see reportFactory.ts)
 export type ReportListTab = ReportEntityType | 'Email';
 
+/** The report's time picker has no seconds: its window starts at HH:MM:00 of the minute it was given. Returns a copy of `date` with seconds and milliseconds zeroed. */
+export function floorToReportMinute(date: Date): Date {
+  const floored = new Date(date);
+  floored.setSeconds(0, 0);
+  return floored;
+}
+
 /** One back-to-back reading: the API count just before the report run, the report's total, the API count just after. */
 export interface StableReading {
   before: number;
@@ -2003,7 +2010,12 @@ export class ReportsPage extends BasePage {
     const paddedEnd = new Date(windowEnd);
     paddedStart.setMinutes(paddedStart.getMinutes() - this.NARROW_WINDOW_PADDING_MINUTES);
     paddedEnd.setMinutes(paddedEnd.getMinutes() + this.NARROW_WINDOW_PADDING_MINUTES);
-    return this.getApiCountForWindow(entityType, paddedStart, paddedEnd);
+    // WHY the start is floored to the minute (staging proof of round 3, 2026-12-10, R65 attempt 1: report 3, API 2 in 5 stable back-to-back pairs on an idle
+    // environment): the report's time picker takes hours and minutes only, so the report's window starts at HH:MM:00 of the padded start, while this query kept
+    // its seconds. Lead 182322 (created 07:10:21.393) lay 28 s before the API window (07:10:49.068) and inside the report's (07:10:00): API 2, report 3; with the
+    // start floored the same API returns 3 (checked live, read-only). The end is left as it is: it lies minutes in the future of every read, so no lead can sit in its
+    // partial minute. The comparison stays strict: this aligns the ground truth with the window the report was built with, it does not loosen it.
+    return this.getApiCountForWindow(entityType, floorToReportMinute(paddedStart), paddedEnd);
   }
 
   async assertMetricTotal(expectedTotal: number): Promise<void> {

@@ -17,7 +17,7 @@ import * as http from 'http';
 import { AddressInfo } from 'net';
 import { chromium, Locator, Page, expect } from '@playwright/test';
 import { BasePage } from '../src/core/BasePage';
-import { describeStableReadings, readReportAgainstStableApi } from '../src/modules/reports/ReportsPage';
+import { describeStableReadings, floorToReportMinute, readReportAgainstStableApi } from '../src/modules/reports/ReportsPage';
 import { RATE_LIMIT_PAGE } from '../src/auth/authManager';
 import { retryClock, retryLedger, latencyWindow } from '../src/utils/pressure';
 import { ErrorCollector } from '../src/error-collector/ErrorCollector';
@@ -447,6 +447,13 @@ async function main(): Promise<void> {
       r = await readReportAgainstStableApi(readApi, readReport);
       check(!r.ok && r.readings.every((x) => x.before === x.after && x.report === 7), 'Z5 a report that stays 7 against a stable API count of 4 fails: the strict comparison is kept', JSON.stringify(r));
       await page.context().close();
+
+      // Z6: the window start the report really uses (staging 2026-12-10: the API started at 07:10:49.068 and missed the lead of 07:10:21.393 that the report counted)
+      const apiStart = new Date('2026-12-10T07:10:49.068Z');
+      const lead = new Date('2026-12-10T07:10:21.393Z');
+      const aligned = floorToReportMinute(apiStart);
+      check(aligned.toISOString() === '2026-12-10T07:10:00.000Z' && apiStart.toISOString() === '2026-12-10T07:10:49.068Z', 'Z6 the report minute start drops seconds and milliseconds and does not change its input', aligned.toISOString());
+      check(lead < apiStart && lead >= aligned, 'Z6 mutation: the lead the old exact-seconds window missed (07:10:21) lies inside the aligned window, which is the one the report counts');
     }
 
     // X1-X6: the list skeleton behind a slow call (sandbox #272 NT3: 12.9 s and 14.9 s answers, a fixed 15 s wait). Times are scaled 1:10 (base 1.5 s, cap 4.5 s).
