@@ -3,7 +3,7 @@
 > **Purpose:** The only list of OPEN problems in this repo — one short entry each. Resolved history lives in [known-issues/](./known-issues/README.md); real Kylas product bugs are tracked outside this repo.
 > **Read when:** triaging a failure ("is this already known?"), picking up follow-up work, or closing/adding an issue at the end of a task (Definition of Done step 3).
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-12-09 @ 6f13e59
+> **Last verified:** 2026-12-10 @ 2fba162
 
 **Rules.** Open items only. Entry ≤ 8 lines: Status · Since · What · Evidence / next check · History link. IDs (`KI-nn`) are stable — never renumber. When an item is closed, move a ≤15-line summary to its topic file (template in [CONTRIBUTING_TESTS.md](./CONTRIBUTING_TESTS.md#size-policy)) and delete the entry here. Status: **open** (confirmed, not fixed) · **inconclusive** (investigated, no root cause; do not re-close without new evidence) · **unverified** (carried over, not re-checked against the repo on the date above).
 
@@ -11,8 +11,20 @@
 
 ## A. Failing / flaky tests
 
-### KI-98 — Staging 429/5xx under load: retry policy proved offline only (class b, 2026-12-09)
-- **Status:** hardened, not yet run on staging · **Since:** 2026-12-09 · **What/limits/next check:** [ADR 0030](./adr/0030-transient-retry-policy-and-load-shaping.md), audit [BACKEND_CALL_AUDIT.md](./BACKEND_CALL_AUDIT.md); the Notes/Reports 0-element cause is open. **2026-12-09, sandbox #271 shard 2:** every Kylas API 429 (102) fell in one window of 60.0 s (11:53:00.354-11:54:00.002 UTC); two Leads RBAC logins gave up after 4 refreshes (22-23 s waited), 24-31 s early, and passed on retry once the window had ended. The ladder is now 7 refreshes of 3/5/8/12/15/15 s (ADR 0030), proved offline only (P1-P8, `check:transient-retry`); one episode, so confirm on the next shard log. **Call-logs `call-logs.spec.ts:156` (class c/d):** its first Leads load hit L68's Kanban view (`view=kanban` in the trace 12:46:07.650 and again after the reload 12:50:11); `call-logs` tests read the shared per-user list view without the `leadListPreferenceLock` reader lock.
+### KI-98 — Staging 429/5xx under load: retry policy proved offline, sandbox #272 on 2fba162 passed 1048 (class b, 2026-12-09)
+- **Status:** hardened, ladder proven offline only · **Since:** 2026-12-09 · **What/limits:** [ADR 0030](./adr/0030-transient-retry-policy-and-load-shaping.md), audit [BACKEND_CALL_AUDIT.md](./BACKEND_CALL_AUDIT.md); the Notes/Reports 0-element cause is open.
+- **Evidence:** #271 shard 2: all 102 API 429s in one 60.0 s window (11:53:00.354-11:54:00.002 UTC), the 429 page gave up after 4 refreshes (22-23 s). #272 `leads.rbac.spec.ts:1519`: `createLead` 429 from 18:33:36 to at least 18:34:09, gave up after 4 attempts and 6 s. Now one ladder for the page and every API call: 3/5/8/12/15/15 s (+-15%), 7 attempts on 429 only, Retry-After wins, 90 s per-test budget; confirm on the next shard log.
+- **Call-logs list view (closed 2026-12-10):** `call-logs.spec.ts:156` met L68's Kanban view; the app caches the preferred list in IndexedDB `kylasStorage.user.preferredSmartlist` and does not call `GET /v1/search-lists/preferred` on reload, so a context that loaded Kanban keeps it. Fixed on one machine by the shared reader lock (2-worker proof 3/3); other shards stay open (design in CHANGELOG).
+
+### KI-99 — deals.rbac.spec.ts D14: the assertion sits in a bare catch (class d, found 2026-12-10)
+- **Status:** open, reported, not changed · `expect(editBtnVisible).toBe(false)` is inside `try { ... } catch { /* redirected */ }`, so a visible edit button would be logged as "redirected" and the test would pass. Fix: wait for the URL inside the try only, assert outside it; run the test once after, it reads an admin deal as the restricted user.
+
+### KI-100 — Sandbox #272, 7 flaky tests that passed on retry (classified 2026-12-10, traces in `~/run272`)
+- **b + d** `contacts.spec.ts:244`, `contactFieldLimits.rbac.spec.ts:925`: `GET /v1/layouts/contact/create`, `score-rules/fields`, `tenants/usage`, `rules/triggers` all 429 within 1.2 s (19:07:25.8, 20:12:19-20); the Add Contact form never rendered, nothing re-opens it. Open.
+- **b** `notes.spec.ts:82` NT3: two tiny notes searches took 12.9 s and 14.9 s (server wait 5-7 s plus 6-10 s body receive for 98-376 bytes) while `layouts/lead/detail` never finished its body; the skeleton check waits 15 s. The "unanswered" tag means "no requestfinished", not "no response".
+- **d** `call-logs.spec.ts:756`: the open Disposition menu was re-rendered by slow `call-logs/18709` (4.3 s) and `call-logs/search` (6.0 s) answers; `selectRandomOptionWithRetry` re-rolls an index but never reopens the menu, so all 3 attempts hit a closed menu (45 s).
+- **c + d** `reports.spec.ts:1000`: padded +-5 min window with no filter under 24 workers; API 5 at 19:25:35, report 7 at 19:25:57 (stable over 3 reads), API 4 at 19:26:22; the bracket assumes the count only moves between the two reads (47 s apart). Mechanism (concurrent creates/deletes vs report lag) not separated.
+- **b** `leads.rbac.spec.ts:1519`: see KI-98. **d** `tasks.spec.ts:433`: one-shot `count()` (fixed, `no-one-shot-read-in-assertion`).
 
 ### KI-97 — Deals: the share-rule page may show every switch off after a save from the page (class a, staging)
 - **Status:** open, seen once, not reproduced since · **Since:** 2026-12-08
@@ -38,14 +50,7 @@
 - **Status:** open (app); `createMeetingOnLead` repeats the POST, capped ([ADR 0014](./adr/0014-definitive-errors-and-ready-signals.md) amendment 2026-12-07) · **Since:** 2026-12-07
 - **Evidence (QA):** 8 runs: 7 repeated, 3 needed the 3rd attempt (the cap), 0 exhausted, 0 duplicates. Count: `grep -c "recovered from 01503001"`. Next: app-team repro; remove the repeat when fixed.
 
-### KI-83 — Shortcuts: `g` chords inert until the nav list loads; keys dropped before the key listener; QA shell 404s; staging 429s and slow start-up; j/k lose list context on reload
-- **Status:** open (app + env); tests hardened (nav-list wait, KS13 gates, KS11 intro signal, 429 recovery, [ADR 0024](adr/0024-shortcuts-bounded-429-recovery-exception-to-no-retries.md)) · **Since:** 2026-12-04 · **Evidence:** [known-issues/keyboard-shortcuts.md](known-issues/keyboard-shortcuts.md) (KS6g/KS11b traces, probes, bundle)
-- **1 (app, found):** the `g` chords exist only for items of the nav list (`GET /v1/ui/apps/settings`, or IndexedDB); until it is in, only `g s` works and the rest are silently ignored, while Ctrl+K already works (probe: `g l` before 0/6, after 6/6). App owners: inert while the nav loads, intended? "Profile disabled" and "Loading..." in aria snapshots are NOT signals.
-- **2-3 (env):** QA bundle 404s, staging 429 bursts (ForbiddenHome, `createLead`), slow staging start-up (KS11b ~14 s, no 429).
-- **4 (app + core race, inferred):** `j` on a list-opened lead is dropped until its `notes/relation` and `tasks/relation` responses are in, and after any details-page reload; `BasePage.waitForEntityDetailPage` can reload after the response had arrived, dropping the list context. Test hardened (`skipDriftReload`); a core fix needs a ripple check and a full regression.
-- **Staging 429 bursts again (2026-12-07, 2 workers):** run 1 (~18:55Z) 50/57 (5 ForbiddenHome, 1 `createLead`, 1 `users/me`; 193 recovered), re-run 7/7; run 2 (~19:05Z) 48/57 (6 ForbiddenHome, 1 `createLead`, 1 `users/me`, KS7a on the 429 page; 220 recovered); a calm probe had 0 x 429. Class b.
-- **Burst-aware retry (2026-12-08, owner decision, [ADR 0024](adr/0024-shortcuts-bounded-429-recovery-exception-to-no-retries.md) amended; offline-proven, staging run pending):** 3 attempts (1 s, 2 s) were used up inside 1-6 minute bursts. Now every `ShortcutsApi` call and page load repeats on HTTP 429 ONLY (limits in ADR 0024). Unproven: that real bursts end within 75 s. **Next check:** staging job: `rate-limit wait` / `recovered from` annotations; a "Rate limited (HTTP 429) and gave up" line gives the burst length.
-- **Not explained:** KS5f, KS10c, KS10e, KS2 first attempts; one 31 s "Loading..." in a probe. **Next check:** staging shortcuts job.
+### KI-83: open (app + env), moved verbatim to [keyboard-shortcuts.md](./known-issues/keyboard-shortcuts.md) (2026-12-10, to keep this file under its budget).
 
 ### KI-82 — A role's display name missing from userNames.json: tests read the wrong page (qa run 47276248898, shard 2, 2026-12-04)
 - **Status:** fixed in code, not verified live (no CI run yet) · **Since:** 2026-12-04
