@@ -44,6 +44,11 @@ export function testRateLimitBudget(): RateLimitBudget {
   return current.budget;
 }
 
+/** For scripts only (scripts/check-ui-resilience.ts): forgets the budget of the "no test" run, so a proof case starts with a fresh 75 s. */
+export function forgetTestRateLimitBudget(): void {
+  current = undefined;
+}
+
 /** Puts "rate-limited: n recoveries, s s waited" on the running test (one annotation, rewritten after each recovery). */
 export function annotateRateLimit(budget: RateLimitBudget): void {
   try {

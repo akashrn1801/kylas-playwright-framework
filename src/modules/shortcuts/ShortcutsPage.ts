@@ -15,6 +15,9 @@ import {
 import { waitForClock } from './startupWait';
 import { annotateRateLimit, testRateLimitBudget } from './ShortcutsApi';
 
+/** The intro's wait for `GET /v1/users/me`: 20 s, extended up to 45 s only while a `/v1/` call is still in flight (run #273, KS11a: it used to be the whole 120 s test budget). */
+export const INTRO_USER_WAIT = { baseMs: 20_000, capMs: 45_000 }; // mutable only for scripts/check-ui-resilience.ts
+
 // WHY this module exists (2026-12-01, Keyboard shortcuts exploration on QA, ~/shortcuts-explore/REPORT.md): Kylas added a
 // command palette (Ctrl+K / Meta+K), a "?" shortcut sheet with settings, and g/c chords. Everything here is read from
 // that report; the selectors are the app's own class names, roles and aria attributes (section B to D, H, Q, T):
@@ -143,14 +146,28 @@ export class ShortcutsPage extends BasePage {
   // clears the list). Third-party hosts are never recorded. Used only by the bounded recovery below (ADR 0023, KI-83).
   private readonly startupRejections: StartupRejection[] = [];
   private readonly kylasHosts = kylasHostsFrom(config.appUrl, config.apiBaseUrl);
+  // True once `GET /v1/users/me` was answered OK on a Kylas host in the CURRENT document load (cleared by a main-frame navigation request, so also by a reload).
+  // The intro opens 1.5 s after the app knows the user; kept from the page's creation, so an answer that comes before a wait is armed is not missed.
+  private usersMeAnswered = false;
+  // Set by openWithoutDismissal(): the next expectIntroOpen() waits for the user to be known (and recovers from a start-up 429 / Forbidden page).
+  private introPending = false;
 
   constructor(page: Page) {
     super(page);
     testRateLimitBudget(); // starts the test's rate-limit clock (ShortcutsApi.ts)
     page.on('request', (request) => {
-      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) this.startupRejections.length = 0;
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+        this.startupRejections.length = 0;
+        this.usersMeAnswered = false;
+      }
     });
     page.on('response', (response) => {
+      try {
+        const url = new URL(response.url());
+        if (response.request().method() === 'GET' && url.pathname === '/v1/users/me' && this.kylasHosts.includes(url.host.toLowerCase()) && response.ok()) this.usersMeAnswered = true;
+      } catch {
+        /* not a parsable url */
+      }
       const rejection = startupRejectionFrom(
         { url: response.url(), status: response.status(), retryAfter: response.headers()['retry-after'] },
         this.kylasHosts,
@@ -653,20 +670,10 @@ export class ShortcutsPage extends BasePage {
 
   // ── The intro dialog itself (KS11, KSR3). Raw page calls only: no BasePage click or navigation, which would dismiss it. ──
 
-  // The wait `expectIntroOpen` starts from (see there); armed BEFORE the goto so the response cannot be missed.
-  private introSignal: Promise<Response> | null = null;
-
-  /** Opens the page with a plain goto (BasePage.navigateTo would dismiss the intro). The intro shows a few seconds after load. */
+  /** Opens the page with a plain goto (BasePage.navigateTo would dismiss the intro). The intro shows a few seconds after load; expectIntroOpen() waits for it and recovers from a start-up 429. */
   async openWithoutDismissal(path = '/sales/leads/list'): Promise<void> {
     logger.info(`Opening ${path} without dismissing the intro`);
-    this.introSignal = this.page.waitForResponse(
-      (response) => {
-        const url = new URL(response.url());
-        return response.request().method() === 'GET' && url.pathname === '/v1/users/me' && this.kylasHosts.includes(url.host.toLowerCase()) && response.ok();
-      },
-      { timeout: config.timeouts.navigation }
-    );
-    this.introSignal.catch(() => undefined); // a goto that fails first must not leave this rejection unhandled
+    this.introPending = true;
     await this.page.goto(`${config.appUrl}${path}`, { waitUntil: 'domcontentloaded' });
   }
 
@@ -997,23 +1004,65 @@ export class ShortcutsPage extends BasePage {
   // the user (`setTimeout(..., 1500)` once `userId` is set, if it was not seen and no dialog is open). Which response sets it is
   // inferred from the KS11b trace (staging, 2 workers): `users/me` answered at +14.8 s and the intro appeared at ~+16.2 s, while
   // `tenants`/`settings` had answered at +14.2 s and no intro was there at +15.8 s. Under load the start-up chain took ~14 s, so a
-  // 10 s wait started at the page load gave up with "Loading..." showing. So: wait for GET /v1/users/me (armed in
-  // openWithoutDismissal, the page-load budget), then expect the dialog with the original wait. A caller that did not open the page
-  // here (the Replay the intro button, KS10f) has no such signal and goes straight to the original wait.
+  // 10 s wait started at the page load gave up with "Loading..." showing. So: wait for GET /v1/users/me (recorded from the page's creation),
+  // then expect the dialog with the original wait. A caller that did not open the page here (the Replay the intro button, KS10f)
+  // has no such signal and goes straight to the original wait.
+  //
+  // Run #273, KS11a (shortcuts.spec.ts:737): a 429 window made the app's first three start-up calls answer 429 (entities/label,
+  // users/me/settings, users/me/permissions, 10:52:39.9-40.1), the app showed its Forbidden page and never sent users/me, and this wait (then the
+  // whole 120 s navigation timeout, equal to the test's) ran until the test timed out. Now the wait is bounded (20 s, up to 45 s only while a
+  // `/v1/` call is still in flight: waitWhileCallsInFlight) and it sits on the module's own start-up recovery (ADR 0023/0024: ForbiddenHome AND a
+  // start-up 429 in this load -> reload, waits of 2/6/15/22/28 s = 73 s, 75 s budget, 30 s reserve; the shared policy is off in this module so the two
+  // never stack). Any other failure (users/me answered 401 or another non-OK, a Forbidden page without a 429) is thrown at once.
   async expectIntroOpen(): Promise<void> {
-    const signal = this.introSignal;
-    this.introSignal = null;
-    if (signal) {
-      try {
-        await signal;
-      } catch (error) {
-        throw new Error(
-          `The intro cannot open before the app knows the user, and GET /v1/users/me was not answered OK on a Kylas host within ${config.timeouts.navigation}ms. ${error instanceof Error ? error.message : String(error)}`,
-          { cause: error }
-        );
-      }
-    }
+    const pending = this.introPending;
+    this.introPending = false;
+    if (pending) await this.waitForUserKnownWithRecovery();
     await this.withSessionExpiryRecovery(() => expect(this.introDialog()).toBeVisible({ timeout: config.timeouts.expect }));
+  }
+
+  private async waitForUserKnownWithRecovery(): Promise<void> {
+    const budget = testRateLimitBudget();
+    try {
+      await retryOnRateLimit<void>(
+        {
+          budget,
+          wait: waitForClock,
+          warn: (text) => logger.warn(text),
+          recoveredPrefix: 'recovered from start-up 429 on',
+          label: 'the intro page load',
+          onRecovered: () => annotateRateLimit(budget),
+        },
+        async (attempt) => {
+          if (attempt > 1) await this.page.reload({ waitUntil: 'domcontentloaded' });
+          try {
+            await this.waitWhileCallsInFlight(
+              (timeoutMs) => expect.poll(() => this.usersMeAnswered, { timeout: timeoutMs, message: 'GET /v1/users/me answered OK on a Kylas host (the app knows the user)' }).toBe(true),
+              'The intro cannot open before the app knows the user',
+              { baseMs: INTRO_USER_WAIT.baseMs, capMs: INTRO_USER_WAIT.capMs, inFlight: /\/v\d+\// }
+            );
+            return { done: true, value: undefined };
+          } catch (error) {
+            const rejections = [...this.startupRejections];
+            const text = await this.page.locator('body').innerText().catch(() => '');
+            const forbiddenShowing = FORBIDDEN_HOME_PATTERN.test(text);
+            if (!shouldRecover({ forbiddenShowing, rejections })) {
+              throw new Error(
+                `The intro cannot open before the app knows the user: GET /v1/users/me was not answered OK on a Kylas host within ${INTRO_USER_WAIT.baseMs / 1000}-${INTRO_USER_WAIT.capMs / 1000} s (attempt ${attempt}). ${error instanceof Error ? error.message.split('\n')[0] : String(error)} ${await this.describeStallCauses()}`.trim(),
+                { cause: error }
+              );
+            }
+            logger.warn(`ForbiddenHome after start-up 429 on ${describeRejections(rejections)} (intro load ${attempt})`);
+            return { done: false, rejections, error };
+          }
+        }
+      );
+    } catch (error) {
+      const gaveUp = /^Rate limited \(HTTP 429\) and gave up after (\d+) attempts/.exec(error instanceof Error ? error.message : '');
+      if (!gaveUp) throw error;
+      const reloads = Number(gaveUp[1]) - 1;
+      throw new Error(`The app's start-up calls answered 429 and the page showed Forbidden after ${reloads} reload${reloads === 1 ? '' : 's'}: ${(error as Error).message} ${await this.describeStallCauses()}`.trim(), { cause: error });
+    }
   }
 
   async expectIntroClosed(): Promise<void> {

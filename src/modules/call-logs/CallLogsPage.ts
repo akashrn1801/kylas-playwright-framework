@@ -1,7 +1,7 @@
 import { Page, Response, expect } from '@playwright/test';
 import { BasePage } from '@core/BasePage';
 import { logger } from '@utils/logger';
-import { config } from '@config/config';
+import { config } from '../../../config/config';
 import { LeadsPage } from '@modules/leads/LeadsPage';
 import { generateLeadData } from '@data/factories/leadFactory';
 import { ContactsPage } from '@modules/contacts/ContactsPage';

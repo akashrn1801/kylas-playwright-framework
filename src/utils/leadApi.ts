@@ -21,7 +21,7 @@
  */
 import { expect, Page } from '@playwright/test';
 import { ApiClient, ApiJsonRule, ApiResult, readAccessToken, redactTokens } from './apiClient';
-import { config } from '@config/config';
+import { config } from '../../config/config';
 import { logger } from './logger';
 import { reportCreatedRecord } from './createdRecords';
 import { uniqueEmail } from '../data/factories/uniqueValues';
