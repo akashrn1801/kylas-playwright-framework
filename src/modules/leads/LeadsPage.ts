@@ -502,6 +502,9 @@ export class LeadsPage extends BasePage {
   // here instead of a module-local copy. See that method's own comment for
   // the full history/evidence.
   private async waitForListReady(): Promise<void> {
+    // Every reader that opens the Leads list goes through here: a board (Kanban) view cached from another test's view change is cleared and the page
+    // reloaded before the table wait (BasePage.recoverFromCachedBoardView; sandbox #271/#272, no write to the account)
+    await this.recoverFromCachedBoardView({ description: 'Leads', table: this.leadTable(), board: this.page.locator('.kanban-board') });
     await this.waitForEntityListPage(
       (res) =>
         res.url().includes('/v1/leads') && res.request().method() === 'GET' && res.status() === 200,

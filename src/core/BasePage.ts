@@ -852,6 +852,59 @@ export class BasePage {
     }
   }
 
+  // WHY (sandbox runs #271 and #272, call-logs.spec.ts:156): L68 flips the admin's saved Leads list view to Kanban for a few seconds. A reader whose browser
+  // context loads the list inside that window caches the preference (IndexedDB `kylasStorage` > `user` > `preferredSmartlist`) and shows the board with no
+  // `.rt-table`; the app does not ask the server again on a reload (checked live, 3 looks: no `GET /v1/search-lists/preferred`), so the context stays on the
+  // board for the rest of the test although the server was restored seconds later (#271: `view=kanban` again on the reload 4 minutes later), and the list
+  // wait ran its full 120 s. The reader lock covers one machine only. Now: when the board is up and the table is not, the cached preference is deleted and the
+  // page reloaded on the shared page ladder (counted, per-test budget and time reserve) until the table appears, with NO write to the account (the server
+  // preference is only read again). Still the board after the ladder: a named failure. A list that shows its table is not touched, no reload, no delete.
+  protected async recoverFromCachedBoardView(o: {
+    description: string;
+    table: Locator;
+    board: Locator;
+    cacheKey?: string;
+    cacheStore?: string;
+  }): Promise<void> {
+    const cacheKey = o.cacheKey ?? 'preferredSmartlist';
+    const cacheStore = o.cacheStore ?? 'user';
+    const whichShows = async (boundMs: number): Promise<'table' | 'board' | 'none'> => {
+      const bound = Math.max(1000, boundMs);
+      return Promise.race([
+        o.table.waitFor({ state: 'visible', timeout: bound }).then(() => 'table' as const, () => 'none' as const),
+        o.board.waitFor({ state: 'visible', timeout: bound }).then(() => 'board' as const, () => 'none' as const),
+        this.page.getByText(RATE_LIMIT_PAGE_PATTERN).first().waitFor({ state: 'visible', timeout: bound }).then(() => 'none' as const, () => 'none' as const),
+      ]).then(async (first) => {
+        if (first !== 'none') return first;
+        // the first racer to give up says nothing: look once more at both
+        if (await o.table.isVisible().catch(() => false)) return 'table';
+        if (await o.board.isVisible().catch(() => false)) return 'board';
+        return 'none';
+      });
+    };
+    await this.page.waitForLoadState('domcontentloaded');
+    const first = await whichShows(adaptiveWait(10000, 20000));
+    if (first !== 'board') return;
+    logger.warn(`${o.description} list: the board (Kanban) view is showing instead of the table — clearing the cached list preference and reloading`);
+    const result = await retryTransient<boolean>('page', `recover the ${o.description} list from the cached board view`, 'read', async () => {
+      await this.clearApplicationCache(cacheKey, cacheStore);
+      await this.page.reload({ waitUntil: 'domcontentloaded' });
+      const shown = await whichShows(adaptiveWait(15000, 30000));
+      // 429 here only selects the shared page ladder (3/5/8/12/15/15 s): the saved view on the server may still be the board for a few seconds
+      return { value: shown === 'table', outcome: { status: shown === 'board' ? 429 : 200 } };
+    });
+    if (result.value) {
+      logger.success(`${o.description} list: the table is back after ${result.attempts} reload(s) with the cached list preference cleared`);
+      return;
+    }
+    if (await o.board.isVisible().catch(() => false)) {
+      throw new Error(
+        `The ${o.description} list still shows the board (Kanban) view after ${result.attempts} reload(s) with the cached list preference cleared${describeRepeats(result.attempts, result.waitedMs, result.gaveUp)}: ` +
+          'the account\'s saved list view is Kanban on the server (a test that changes the view, such as L68, has not restored it yet); nothing was written to the account'
+      );
+    }
+  }
+
   // WHY (sandbox run #272, contacts.spec.ts:244 and contactFieldLimits.rbac.spec.ts:925): the Add Contact form's own reads (`GET /v1/layouts/contact/create`,
   // `score-rules/fields`, `tenants/usage`) all answered 429, the modal opened EMPTY, and the three bounded attempts did nothing: the old loop re-clicked
   // only when the modal was not open, so an empty modal was waited on for 3 x 10 s and never rebuilt. Now: attempt 1 clicks only when no modal is open (so
@@ -2804,7 +2857,7 @@ export class BasePage {
   // needs to distinguish "already absent" (key-not-found — arguably fine,
   // idempotent) from a genuine failure (db/store missing, or a thrown
   // exception) rather than a single opaque success/failure boolean.
-  async clearApplicationCache(layoutCacheKey: string): Promise<
+  async clearApplicationCache(layoutCacheKey: string, storeName = 'layoutCache'): Promise<
     | { ok: true }
     | {
         ok: false;
@@ -2819,9 +2872,9 @@ export class BasePage {
           reason: 'db-not-found' | 'store-not-found' | 'key-not-found' | 'exception';
           message?: string;
         };
-    const result: Result = await this.page.evaluate(async (key): Promise<Result> => {
+    const result: Result = await this.page.evaluate(async ({ key, store }): Promise<Result> => {
       const DB_NAME = 'kylasStorage';
-      const STORE_NAME = 'layoutCache';
+      const STORE_NAME = store;
       try {
         const dbs = (await indexedDB.databases?.()) ?? [];
         if (!dbs.some((d) => d.name === DB_NAME)) {
@@ -2857,7 +2910,7 @@ export class BasePage {
       } catch (e) {
         return { ok: false, reason: 'exception', message: String(e) };
       }
-    }, layoutCacheKey);
+    }, { key: layoutCacheKey, store: storeName });
 
     // WHY 'key-not-found' logs at info, not warn (real, confirmed live noise
     // — 2026-09-22): this method's own WHY comment above already establishes
@@ -2872,14 +2925,14 @@ export class BasePage {
     // effectively every run rather than only on a real problem. Every other
     // reason is still a genuine, unexpected condition and stays at warn.
     if (result.ok) {
-      logger.success(`clearApplicationCache: cleared layoutCache key "${layoutCacheKey}"`);
+      logger.success(`clearApplicationCache: cleared ${storeName} key "${layoutCacheKey}"`);
     } else if (result.reason === 'key-not-found') {
       logger.info(
-        `clearApplicationCache: layoutCache key "${layoutCacheKey}" was already absent — nothing to clear`
+        `clearApplicationCache: ${storeName} key "${layoutCacheKey}" was already absent — nothing to clear`
       );
     } else {
       logger.warn(
-        `clearApplicationCache: failed to clear layoutCache key "${layoutCacheKey}" (${result.reason}` +
+        `clearApplicationCache: failed to clear ${storeName} key "${layoutCacheKey}" (${result.reason}` +
           `${result.message ? ` — ${result.message}` : ''})`
       );
     }
