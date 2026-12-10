@@ -3,7 +3,7 @@ import { Browser, BrowserContext, Page } from '@playwright/test';
 import { config, buildApiUrl } from '../../config/config';
 import { logger } from '../utils/logger';
 import { retryTransient } from '../utils/pressure';
-import { describeRepeats, looksLikeTransportError } from '../utils/transientPolicy';
+import { RATE_LIMIT_LADDER_MS, describeRepeats, looksLikeTransportError } from '../utils/transientPolicy';
 import { withLoginSlot } from './loginGate';
 import { replaceSessionIfRejected } from './rejectedSession';
 import { putSessionIntoPage, saveGuardedStorageState, saveGuardedStorageStateOrThrow } from './stateGuard';
@@ -966,7 +966,7 @@ export interface RateLimitPageRecovery {
  * to 58 s; with the settle and refresh time of each attempt the 6th refresh lands about 64 s after the first 429, the 7th is the margin. Bounded:
  * the per-test wait budget (90 s) and the test's own clock (no wait starts that would leave less than 20 s of its timeout) stop it earlier.
  */
-export const RATE_LIMIT_PAGE = { attempts: 7, waitTableMs: [3000, 5000, 8000, 12000, 15000, 15000], settleMs: 3000 };
+export const RATE_LIMIT_PAGE = { attempts: RATE_LIMIT_LADDER_MS.length + 1, waitTableMs: [...RATE_LIMIT_LADDER_MS], settleMs: 3000 };
 
 // True when the 429 page does not come back within `windowMs` of polling (the page may show a skeleton first, then fail its read again).
 async function staysOutOfRateLimitPage(page: Page, windowMs: number): Promise<boolean> {

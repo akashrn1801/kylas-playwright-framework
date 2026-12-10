@@ -23,6 +23,8 @@ import {
   MAX_RETRY_AFTER_MS,
   PressureEvent,
   RetryDeps,
+  RATE_LIMIT_LADDER_MS,
+  RATE_LIMIT_MAX_ATTEMPTS,
   RetryLedger,
   SLOW_CALL_MS,
   backoffMs,
@@ -113,7 +115,7 @@ async function partB(): Promise<void> {
   let s = sim('read');
   let r = await runWithRetry(s.deps, answers([429, 429, 200], [{ retryAfter: '2' }, {}, {}]));
   check(r.value === 200 && r.attempts === 3 && s.waits.length === 2, 'B1 a read answered 429, 429, 200 succeeds on the third attempt', JSON.stringify({ r, w: s.waits }));
-  check(s.waits[0] >= 2000 && s.waits[0] < 2500 && s.waits[1] >= 1000 && s.waits[1] <= 2000, 'B2 the first wait follows Retry-After (2 s + jitter), the second the table (1-2 s)', String(s.waits));
+  check(s.waits[0] >= 2000 && s.waits[0] < 2500 && s.waits[1] >= 4250 && s.waits[1] <= 5750, 'B2 the first wait follows Retry-After (2 s + jitter), the second is the second rung of the 429 ladder (5 s +-15%)', String(s.waits));
   check(s.events.filter((e) => e.type === 'transient').length === 2 && s.events.some((e) => e.type === 'recovered' && e.attempts === 3), 'B3 two repeats and one recovery are counted');
 
   // exhausted
@@ -464,11 +466,82 @@ async function partP(): Promise<void> {
   check(jitter.waits.every((w, i) => w >= lo[i] && w <= hi[i] + 1), 'P8 every pause is the table value +-15% (jitter), never outside it', JSON.stringify({ waits: jitter.waits, lo, hi }));
 }
 
+// ── Part Q: the 429 ladder for every API call against a limiter window (sandbox run #272: createLead gave up after 4 attempts and 6 s) ───────────
+// A 429 answers until the window ends (60 s in #271 and #272); each attempt costs ATTEMPT_MS. Time is a fake clock, waits are recorded not slept.
+async function partQ(): Promise<void> {
+  const ATTEMPT_MS = 300;
+  const OLD: Partial<RetryDeps> = { maxAttemptsOn429: 4, rateLimitLadderMs: [] }; // the policy before this change
+  interface Run {
+    r: Awaited<ReturnType<typeof runWithRetry<number>>>;
+    s: Sim;
+    elapsed: number;
+    waited: number;
+    calls: number;
+  }
+  const run = async (kind: RetryDeps['kind'], windowMs: number | null, extra: Partial<RetryDeps> = {}, opts: { retryAfter?: string; budgetUsedMs?: number; remainingMs?: number; status?: number } = {}): Promise<Run> => {
+    const ledger = new RetryLedger();
+    const s = sim(kind, extra, ledger);
+    const start = s.clock.t;
+    ledger.beginTest(opts.remainingMs === undefined ? undefined : () => (opts.remainingMs as number) - (s.clock.t - start));
+    if (opts.budgetUsedMs) ledger.charge(opts.budgetUsedMs);
+    let calls = 0;
+    const r = await runWithRetry<number>(s.deps, async () => {
+      calls += 1;
+      s.clock.t += ATTEMPT_MS;
+      const clear = windowMs !== null && s.clock.t - start >= windowMs;
+      const status = clear ? 200 : (opts.status ?? 429);
+      return { value: status, outcome: { status, retryAfter: status === 429 ? opts.retryAfter : undefined } };
+    });
+    return { r, s, elapsed: s.clock.t - start, waited: s.waits.reduce((a, b) => a + b, 0), calls };
+  };
+  const secs = (ms: number): number => Math.round(ms / 1000);
+
+  let o = await run('read', 60_000);
+  check(o.r.value === 200 && !o.r.gaveUp && o.elapsed >= 60_000 && o.waited <= 67_000, 'Q1 a read answered 429 for a 60 s window clears on the ladder (no Retry-After)', JSON.stringify({ attempts: o.r.attempts, elapsed: secs(o.elapsed), waited: secs(o.waited) }));
+  o = await run('read', 60_000, OLD);
+  check(o.r.value === 429 && !!o.r.gaveUp && o.r.attempts === 4 && o.waited < 12_000, 'Q2 mutation: the OLD policy (4 attempts, 1-2-4 s table) gives up on the same window after 4 attempts and a few seconds (what run #272 showed)', JSON.stringify({ attempts: o.r.attempts, waited: secs(o.waited), gaveUp: o.r.gaveUp }));
+
+  // a create: the check says "not written" on each 429 (a 429 means the server did not process it); the check itself is called once per 429
+  let checks = 0;
+  o = await run('create', 60_000, { notWritten: async () => ((checks += 1), true) });
+  check(o.r.value === 200 && o.calls === o.r.attempts && checks === o.r.attempts - 1 && o.r.attempts <= RATE_LIMIT_MAX_ATTEMPTS, 'Q3 a create answered 429 until the window ends is repeated, with the has-duplicates style check before each repeat and at most 7 submits', JSON.stringify({ calls: o.calls, checks, attempts: o.r.attempts }));
+  checks = 0;
+  o = await run('create', 60_000, { notWritten: async () => ((checks += 1), false) });
+  check(o.calls === 1 && o.r.value === 429 && /written/.test(o.r.gaveUp ?? ''), 'Q4 a create whose check shows it WAS written is not repeated, whatever the status', JSON.stringify({ calls: o.calls, gaveUp: o.r.gaveUp }));
+  o = await run('create', 60_000, {});
+  check(o.calls === 1 && /ADR 0017/.test(o.r.gaveUp ?? ''), 'Q5 a create without a check is submitted once, even on 429 (ADR 0017)');
+  o = await run('create', 60_000, { notWritten: async () => null }, { status: 503 });
+  check(o.calls === 1 && /not 429/.test(o.r.gaveUp ?? ''), 'Q6 a create answered 503 with an inconclusive check is not repeated (only a 429 repeats on "cannot tell")');
+  o = await run('create', null, { notWritten: async () => true });
+  check(o.calls === RATE_LIMIT_MAX_ATTEMPTS && o.r.value === 429 && !!o.r.gaveUp, 'Q7 a create that never clears is submitted at most 7 times, then fails with its 429', JSON.stringify({ calls: o.calls, gaveUp: o.r.gaveUp }));
+
+  o = await run('read', 10_000, {}, { retryAfter: '2' });
+  check(o.r.value === 200 && o.s.waits.length > 1 && o.s.waits.every((w) => w >= 2000 && w < 2500), 'Q8 Retry-After wins over the ladder (a 10 s window with Retry-After 2 clears after 2 s waits, not the 3/5/8 s rungs)', JSON.stringify({ waits: o.s.waits, value: o.r.value }));
+  o = await run('read', 60_000, {}, { retryAfter: '600' });
+  check(o.s.waits.length > 0 && o.s.waits.every((w) => w <= 30_500), 'Q9 a huge Retry-After is still capped at 30 s', String(o.s.waits));
+  o = await run('read', null, {}, { status: 503 });
+  check(o.r.attempts === MAX_ATTEMPTS && o.waited < 15_000, 'Q10 a 503 keeps the 4 attempts and the backoff table (the ladder is for 429 only)', JSON.stringify({ attempts: o.r.attempts, waited: secs(o.waited) }));
+  o = await run('read', null);
+  check(o.r.attempts === RATE_LIMIT_MAX_ATTEMPTS && o.waited <= 67_000 && !!o.r.gaveUp, 'Q11 a read whose 429 never clears stops after the 7th attempt, at most 67 s waited', JSON.stringify({ attempts: o.r.attempts, waited: secs(o.waited) }));
+  o = await run('read', null, {}, { budgetUsedMs: 60_000 });
+  check(/test budget used up/.test(o.r.gaveUp ?? '') && o.waited <= 30_000, 'Q12 the per-test wait budget (90 s, 60 s already used) cuts the ladder after at most 30 s more', JSON.stringify({ waited: secs(o.waited), gaveUp: o.r.gaveUp }));
+  o = await run('read', null, {}, { remainingMs: 70_000 });
+  check(/not enough test time left/.test(o.r.gaveUp ?? '') && 70_000 - o.elapsed >= 20_000, 'Q13 no wait starts that would leave less than 20 s of the test\'s own timeout', JSON.stringify({ elapsed: secs(o.elapsed), gaveUp: o.r.gaveUp }));
+  o = await run('read', null, { maxAttempts: 1 });
+  check(o.calls === 1, 'Q14 a caller that asks for one attempt (maxAttempts 1) still gets exactly one, 429 or not');
+  const lo = RATE_LIMIT_LADDER_MS.map((w) => Math.round(w * 0.85));
+  const hi = RATE_LIMIT_LADDER_MS.map((w) => Math.round(w * 1.15));
+  let flip = 0;
+  o = await run('read', null, { random: () => [0, 0.999][flip++ % 2] });
+  check(o.s.waits.length === RATE_LIMIT_LADDER_MS.length && o.s.waits.every((w, i) => w >= lo[i] && w <= hi[i] + 1), 'Q15 every pause is its rung of the ladder +-15%', JSON.stringify({ waits: o.s.waits }));
+}
+
 async function main(): Promise<void> {
   partA();
   await partB();
   await partC();
   await partP();
+  await partQ();
   process.stdout.write(`\n${total - failed}/${total} checks passed\n`);
   process.exit(failed === 0 ? 0 : 1);
 }

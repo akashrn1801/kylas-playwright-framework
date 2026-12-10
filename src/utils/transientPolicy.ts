@@ -24,6 +24,16 @@ export const MAX_ATTEMPTS = 4;
 /** Backoff before attempt n+1 is about BASE_BACKOFF_MS x 2^(n-1), at most MAX_BACKOFF_MS, with jitter. */
 export const BASE_BACKOFF_MS = 1_000;
 export const MAX_BACKOFF_MS = 15_000;
+/**
+ * The ladder for a 429 (rate limit) answer that carries no Retry-After, shared by the 429 page and every API call. Kylas limits in a fixed
+ * window of about 60 s (sandbox run #271 shard 2: all 102 API 429s fell inside 11:53:00.354 to 11:54:00.002 UTC; run #272: createLead gave up on
+ * `leads.rbac.spec.ts:1519` after 4 attempts and 6 s with the 429s lasting 18:33:36 to at least 18:34:09), and the old 1-2-4 s table ended 24-54 s too early. Pauses of 3, 5, 8, 12, 15 and
+ * 15 s add up to 58 s (+-15% jitter); with the 7th attempt the last 429 is answered about 60 s after the first. Bounded by MAX_RETRY_AFTER_MS, the
+ * per-test wait budget and the test's own clock like every other wait. Other transient answers (5xx, resets) keep MAX_ATTEMPTS and the backoff table.
+ */
+export const RATE_LIMIT_LADDER_MS: readonly number[] = [3_000, 5_000, 8_000, 12_000, 15_000, 15_000];
+/** Attempts per call while the answers are 429: one more than the ladder has pauses. */
+export const RATE_LIMIT_MAX_ATTEMPTS = RATE_LIMIT_LADDER_MS.length + 1;
 /** A Retry-After longer than this is capped (the wait is bounded whatever the server asks). */
 export const MAX_RETRY_AFTER_MS = 30_000;
 /**
@@ -179,6 +189,10 @@ export interface RetryDeps {
   notWritten?: () => Promise<boolean | null>;
   /** Attempts per call; MAX_ATTEMPTS by default. */
   maxAttempts?: number;
+  /** Attempts per call while the answer is 429; RATE_LIMIT_MAX_ATTEMPTS by default (maxAttempts when the caller set that, so a caller can still say "no repeats"). */
+  maxAttemptsOn429?: number;
+  /** The pauses after a 429 without Retry-After (the last entry repeats); RATE_LIMIT_LADDER_MS by default, [] for the plain backoff table. */
+  rateLimitLadderMs?: readonly number[];
   /** Multiplies the backoff table (not a Retry-After): a page that must settle after a reload needs longer pauses than an API repeat. */
   backoffScale?: number;
   /**
@@ -214,7 +228,10 @@ export interface RetryResult<T> {
  */
 export async function runWithRetry<T>(deps: RetryDeps, attempt: (n: number) => Promise<{ value: T; outcome: Outcome }>): Promise<RetryResult<T>> {
   const max = deps.maxAttempts ?? MAX_ATTEMPTS;
+  const maxOn429 = Math.max(max, deps.maxAttemptsOn429 ?? (deps.maxAttempts === undefined ? RATE_LIMIT_MAX_ATTEMPTS : max));
+  const ladder = deps.rateLimitLadderMs ?? RATE_LIMIT_LADDER_MS;
   let waitedMs = 0;
+  let rateLimited = 0;
   for (let n = 1; ; n++) {
     const startedAt = deps.now();
     let value: T | undefined;
@@ -231,6 +248,9 @@ export async function runWithRetry<T>(deps: RetryDeps, attempt: (n: number) => P
     deps.latency?.(durationMs);
     if (durationMs >= SLOW_CALL_MS) deps.observe({ type: 'slow', layer: deps.layer, label: deps.label, durationMs });
 
+    if (outcome.status === 429) rateLimited += 1;
+    // A 429 is not processed by the server and ends with its window, so it gets the longer ladder; any other transient answer keeps `max`.
+    const limit = outcome.status === 429 ? maxOn429 : max;
     const transient = isTransient(deps.kind, outcome);
     if (!transient) {
       if (n > 1) deps.observe({ type: 'recovered', layer: deps.layer, label: deps.label, attempts: n, waitedMs });
@@ -248,7 +268,7 @@ export async function runWithRetry<T>(deps: RetryDeps, attempt: (n: number) => P
     // The check-before-retry rule (ADR 0017) for a create: no check, or "written", means no repeat. "Cannot tell" repeats on 429 only.
     if (deps.kind === 'create') {
       if (!deps.notWritten) return giveUp('a create is not repeated without a check that nothing was written (ADR 0017)');
-      if (n >= max) return giveUp(`${max} attempts used`);
+      if (n >= limit) return giveUp(`${limit} attempts used`);
       let verdict: boolean | null;
       try {
         verdict = await deps.notWritten();
@@ -257,12 +277,16 @@ export async function runWithRetry<T>(deps: RetryDeps, attempt: (n: number) => P
       }
       if (verdict === false) return giveUp('the check shows the create was written: not repeating (ADR 0017)');
       if (verdict === null && outcome.status !== 429) return giveUp('the check could not tell whether the create was written, and the answer was not 429: not repeating (ADR 0017)');
-    } else if (n >= max) {
-      return giveUp(`${max} attempts used`);
+    } else if (n >= limit) {
+      return giveUp(`${limit} attempts used`);
     }
 
     let waitMs = backoffMs(n, parseRetryAfterMs(outcome.retryAfter, deps.now()), deps.random);
     if (deps.backoffScale && outcome.retryAfter === undefined) waitMs = Math.min(Math.round(waitMs * deps.backoffScale), MAX_RETRY_AFTER_MS);
+    if (outcome.status === 429 && outcome.retryAfter === undefined && ladder.length > 0) {
+      const step = ladder[Math.min(rateLimited - 1, ladder.length - 1)];
+      waitMs = Math.min(Math.round(step * (0.85 + deps.random() * 0.3)), MAX_RETRY_AFTER_MS);
+    }
     if (deps.waitTableMs && deps.waitTableMs.length > 0 && outcome.retryAfter === undefined) {
       const step = deps.waitTableMs[Math.min(n - 1, deps.waitTableMs.length - 1)];
       waitMs = Math.min(Math.round(step * (0.85 + deps.random() * 0.3)), MAX_RETRY_AFTER_MS);
@@ -272,7 +296,7 @@ export async function runWithRetry<T>(deps: RetryDeps, attempt: (n: number) => P
     const refusal = deps.ledger.refuse(waitMs);
     if (refusal) return giveUp(refusal);
     deps.observe({ type: 'transient', layer: deps.layer, label: deps.label, status: outcome.status, attempt: n, waitMs });
-    deps.warn(`${deps.label}: ${outcome.status === null ? 'no response' : `HTTP ${outcome.status}`} (attempt ${n}/${max}) — waiting ${(waitMs / 1000).toFixed(1)} s before attempt ${n + 1}`);
+    deps.warn(`${deps.label}: ${outcome.status === null ? 'no response' : `HTTP ${outcome.status}`} (attempt ${n}/${limit}) — waiting ${(waitMs / 1000).toFixed(1)} s before attempt ${n + 1}`);
     deps.ledger.charge(waitMs);
     await deps.wait(waitMs, `transient retry wait before attempt ${n + 1} of ${deps.label}`);
     waitedMs += waitMs;
