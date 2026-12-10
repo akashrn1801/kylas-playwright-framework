@@ -67,6 +67,7 @@
     "check:fixture-recovery": "ts-node scripts/check-fixture-recovery.ts",
     "check:shortcuts-recovery": "ts-node scripts/check-shortcuts-recovery.ts",
     "check:transient-retry": "ts-node scripts/check-transient-retry.ts",
+    "check:list-preference-lock": "ts-node scripts/check-list-preference-lock.ts",
     "check:pressure": "ts-node scripts/check-pressure.ts",
     "generate:file-durations": "ts-node scripts/generate-file-durations.ts",
     "check:ui-resilience": "ts-node scripts/check-ui-resilience.ts",
