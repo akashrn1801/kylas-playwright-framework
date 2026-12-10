@@ -1011,11 +1011,10 @@ test.describe('Reports', () => {
     expect(leadId).not.toBeNull();
     const windowEnd = new Date();
 
-    // Fix 2 (2026-11-18): the baseline. verifyRunCountForEntity() compares the report with the UNPADDED window, so the
-    // +-5 minute total this test relies on afterwards was never checked. It is bracketed by two API reads (see
-    // waitForReportTotalToMatchApi()) so concurrent leads from other shards cannot flip it.
-    const baselineApiBefore = await reportsPage.getNarrowWindowApiCount('Lead', windowStart, windowEnd);
-    const { reportId, reportTotal: beforeTotal } = await reportsPage.verifyRunCountForEntity(
+    // Round 3 (2026-12-10, sandbox run #272: API 5, report 7, API 4 with the two API reads 47 s apart): the baseline is now strict and tight.
+    // verifyRunCountForEntity() creates the report; then the API count of the padded window is read just before and just after a report read,
+    // back to back, until the two API reads are equal and the report equals them (at most 5 tries). A mismatch fails by name with every reading.
+    const { reportId } = await reportsPage.verifyRunCountForEntity(
       'Lead',
       windowStart,
       windowEnd,
@@ -1023,12 +1022,7 @@ test.describe('Reports', () => {
       undefined,
       true
     );
-    const baselineApiAfter = await reportsPage.getNarrowWindowApiCount('Lead', windowStart, windowEnd);
-    const baselineMessage =
-      `Baseline: the report total should lie within the API count of the same window read before ` +
-      `(${baselineApiBefore}) and after (${baselineApiAfter}), so the new lead is counted`;
-    expect(beforeTotal, baselineMessage).toBeGreaterThanOrEqual(Math.min(baselineApiBefore, baselineApiAfter));
-    expect(beforeTotal, baselineMessage).toBeLessThanOrEqual(Math.max(baselineApiBefore, baselineApiAfter));
+    const { reportTotal: beforeTotal } = await reportsPage.readReportTotalAgainstStableApi(reportId, 'Lead', windowStart, windowEnd);
     expect(beforeTotal).toBeGreaterThan(0);
 
     await leadsPage.searchAndOpenLead(leadData.firstName, leadId ?? undefined);

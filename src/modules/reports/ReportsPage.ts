@@ -137,6 +137,47 @@ export interface RunCountVerificationResult {
 // the list's tabs: the creatable entity types plus Email (a tab and a form option, but out of scope for report creation, see reportFactory.ts)
 export type ReportListTab = ReportEntityType | 'Email';
 
+/** One back-to-back reading: the API count just before the report run, the report's total, the API count just after. */
+export interface StableReading {
+  before: number;
+  report: number;
+  after: number;
+}
+
+/** "#1 API 5 -> report 7 -> API 4; #2 ..." for the failure message of a baseline that never settled. */
+export function describeStableReadings(readings: StableReading[]): string {
+  return readings.map((r, i) => `#${i + 1} API ${r.before} -> report ${r.report} -> API ${r.after}`).join('; ');
+}
+
+/**
+ * WHY (sandbox run #272, reports.spec.ts:1000, R65): the baseline compared the report with two API reads taken 47 s apart (the report
+ * creation, three re-checks and the drill-through sat between them) while 24 workers create and delete leads in the unfiltered +-5 min
+ * window: API 5, report 7, API 4. The comparison is now strict and tight. Each try reads the API count, the report total and the API count
+ * again back to back (a few seconds); only a try whose two API reads are EQUAL (the window did not move around the report run) is
+ * decisive, and the report must then equal that count exactly. A try that moved, or that disagrees with a stable count (report lag), is
+ * read again, at most `maxTries` times. Never settled: `ok` is false and every reading is returned for the failure message. A mismatch is
+ * never accepted. Pure (the reads are passed in) so the fake-app proof in scripts/check-ui-resilience.ts runs this very code.
+ */
+export async function readReportAgainstStableApi(
+  readApi: () => Promise<number>,
+  readReport: () => Promise<number>,
+  maxTries = 5
+): Promise<{ ok: true; report: number; api: number; readings: StableReading[] } | { ok: false; readings: StableReading[] }> {
+  const readings: StableReading[] = [];
+  for (let attempt = 1; attempt <= maxTries; attempt++) {
+    const before = await readApi();
+    const report = await readReport();
+    const after = await readApi();
+    readings.push({ before, report, after });
+    if (before === after && report === before) return { ok: true, report, api: before, readings };
+    logger.info(
+      `readReportAgainstStableApi: try ${attempt}/${maxTries}: API ${before} -> ${after} around a report of ${report} ` +
+        `(${before !== after ? 'the window moved while the report ran' : 'a stable count the report does not match'}) — reading again`
+    );
+  }
+  return { ok: false, readings };
+}
+
 export class ReportsPage extends BasePage {
   // ──────────────────────────────────────────────────────────
   // 1. Retry Config
@@ -1920,6 +1961,39 @@ export class ReportsPage extends BasePage {
         `waitForReportTotalToMatchApi: report=${reportTotal} api=[${apiLow}, ${apiHigh}] on attempt ${attempt} — re-reading`
       );
     }
+  }
+
+  /**
+   * The narrow-window report's total, proven against the live API count of the same window with back-to-back reads and a strict comparison:
+   * see readReportAgainstStableApi(). Fails by name with every reading when no try settles; never accepts a mismatch.
+   */
+  async readReportTotalAgainstStableApi(
+    reportId: string,
+    entityType: ReportEntityType,
+    windowStart: Date,
+    windowEnd: Date,
+    maxTries = 5
+  ): Promise<{ reportTotal: number; apiCount: number; readings: StableReading[] }> {
+    const result = await readReportAgainstStableApi(
+      () => this.getNarrowWindowApiCount(entityType, windowStart, windowEnd),
+      async () => {
+        const dataPromise = this.armReportDataResponseCapture(entityType);
+        await this.goToReportDetails(reportId);
+        return dataPromise;
+      },
+      maxTries
+    );
+    if (!result.ok) {
+      const list = describeStableReadings(result.readings);
+      throw new Error(
+        `readReportTotalAgainstStableApi(${entityType}): no try settled in ${maxTries} back-to-back reads — the report must equal the API count of the same ` +
+          `+-${this.NARROW_WINDOW_PADDING_MINUTES} min window [${windowStart.toISOString()}, ${windowEnd.toISOString()}] when that count did not move around the report run. Readings: ${list}`
+      );
+    }
+    logger.success(
+      `readReportTotalAgainstStableApi(${entityType}): report=${result.report} equals the stable API count on try ${result.readings.length}`
+    );
+    return { reportTotal: result.report, apiCount: result.api, readings: result.readings };
   }
 
   // The live API count of the same +-5 minute window the narrow-window report uses (verifyRunCountForEntity() compares
