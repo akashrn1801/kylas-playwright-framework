@@ -4,6 +4,7 @@
  *   U4-U7  a block with 0 elements: the failure names the failed or unanswered calls; a healthy page's failure is left exactly as it was
  *   L1-L6  the Company live search behind a lookup GET that answers the premature-close 400 (ADR 0014 exception; run #273, deals.rbac:593)
  *   N1-N5  the Notes panel's tab and chip waits extend while a notes or tenants/usage call is still in flight (run #273, deals.rbac:565)
+ *   R1-R4  the relation-targets build notice: a WARN only when a page object builds them inside a test, an INFO when the fixture builds them before the test clock
  *   K1-K6  the shortcuts intro open: start-up 429 + Forbidden page recovered on the module's ladder, bounded failure by name, healthy open untouched (run #273, KS11a)
  *   T1-T4  a wait that starts on the sign-in page recovers the session at once instead of waiting 16 s there (run #273, deals.rbac:212)
  *   S1-S3  an entity GET answered before the wait was armed is not lost (run #273, deals.rbac:1107: 15 s and a reload)
@@ -25,6 +26,8 @@ import { BasePage } from '../src/core/BasePage';
 import { describeStableReadings, floorToReportMinute, readReportAgainstStableApi } from '../src/modules/reports/ReportsPage';
 import { AuthManager, RATE_LIMIT_PAGE, registerPageForRecovery } from '../src/auth/authManager';
 import { INTRO_USER_WAIT, ShortcutsPage } from '../src/modules/shortcuts/ShortcutsPage';
+import { getTaskRelationTargets, relationTargetsBuildNotice } from '../src/modules/tasks/TaskRelationTargets';
+import { logger } from '../src/utils/logger';
 import { forgetTestRateLimitBudget } from '../src/modules/shortcuts/ShortcutsApi';
 import { config } from '../config/config';
 import { retryClock, retryLedger, latencyWindow } from '../src/utils/pressure';
@@ -112,6 +115,7 @@ class Probe extends BasePage {
 let limitedLoads = 0; // how many of the next /list loads get a 429 from /v1/items
 let itemsStatus = 200;
 let hangPath = false;
+let nextFakeUserId = 100; // /v1/users/me of the fake app answers a new id each time, so the relation targets cache never hits
 const ks = { remaining429: 0, loadIs429: false, loads: 0, usersMe: 'ok' as 'ok' | '401', usersMeDelayMs: 0 }; // the fake shortcuts start-up
 const lookupModes: string[] = []; // what the next /v1/companies/lookup answers: 'ok' | 'premature' | 'other400'
 const lookupCalls: string[] = []; // the methods of the lookups the fake app got
@@ -220,6 +224,22 @@ const server = http.createServer((req, res) => {
       res.writeHead(status, { 'content-type': 'application/json' });
       res.end('{}');
     }, ms);
+    return;
+  }
+  if (url === '/v1/users/me' && req.headers.authorization) {
+    nextFakeUserId += 1;
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ id: nextFakeUserId }));
+    return;
+  }
+  if (url === '/v1/leads/has-duplicates') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{"duplicate":false}');
+    return;
+  }
+  if (url === '/v1/leads' && req.method === 'POST') {
+    res.writeHead(400, { 'content-type': 'application/json' });
+    res.end('{"code":"000001","message":"fake: the build stops here"}');
     return;
   }
   if (url === '/ks') {
@@ -549,6 +569,41 @@ async function main(): Promise<void> {
       r = await run(probe, page);
       check(!r.ok && r.seconds >= 4.2 && r.seconds < 5.6, 'N5 a call that never answers is waited for only up to the cap (4.5 s here, 30 s in the suite)', JSON.stringify({ ...r, message: r.message.slice(0, 80) }));
       await page.context().close();
+    }
+
+    // R1-R4: the build notice of the task relation targets. The REAL getTaskRelationTargets runs against the fake app up to its first create (which the fake refuses), so the notice is
+    // what is observed; nothing is built.
+    {
+      const realApi = config.apiBaseUrl;
+      config.apiBaseUrl = base;
+      const lines: Array<{ level: string; text: string }> = [];
+      const original = { warn: logger.warn.bind(logger), info: logger.info.bind(logger) };
+      logger.warn = ((text: string) => void lines.push({ level: 'warn', text: String(text) })) as typeof logger.warn;
+      logger.info = ((text: string) => void lines.push({ level: 'info', text: String(text) })) as typeof logger.info;
+      try {
+        const page = await (await browser.newContext()).newPage();
+        await page.goto(`${base}/signIn`);
+        const payload = Buffer.from(JSON.stringify({ data: { accessToken: 'fake-access-token' } })).toString('base64');
+        await page.evaluate((jwt) => window.localStorage.setItem('token', jwt), `h.${payload}.s`);
+        const noticeFor = async (fromFixture: boolean): Promise<Array<{ level: string; text: string }>> => {
+          lines.length = 0;
+          await getTaskRelationTargets(page, fromFixture ? { fromFixture: true } : {}).catch(() => undefined);
+          return lines.filter((l) => /relation targets/i.test(l.text));
+        };
+        const lazy = await noticeFor(false);
+        check(lazy.some((l) => l.level === 'warn' && /INSIDE this test's time budget/.test(l.text)), 'R1 a set built from a page object inside a test logs the WARN that names the hidden cost', JSON.stringify(lazy).slice(0, 220));
+        const fixture = await noticeFor(true);
+        check(!fixture.some((l) => l.level === 'warn') && fixture.some((l) => l.level === 'info' && /in the fixture, before the test clock starts/.test(l.text)), 'R2 a set built by the fixture logs no WARN, only an INFO saying it is built before the test clock starts', JSON.stringify(fixture).slice(0, 220));
+        // R3: mutation: the previous rule (a WARN on every build, the fixture path included) would fail R2
+        const previousRule = (): Array<{ level: string; text: string }> => [{ level: 'warn', text: relationTargetsBuildNotice(1, false).text }];
+        check(previousRule().some((l) => l.level === 'warn' && /INSIDE this test's time budget/.test(l.text)), 'R3 mutation: the previous rule (the same WARN for the fixture path) is exactly what R2 rejects');
+        check(relationTargetsBuildNotice(7, true).level === 'info' && relationTargetsBuildNotice(7, false).level === 'warn', 'R4 the notice level follows the flag: fixture = info, in-test = warn');
+        await page.context().close();
+      } finally {
+        logger.warn = original.warn as typeof logger.warn;
+        logger.info = original.info as typeof logger.info;
+        config.apiBaseUrl = realApi;
+      }
     }
 
     // K1-K6: the shortcuts intro open (sandbox #273, KS11a: three start-up calls 429, the app showed Forbidden, users/me never sent, a 120 s wait). Waits scaled: 1.5 s base, 3 s cap; Retry-After 1 s.
