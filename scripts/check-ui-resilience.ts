@@ -2,6 +2,10 @@
  * Offline proof of the UI half of ADR 0030 in a REAL chromium against a local fake app (nothing touches Kylas):
  *   U1-U3  the app's 429 page: bounded refreshes with backoff, counted; a page that clears is recovered; a page that never clears fails by name
  *   U4-U7  a block with 0 elements: the failure names the failed or unanswered calls; a healthy page's failure is left exactly as it was
+ *   L1-L6  the Company live search behind a lookup GET that answers the premature-close 400 (ADR 0014 exception; run #273, deals.rbac:593)
+ *   N1-N5  the Notes panel's tab and chip waits extend while a notes or tenants/usage call is still in flight (run #273, deals.rbac:565)
+ *   T1-T4  a wait that starts on the sign-in page recovers the session at once instead of waiting 16 s there (run #273, deals.rbac:212)
+ *   S1-S3  an entity GET answered before the wait was armed is not lost (run #273, deals.rbac:1107: 15 s and a reload)
  *   Y1-Y6  the Leads list cached on the board (Kanban) view: the cached preference is cleared and the page reloaded on the page ladder, never a write (runs #271/#272)
  *   Z1-Z5  the report baseline: API read, report read, API read back to back until the API reads are equal and the report equals them (run #272 R65)
  *   X1-X6  a list skeleton that clears after the old fixed 15 s bound: stretched by recent latency and by a call still in flight, bounded by the cap and the test clock (run #272 NT3)
@@ -18,7 +22,7 @@ import { AddressInfo } from 'net';
 import { chromium, Locator, Page, expect } from '@playwright/test';
 import { BasePage } from '../src/core/BasePage';
 import { describeStableReadings, floorToReportMinute, readReportAgainstStableApi } from '../src/modules/reports/ReportsPage';
-import { RATE_LIMIT_PAGE } from '../src/auth/authManager';
+import { AuthManager, RATE_LIMIT_PAGE, registerPageForRecovery } from '../src/auth/authManager';
 import { retryClock, retryLedger, latencyWindow } from '../src/utils/pressure';
 import { ErrorCollector } from '../src/error-collector/ErrorCollector';
 
@@ -36,8 +40,37 @@ interface MenuOpts {
 }
 
 class Probe extends BasePage {
+  searchLookup(): Promise<void> {
+    return this.fillSearchAndWaitForOptions(this.page.locator('#q'), this.page.locator('.opt'), 'acme', 'probe search');
+  }
+  /** one pass only, with no retry around it (what fillSearchAndWaitForOptions was before the exception) */
+  searchLookupOnePass(): Promise<{ ok: boolean; error: string; premature: string | null }> {
+    return this['searchOnceForOptions'](this.page.locator('#q'), this.page.locator('.opt'), 'acme', 'probe search');
+  }
+  panelEnabled(chip: Locator, baseMs: number, capMs: number): Promise<void> {
+    return this.waitWhileCallsInFlight((timeoutMs) => expect(chip, 'Notes panel tabs should be enabled').toBeEnabled({ timeout: timeoutMs }), 'Notes panel tabs should be enabled', {
+      baseMs,
+      capMs,
+      inFlight: BasePage.NOTES_PANEL_CALLS,
+    });
+  }
   listLoaded(skeleton: Locator, baseMs: number, capMs: number): Promise<void> {
     return this.waitForListLoaded(skeleton, 'probe list should finish loading', { baseMs, capMs, inFlight: /\/v1\/notes\// });
+  }
+  detailPage(): Promise<string> {
+    return this.waitForEntityDetailPage(
+      /\/details\/\d+/,
+      (res) => res.request().method() === 'GET' && /\/v1\/things\/\d+$/.test(new URL(res.url()).pathname),
+      'probe details'
+    ).then((res) => res.url());
+  }
+  /** the wait the shared helper used before: armed only now, after the navigation */
+  lateArmedDetailWait(timeoutMs: number): Promise<string> {
+    return this.armResponseWaitWithRecovery(
+      (res) => res.request().method() === 'GET' && /\/v1\/things\/\d+$/.test(new URL(res.url()).pathname),
+      'old late-armed wait',
+      timeoutMs
+    ).then((res) => res.url());
   }
   recoverBoard(): Promise<void> {
     return this.recoverFromCachedBoardView({ description: 'Fake Leads', table: this.page.locator('.rt-table'), board: this.page.locator('.kanban-board') });
@@ -75,6 +108,8 @@ class Probe extends BasePage {
 let limitedLoads = 0; // how many of the next /list loads get a 429 from /v1/items
 let itemsStatus = 200;
 let hangPath = false;
+const lookupModes: string[] = []; // what the next /v1/companies/lookup answers: 'ok' | 'premature' | 'other400'
+const lookupCalls: string[] = []; // the methods of the lookups the fake app got
 const prefState = { kanbanFor: 0, hits: 0, writes: 0, loads: 0 }; // /leads: the next `kanbanFor` preference reads answer Kanban
 const apiQueue: number[] = []; // what the next /v1/api-count reads answer
 const reportQueue: number[] = []; // what the next /v1/report-total reads answer
@@ -97,6 +132,21 @@ const server = http.createServer((req, res) => {
       });
       fetch('/v1/hang').catch(() => undefined);
     </script></body>`);
+    return;
+  }
+  if (/^\/details\/\d+$/.test(url)) {
+    const id = url.split('/').pop();
+    const ms = new URL(req.url ?? '', 'http://x').searchParams.get('ms') ?? '0';
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end(`<!doctype html><body><div id="d">details</div><script>fetch('/v1/things/${id}?ms=${ms}').then((r) => r.text()).then((x) => { document.getElementById('d').textContent = x; });</script></body>`);
+    return;
+  }
+  if (/^\/v1\/things\/\d+$/.test(url)) {
+    const ms = Number(new URL(req.url ?? '', 'http://x').searchParams.get('ms') ?? '0');
+    setTimeout(() => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{"ok":true}');
+    }, ms);
     return;
   }
   if (url === '/leads') {
@@ -135,6 +185,19 @@ const server = http.createServer((req, res) => {
     res.end(JSON.stringify(value));
     return;
   }
+  if (url === '/work') {
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end(`<!doctype html><body><script>
+      if (!document.cookie.includes('sess=ok')) location.replace('/signIn');
+      else document.body.innerHTML = '<div id="control">the control</div>';
+    </script></body>`);
+    return;
+  }
+  if (url === '/signIn') {
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end('<!doctype html><body><h1>Sign In</h1></body>');
+    return;
+  }
   if (url === '/list-skeleton') {
     // the list shows skeleton rows until its call answers; ?ms= is how long that call takes, ?path= which API path it uses
     const q = new URL(req.url ?? '', 'http://x').searchParams;
@@ -144,12 +207,42 @@ const server = http.createServer((req, res) => {
     </script></body>`);
     return;
   }
-  if (url.startsWith('/v1/notes/') || url.startsWith('/v1/other/')) {
-    const ms = Number(new URL(req.url ?? '', 'http://x').searchParams.get('ms') ?? '0');
+  if (url.startsWith('/v1/notes/') || url.startsWith('/v1/other/') || url.startsWith('/v1/tenants/')) {
+    const q = new URL(req.url ?? '', 'http://x').searchParams;
+    const ms = Number(q.get('ms') ?? '0');
+    const status = Number(q.get('status') ?? '200');
     setTimeout(() => {
-      res.writeHead(200, { 'content-type': 'application/json' });
+      res.writeHead(status, { 'content-type': 'application/json' });
       res.end('{}');
     }, ms);
+    return;
+  }
+  if (url === '/typeahead') {
+    const method = new URL(req.url ?? '', 'http://x').searchParams.get('method') ?? 'GET';
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end(`<!doctype html><body><input id="q"><div id="out"></div><script>
+      document.getElementById('q').addEventListener('input', async (e) => {
+        const r = await fetch('/v1/companies/lookup?q=name:' + encodeURIComponent(e.target.value), { method: '${method}' });
+        if (r.ok) document.getElementById('out').innerHTML = '<div class="opt">Acme</div>';
+      });
+    </script></body>`);
+    return;
+  }
+  if (url === '/v1/companies/lookup') {
+    lookupCalls.push(req.method ?? '?');
+    const mode = lookupModes.shift() ?? 'ok';
+    const premature = mode === 'premature';
+    res.writeHead(mode === 'ok' ? 200 : 400, { 'content-type': 'application/json' });
+    res.end(mode === 'ok' ? '[]' : JSON.stringify({ code: mode === 'other400' ? '000001' : '000000', message: premature ? 'Connection prematurely closed BEFORE response' : 'Bad lookup', fieldErrors: null }));
+    return;
+  }
+  if (url === '/panel') {
+    // the Notes panel's chips stay disabled until the call that fills it answers 200; ?path= and ?ms= and ?status= describe that call
+    const q = new URL(req.url ?? '', 'http://x').searchParams;
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end(`<!doctype html><body><button class="chip" disabled>Deals</button><script>
+      fetch('${q.get('path') ?? '/v1/notes/relation'}?ms=${q.get('ms') ?? '0'}&status=${q.get('status') ?? '200'}').then((r) => { if (r.ok) document.querySelector('.chip').disabled = false; });
+    </script></body>`);
     return;
   }
   if (url === '/form') {
@@ -268,7 +361,7 @@ async function main(): Promise<void> {
     } catch (error) {
       message = String(error);
     }
-    check(/still showed its rate-limit page/.test(message) && /after 7 refreshes/.test(message) && /backend 429/.test(message), 'U4 a page that stays rate limited fails by name after the bounded refreshes', message.split('\n')[0]);
+    check(/still showed its rate-limit page/.test(message) && /after 8 refreshes/.test(message) && /backend 429/.test(message), 'U4 a page that stays rate limited fails by name after the bounded refreshes', message.split('\n')[0]);
     check(Date.now() - startedAt < 25000 && events.some((e) => e.kind === 'rate-limit-page' && e.outcome === 'failed') && events.some((e) => e.kind === 'api-retry' && e.outcome === 'failed'), 'U5 it stops within bounds and the give-up is counted');
     await page.context().close();
 
@@ -313,6 +406,220 @@ async function main(): Promise<void> {
     }
     check(message !== '' && !/\[page calls:/.test(message), 'U8 a failing assertion on a healthy page is left exactly as it was (nothing appended)');
     await page.context().close();
+    // L1-L6: the live search whose lookup GET answers the premature-close 400 (sandbox #273, deals.rbac:593: GET /v1/companies/lookup 400 {"code":"000000","message":"Connection prematurely closed BEFORE response"})
+    {
+      const openTypeahead = async (method: string, modes: string[]): Promise<{ page: Page; probe: Probe }> => {
+        retryLedger.beginTest();
+        waits.length = 0;
+        events.length = 0;
+        lookupModes.length = 0;
+        lookupModes.push(...modes);
+        lookupCalls.length = 0;
+        const page = await (await browser.newContext()).newPage();
+        const probe = new Probe(page);
+        await page.goto(`${base}/typeahead?method=${method}`);
+        return { page, probe };
+      };
+      // L1: the premature close once, then the answer: the search is repeated and passes, counted as a transient
+      let { page, probe } = await openTypeahead('GET', ['premature', 'ok']);
+      let message = '';
+      try {
+        await probe.searchLookup();
+      } catch (error) {
+        message = String(error);
+      }
+      check(message === '' && lookupCalls.length === 2 && (await page.locator('.opt').isVisible()), 'L1 the exact 400 once, then 200: the lookup GET is repeated once and the option appears', JSON.stringify({ message: message.slice(0, 120), calls: lookupCalls }));
+      check(events.some((e) => e.kind === 'api-retry' && e.outcome === 'retrying') && events.some((e) => e.kind === 'api-retry' && e.outcome === 'recovered'), 'L1 the repeat is counted as a transient (retrying, recovered) in the pressure data');
+      await page.context().close();
+      // L2: mutation: one pass only (the old code) fails on the same answer
+      ({ page, probe } = await openTypeahead('GET', ['premature', 'ok']));
+      const pass = await probe.searchLookupOnePass();
+      check(!pass.ok && /000000/.test(pass.premature ?? '') && lookupCalls.length === 1, 'L2 mutation: a single pass (the old code) fails on the premature-close 400 and goes no further', JSON.stringify(pass).slice(0, 160));
+      await page.context().close();
+      // L3: any other 400 is definitive: one lookup, the loud original failure
+      ({ page, probe } = await openTypeahead('GET', ['other400', 'ok']));
+      message = '';
+      try {
+        await probe.searchLookup();
+      } catch (error) {
+        message = String(error);
+      }
+      check(/returned no options after 1 attempt\(s\)/.test(message) && lookupCalls.length === 1 && waits.length === 0, 'L3 a 400 with another code is not retried: one lookup, no pause, the original failure', JSON.stringify({ message: message.slice(0, 120), calls: lookupCalls }));
+      await page.context().close();
+      // L4: the same 400 on a POST is not retried
+      ({ page, probe } = await openTypeahead('POST', ['premature', 'ok']));
+      message = '';
+      try {
+        await probe.searchLookup();
+      } catch (error) {
+        message = String(error);
+      }
+      check(message !== '' && lookupCalls.length === 1 && lookupCalls[0] === 'POST' && waits.length === 0, 'L4 the same 400 on a POST is not retried', JSON.stringify({ message: message.slice(0, 100), calls: lookupCalls }));
+      await page.context().close();
+      // L5: endless premature closes: a named failure after the policy's attempts
+      ({ page, probe } = await openTypeahead('GET', Array(20).fill('premature')));
+      message = '';
+      try {
+        await probe.searchLookup();
+      } catch (error) {
+        message = String(error);
+      }
+      check(/live search for "acme" kept answering HTTP 400 000000 "Connection prematurely closed BEFORE response" on GET \/v1\/companies\/lookup/.test(message) && /after 4 attempts/.test(message) && lookupCalls.length === 4, 'L5 endless premature closes fail by name after 4 lookups', JSON.stringify({ message: message.slice(0, 260), calls: lookupCalls.length }));
+      await page.context().close();
+    }
+
+    // N1-N5: the Notes panel's chips stay disabled until its call answers (sandbox #273, deals.rbac:565: notes/relation and tenants/usage sent 09:00:21.5/22.6 and still in flight when the fixed 15 s ended). Scaled 1:10 (base 1.5 s, cap 4.5 s).
+    {
+      const openPanel = async (query: string): Promise<{ page: Page; probe: Probe }> => {
+        const page = await (await browser.newContext()).newPage();
+        const probe = new Probe(page); // before the page loads: the in-flight record sees the call the page sends at start-up
+        const sent = page.waitForRequest((request) => /\/v1\/(notes|tenants|other)\//.test(request.url()), { timeout: 10000 });
+        await page.goto(`${base}/panel?${query}`);
+        await sent;
+        return { page, probe };
+      };
+      const run = async (probe: Probe, page: Page): Promise<{ ok: boolean; seconds: number; message: string }> => {
+        const t0 = Date.now();
+        try {
+          await probe.panelEnabled(page.locator('.chip'), 1500, 4500);
+          return { ok: true, seconds: (Date.now() - t0) / 1000, message: '' };
+        } catch (error) {
+          return { ok: false, seconds: (Date.now() - t0) / 1000, message: String(error) };
+        }
+      };
+      latencyWindow['samples'].length = 0; // recent calls were fast: no adaptive stretch
+      retryLedger.beginTest();
+      let { page, probe } = await openPanel('path=/v1/notes/relation&ms=3000');
+      let r = await run(probe, page);
+      check(r.ok && r.seconds >= 2.5 && r.seconds < 4.5, 'N1 chips still disabled at the base wait with notes/relation in flight: the wait continues and the chips enable when it answers (recent calls were fast)', JSON.stringify(r));
+      await page.context().close();
+      ({ page, probe } = await openPanel('path=/v1/tenants/usage&ms=3000'));
+      r = await run(probe, page);
+      check(r.ok && r.seconds >= 2.5 && r.seconds < 4.5, 'N2 the same for GET /v1/tenants/usage', JSON.stringify(r));
+      await page.context().close();
+      ({ page, probe } = await openPanel('path=/v1/notes/relation&ms=3000'));
+      const t0 = Date.now();
+      let old = '';
+      try {
+        await expect(page.locator('.chip'), 'old fixed wait').toBeEnabled({ timeout: 1500 });
+      } catch (error) {
+        old = String(error);
+      }
+      check(/toBeEnabled/.test(old) && Date.now() - t0 < 2600, 'N3 mutation: the old fixed wait gives up on the same page at the base time (what the 15 s did)', old.slice(0, 110));
+      await page.context().close();
+      ({ page, probe } = await openPanel('path=/v1/notes/relation&ms=5&status=500'));
+      r = await run(probe, page);
+      check(!r.ok && r.seconds >= 1.4 && r.seconds < 2.6, 'N4 a call that already FAILED (500) is not in flight: no extension, the wait ends at the base time', JSON.stringify({ ...r, message: r.message.slice(0, 80) }));
+      await page.context().close();
+      ({ page, probe } = await openPanel('path=/v1/notes/relation&ms=60000'));
+      r = await run(probe, page);
+      check(!r.ok && r.seconds >= 4.2 && r.seconds < 5.6, 'N5 a call that never answers is waited for only up to the cap (4.5 s here, 30 s in the suite)', JSON.stringify({ ...r, message: r.message.slice(0, 80) }));
+      await page.context().close();
+    }
+
+    // T1-T4: the app signed the user out just before the wait started (sandbox #273, deals.rbac:212: a 400 001002 at 08:43:15.207, the sign-in page at 08:43:15.83, the wait at 08:43:15.94)
+    {
+      let reauthCalls = 0;
+      const makeManager = (behaviour: 'works' | 'fails'): AuthManager =>
+        ({
+          reauthenticatePage: async (page: Page) => {
+            reauthCalls += 1;
+            if (behaviour === 'fails') throw new Error('login failed (fake)');
+            await page.context().addCookies([{ name: 'sess', value: 'ok', url: base }]);
+            return undefined;
+          },
+          reauthenticatePageViaUI: async () => {
+            throw new Error('the UI login was not expected here');
+          },
+        }) as unknown as AuthManager;
+      const openSignedOut = async (behaviour: 'works' | 'fails' | 'none'): Promise<{ page: Page; probe: Probe }> => {
+        reauthCalls = 0;
+        retryLedger.beginTest();
+        const context = await browser.newContext();
+        const page = await context.newPage();
+        const probe = new Probe(page);
+        if (behaviour !== 'none') registerPageForRecovery(page, 'admin', makeManager(behaviour));
+        await context.addCookies([{ name: 'sess', value: 'ok', url: base }]);
+        await page.goto(`${base}/work`);
+        await page.locator('#control').waitFor();
+        await context.clearCookies(); // the sign-out
+        await page.goto(`${base}/signIn`);
+        return { page, probe };
+      };
+      // T1: already on /signIn when the wait arms: the session is recovered once, the page goes back to /work and the control renders
+      let { page, probe } = await openSignedOut('works');
+      let message = '';
+      try {
+        await probe.rendered(page.locator('#control'), 8000);
+      } catch (error) {
+        message = String(error);
+      }
+      check(message === '' && reauthCalls === 1 && page.url().endsWith('/work') && (await page.locator('#control').isVisible()), 'T1 a wait that starts on /signIn recovers the session once, returns to the last page and the control renders', JSON.stringify({ message: message.slice(0, 160), reauthCalls, url: page.url() }));
+      await page.context().close();
+      // T2: mutation: the old behaviour (no recovery when the page is already on /signIn): the control never renders
+      ({ page, probe } = await openSignedOut('works'));
+      message = '';
+      try {
+        await page.locator('#control').waitFor({ state: 'visible', timeout: 1500 });
+      } catch (error) {
+        message = String(error);
+      }
+      check(/Timeout 1500ms exceeded/.test(message) && reauthCalls === 0 && page.url().endsWith('/signIn'), 'T2 mutation: without the recovery the wait sits on the sign-in page and the control never renders', message.slice(0, 100));
+      await page.context().close();
+      // T3: a recovery that fails: the failure says the page was on the sign-in page, recovery ran once (no loop)
+      ({ page, probe } = await openSignedOut('fails'));
+      message = '';
+      try {
+        await probe.rendered(page.locator('#control'), 8000);
+      } catch (error) {
+        message = String(error);
+      }
+      check(/login failed \(fake\)/.test(message) && /was already on the sign-in page when this wait started/.test(message) && reauthCalls === 1, 'T3 a recovery that fails ends the wait by name (the page was already on the sign-in page), after one attempt', message.slice(0, 260));
+      await page.context().close();
+      // T4: a healthy page is not touched
+      ({ page, probe } = await openSignedOut('works'));
+      await page.context().addCookies([{ name: 'sess', value: 'ok', url: base }]);
+      await page.goto(`${base}/work`);
+      reauthCalls = 0;
+      await probe.rendered(page.locator('#control'), 8000);
+      check(reauthCalls === 0 && page.url().endsWith('/work'), 'T4 a page that is not on a sign-in page is waited on exactly as before: no recovery', String(reauthCalls));
+      await page.context().close();
+    }
+
+    // S1-S3: the entity GET answered between the navigation and the moment the wait is armed (sandbox #273, deals.rbac:1107 attempt 1: GET answered 09:35:44.687, wait armed 09:35:45.161)
+    {
+      const openDetails = async (id: number, ms = 0): Promise<{ page: Page; probe: Probe }> => {
+        const page = await (await browser.newContext()).newPage();
+        const probe = new Probe(page);
+        await page.goto(`${base}/details/${id}?ms=${ms}`, { waitUntil: 'load' });
+        await page.locator('#d').filter({ hasText: /ok/ }).waitFor({ timeout: 5000 }).catch(() => undefined);
+        return { page, probe };
+      };
+      // S1: the GET is long answered when the wait starts: the helper returns it at once
+      let { page, probe } = await openDetails(1);
+      const t0 = Date.now();
+      const url = await probe.detailPage();
+      check(/\/v1\/things\/1(\?|$)/.test(url) && Date.now() - t0 < 1500, 'S1 an entity GET answered before the wait was armed is found in the page\'s own record of responses: no wait, no reload', `${url} after ${Date.now() - t0} ms`);
+      await page.context().close();
+      // S2: mutation: the wait armed only now (the old helper) never sees it
+      ({ page, probe } = await openDetails(1));
+      let message = '';
+      try {
+        await probe.lateArmedDetailWait(1500);
+      } catch (error) {
+        message = String(error);
+      }
+      check(/no matching response within/.test(message), 'S2 mutation: a wait armed after the response (the old helper) times out on the same page', message.slice(0, 140));
+      await page.context().close();
+      // S3: a response from BEFORE the last navigation is not accepted: the second page answers 700 ms later, the helper waits for that one
+      ({ page, probe } = await openDetails(1));
+      await page.goto(`${base}/details/2?ms=700`, { waitUntil: 'domcontentloaded' });
+      const t1 = Date.now();
+      const second = await probe.detailPage();
+      check(/\/v1\/things\/2(\?|$)/.test(second) && Date.now() - t1 >= 400, 'S3 the earlier page\'s response (things/1) is not taken for the new navigation: the helper waits for things/2', `${second} after ${Date.now() - t1} ms`);
+      await page.context().close();
+    }
+
     // Y1-Y6: the Leads list on a cached board (Kanban) view (sandbox #271/#272: L68's window, then the cache kept the board for minutes)
     {
       const openLeads = async (kanbanFor: number): Promise<{ page: Page; probe: Probe }> => {
@@ -357,8 +664,8 @@ async function main(): Promise<void> {
         message = String(error);
       }
       const waitedMs = waits.reduce((a, b) => a + b, 0);
-      check(/The Fake Leads list still shows the board \(Kanban\) view after 7 reload\(s\) with the cached list preference cleared/.test(message) && /nothing was written to the account/.test(message), 'Y3 a board that never goes away fails by name after the ladder', message.slice(0, 300));
-      check(prefState.writes === 0 && waits.length === 6 && waitedMs <= 67000 && prefState.hits === 8, 'Y3 bounded (7 reloads, 6 pauses, at most 67 s) and nothing written', JSON.stringify({ ...prefState, waited: Math.round(waitedMs / 1000) }));
+      check(/The Fake Leads list still shows the board \(Kanban\) view after 8 reload\(s\) with the cached list preference cleared/.test(message) && /nothing was written to the account/.test(message), 'Y3 a board that never goes away fails by name after the ladder', message.slice(0, 300));
+      check(prefState.writes === 0 && waits.length === 7 && waitedMs <= 84000 && prefState.hits === 9, 'Y3 bounded (8 reloads, 7 pauses, at most 84 s) and nothing written', JSON.stringify({ ...prefState, waited: Math.round(waitedMs / 1000) }));
       await page.context().close();
 
       // Y4: the list view is already showing: nothing cleared, no reload
@@ -563,8 +870,8 @@ async function main(): Promise<void> {
         message = String(error);
       }
       const waited = waits.reduce((a, b) => a + b, 0);
-      check(/The Add Thing form never rendered its first field: a page read answered 429/.test(message) && /7 attempts/.test(message) && /failed reads: GET \/v1\/layout -> 429/.test(message), 'W3 a form that never renders fails by name: the 429, the 7 reopenings and the failed read', message.slice(0, 400));
-      check(layoutHits.n === 3 + 7 && waits.length === 6 && waited <= 67000, 'W3 bounded: 3 plain attempts + 7 ladder attempts, 6 pauses, at most 67 s of waiting', JSON.stringify({ hits: layoutHits.n, waited: Math.round(waited / 1000) }));
+      check(/The Add Thing form never rendered its first field: a page read answered 429/.test(message) && /8 attempts/.test(message) && /failed reads: GET \/v1\/layout -> 429/.test(message), 'W3 a form that never renders fails by name: the 429, the 8 reopenings and the failed read', message.slice(0, 400));
+      check(layoutHits.n === 3 + 8 && waits.length === 7 && waited <= 84000, 'W3 bounded: 3 plain attempts + 8 ladder attempts, 7 pauses, at most 84 s of waiting', JSON.stringify({ hits: layoutHits.n, waited: Math.round(waited / 1000) }));
       await page.context().close();
 
       // W4: a form that is open and filled is never touched

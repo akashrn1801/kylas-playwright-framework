@@ -23,11 +23,16 @@ import {
   MAX_RETRY_AFTER_MS,
   PressureEvent,
   RetryDeps,
+  PREMATURE_CLOSE_CODE,
+  PREMATURE_CLOSE_MESSAGE,
   RATE_LIMIT_LADDER_MS,
   RATE_LIMIT_MAX_ATTEMPTS,
   RetryLedger,
+  TEST_WAIT_BUDGET_MS,
   SLOW_CALL_MS,
   backoffMs,
+  isLookupGet,
+  isPrematureCloseOutcome,
   kindOf,
   looksLikeTransportError,
   parseRetryAfterMs,
@@ -441,7 +446,7 @@ async function partP(): Promise<void> {
 
   let o = await run(60_000, ladder);
   check(o.r.value === true && o.r.attempts <= RATE_LIMIT_PAGE.attempts && !o.r.gaveUp, 'P1 the new ladder rides out a 60 s limiter window: the page clears', JSON.stringify({ attempts: o.r.attempts, elapsed: o.elapsed }));
-  check(o.elapsed >= 60_000 && o.waited <= 67_000 && o.elapsed <= 90_000, 'P2 and it does so inside the bound: waited at most 67 s, 90 s end to end', JSON.stringify({ waited: o.waited, elapsed: o.elapsed }));
+  check(o.elapsed >= 60_000 && o.waited <= 84_000 && o.elapsed <= 100_000, 'P2 and it does so inside the bound: waited at most 84 s, 100 s end to end', JSON.stringify({ waited: o.waited, elapsed: o.elapsed }));
 
   o = await run(60_000, { maxAttempts: 4, backoffScale: 4 });
   check(o.r.value === false && !!o.r.gaveUp && o.elapsed < 40_000, 'P3 mutation: the OLD ladder (4 refreshes, scale 4) gives up at the same window, 20+ s early (what #271 showed)', JSON.stringify({ attempts: o.r.attempts, elapsed: o.elapsed, waited: o.waited }));
@@ -450,13 +455,15 @@ async function partP(): Promise<void> {
   check(o.r.value === true && o.waited <= 20_000 && o.r.attempts <= 4, 'P4 a short window (20 s) clears after about that long a wait (3 + 5 + 8 s): the ladder does not over-wait', JSON.stringify({ waited: o.waited, attempts: o.r.attempts }));
 
   o = await run(null, ladder);
-  check(o.r.value === false && o.r.attempts === RATE_LIMIT_PAGE.attempts && !!o.r.gaveUp && o.waited <= 67_000 && o.elapsed <= 95_000, 'P5 a page that never clears fails after the 7th refresh, never unbounded', JSON.stringify({ attempts: o.r.attempts, waited: o.waited, elapsed: o.elapsed, gaveUp: o.r.gaveUp }));
+  check(o.r.value === false && o.r.attempts === RATE_LIMIT_PAGE.attempts && !!o.r.gaveUp && o.waited <= 84_000 && o.elapsed <= 110_000, 'P5 a page that never clears fails after the 8th refresh (the ladder\'s last rung), never unbounded', JSON.stringify({ attempts: o.r.attempts, waited: o.waited, elapsed: o.elapsed, gaveUp: o.r.gaveUp }));
 
   o = await run(null, ladder, { remainingMs: 80_000 });
   check(o.r.value === false && /not enough test time left/.test(o.r.gaveUp ?? '') && 80_000 - o.elapsed >= 20_000, 'P6 a test with 80 s left stops waiting while 20 s of its own time remain (reserve), instead of failing by its timeout', JSON.stringify({ elapsed: o.elapsed, gaveUp: o.r.gaveUp }));
 
-  o = await run(null, ladder, { budgetUsedMs: 50_000 });
-  check(o.r.value === false && /test budget used up/.test(o.r.gaveUp ?? '') && o.waited <= 40_000, 'P7 the per-test wait budget (90 s, 50 s already used) cuts the ladder: at most 40 s more', JSON.stringify({ waited: o.waited, gaveUp: o.r.gaveUp }));
+  o = await run(null, ladder, { budgetUsedMs: 60_000 });
+  check(o.r.value === false && /test budget used up/.test(o.r.gaveUp ?? '') && o.waited <= 40_000, 'P7 the per-test wait budget (100 s, 60 s already used) cuts the ladder: at most 40 s more', JSON.stringify({ waited: o.waited, gaveUp: o.r.gaveUp }));
+
+  check(RATE_LIMIT_LADDER_MS.reduce((a, b) => a + b, 0) === 73_000 && RATE_LIMIT_PAGE.attempts === 8 && RATE_LIMIT_MAX_ATTEMPTS === 8 && TEST_WAIT_BUDGET_MS >= Math.round(73_000 * 1.15), 'P9 the numbers: 7 pauses of 73 s in all, 8 attempts, and the per-test budget (100 s) holds one complete ladder at its +15% jitter (84 s)');
 
   const seen: number[] = [];
   let rnd = 0;
@@ -504,7 +511,7 @@ async function partQ(): Promise<void> {
   // a create: the check says "not written" on each 429 (a 429 means the server did not process it); the check itself is called once per 429
   let checks = 0;
   o = await run('create', 60_000, { notWritten: async () => ((checks += 1), true) });
-  check(o.r.value === 200 && o.calls === o.r.attempts && checks === o.r.attempts - 1 && o.r.attempts <= RATE_LIMIT_MAX_ATTEMPTS, 'Q3 a create answered 429 until the window ends is repeated, with the has-duplicates style check before each repeat and at most 7 submits', JSON.stringify({ calls: o.calls, checks, attempts: o.r.attempts }));
+  check(o.r.value === 200 && o.calls === o.r.attempts && checks === o.r.attempts - 1 && o.r.attempts <= RATE_LIMIT_MAX_ATTEMPTS, 'Q3 a create answered 429 until the window ends is repeated, with the has-duplicates style check before each repeat and at most 8 submits', JSON.stringify({ calls: o.calls, checks, attempts: o.r.attempts }));
   checks = 0;
   o = await run('create', 60_000, { notWritten: async () => ((checks += 1), false) });
   check(o.calls === 1 && o.r.value === 429 && /written/.test(o.r.gaveUp ?? ''), 'Q4 a create whose check shows it WAS written is not repeated, whatever the status', JSON.stringify({ calls: o.calls, gaveUp: o.r.gaveUp }));
@@ -513,7 +520,7 @@ async function partQ(): Promise<void> {
   o = await run('create', 60_000, { notWritten: async () => null }, { status: 503 });
   check(o.calls === 1 && /not 429/.test(o.r.gaveUp ?? ''), 'Q6 a create answered 503 with an inconclusive check is not repeated (only a 429 repeats on "cannot tell")');
   o = await run('create', null, { notWritten: async () => true });
-  check(o.calls === RATE_LIMIT_MAX_ATTEMPTS && o.r.value === 429 && !!o.r.gaveUp, 'Q7 a create that never clears is submitted at most 7 times, then fails with its 429', JSON.stringify({ calls: o.calls, gaveUp: o.r.gaveUp }));
+  check(o.calls === RATE_LIMIT_MAX_ATTEMPTS && o.r.value === 429 && !!o.r.gaveUp, 'Q7 a create that never clears is submitted at most 8 times, then fails with its 429', JSON.stringify({ calls: o.calls, gaveUp: o.r.gaveUp }));
 
   o = await run('read', 10_000, {}, { retryAfter: '2' });
   check(o.r.value === 200 && o.s.waits.length > 1 && o.s.waits.every((w) => w >= 2000 && w < 2500), 'Q8 Retry-After wins over the ladder (a 10 s window with Retry-After 2 clears after 2 s waits, not the 3/5/8 s rungs)', JSON.stringify({ waits: o.s.waits, value: o.r.value }));
@@ -522,9 +529,9 @@ async function partQ(): Promise<void> {
   o = await run('read', null, {}, { status: 503 });
   check(o.r.attempts === MAX_ATTEMPTS && o.waited < 15_000, 'Q10 a 503 keeps the 4 attempts and the backoff table (the ladder is for 429 only)', JSON.stringify({ attempts: o.r.attempts, waited: secs(o.waited) }));
   o = await run('read', null);
-  check(o.r.attempts === RATE_LIMIT_MAX_ATTEMPTS && o.waited <= 67_000 && !!o.r.gaveUp, 'Q11 a read whose 429 never clears stops after the 7th attempt, at most 67 s waited', JSON.stringify({ attempts: o.r.attempts, waited: secs(o.waited) }));
-  o = await run('read', null, {}, { budgetUsedMs: 60_000 });
-  check(/test budget used up/.test(o.r.gaveUp ?? '') && o.waited <= 30_000, 'Q12 the per-test wait budget (90 s, 60 s already used) cuts the ladder after at most 30 s more', JSON.stringify({ waited: secs(o.waited), gaveUp: o.r.gaveUp }));
+  check(o.r.attempts === RATE_LIMIT_MAX_ATTEMPTS && o.waited <= 84_000 && !!o.r.gaveUp, 'Q11 a read whose 429 never clears stops after the 8th attempt, at most 84 s waited', JSON.stringify({ attempts: o.r.attempts, waited: secs(o.waited) }));
+  o = await run('read', null, {}, { budgetUsedMs: 70_000 });
+  check(/test budget used up/.test(o.r.gaveUp ?? '') && o.waited <= 30_000, 'Q12 the per-test wait budget (100 s, 70 s already used) cuts the ladder after at most 30 s more', JSON.stringify({ waited: secs(o.waited), gaveUp: o.r.gaveUp }));
   o = await run('read', null, {}, { remainingMs: 70_000 });
   check(/not enough test time left/.test(o.r.gaveUp ?? '') && 70_000 - o.elapsed >= 20_000, 'Q13 no wait starts that would leave less than 20 s of the test\'s own timeout', JSON.stringify({ elapsed: secs(o.elapsed), gaveUp: o.r.gaveUp }));
   o = await run('read', null, { maxAttempts: 1 });
@@ -534,6 +541,43 @@ async function partQ(): Promise<void> {
   let flip = 0;
   o = await run('read', null, { random: () => [0, 0.999][flip++ % 2] });
   check(o.s.waits.length === RATE_LIMIT_LADDER_MS.length && o.s.waits.every((w, i) => w >= lo[i] && w <= hi[i] + 1), 'Q15 every pause is its rung of the ladder +-15%', JSON.stringify({ waits: o.s.waits }));
+  // Q16/Q17 (run #273, shard 3: the has-duplicates ladder waited 57 s and gave up at about 59 s, the window lasted until about 62 s)
+  const OLD_LADDER = [3_000, 5_000, 8_000, 12_000, 15_000, 15_000];
+  o = await run('read', 62_000, { maxAttempts: OLD_LADDER.length + 1, rateLimitLadderMs: OLD_LADDER, maxAttemptsOn429: OLD_LADDER.length + 1 });
+  check(o.r.value === 429 && !!o.r.gaveUp && o.waited <= 67_000, 'Q16 mutation: the previous 58 s ladder gives up at about 59 s on a window that lasts 62 s (what run #273 showed)', JSON.stringify({ attempts: o.r.attempts, elapsed: secs(o.elapsed), waited: secs(o.waited) }));
+  o = await run('read', 62_000);
+  check(o.r.value === 200 && !o.r.gaveUp && o.elapsed >= 62_000 && o.waited <= 84_000, 'Q17 the 73 s ladder clears the same 62 s window', JSON.stringify({ attempts: o.r.attempts, elapsed: secs(o.elapsed), waited: secs(o.waited) }));
+}
+
+// ── Part M: the one 400 a lookup GET may repeat (ADR 0014 exception, run #273 deals.rbac:593) ────────────────────────────────────────────────
+async function partM(): Promise<void> {
+  const PREMATURE = JSON.stringify({ code: PREMATURE_CLOSE_CODE, message: PREMATURE_CLOSE_MESSAGE, fieldErrors: null });
+  const lookupAnswers = (list: Array<'premature' | 'other' | 200>) => async (): Promise<{ value: number; outcome: { status: number; body?: string } }> => {
+    const a = list.shift() ?? 200;
+    if (a === 200) return { value: 200, outcome: { status: 200 } };
+    return { value: 400, outcome: { status: 400, body: a === 'premature' ? PREMATURE : JSON.stringify({ code: '000001', message: 'Bad request' }) } };
+  };
+  check(kindOf('GET', '/companies/lookup?q=name:x') === 'lookup' && kindOf('GET', '/search/lead/lookup-with-fields?field=phoneNumbers') === 'lookup' && kindOf('GET', '/users/lookup') === 'lookup', 'M1 a GET that ends in /lookup or /lookup-with-fields is a lookup');
+  check(kindOf('GET', '/leads/has-duplicates') === 'read' && kindOf('POST', '/companies/lookup') === 'read' && kindOf('PUT', '/companies/lookup') === 'write' && !isLookupGet('POST', '/companies/lookup'), 'M1 a POST or PUT to the same path is not a lookup GET; other GETs stay reads');
+
+  let s = sim('lookup');
+  let r = await runWithRetry(s.deps, lookupAnswers(['premature', 200]));
+  check(r.value === 200 && r.attempts === 2 && s.waits.length === 1 && s.events.some((e) => e.type === 'transient') && s.events.some((e) => e.type === 'recovered'), 'M2 the exact 400 once, then 200: repeated once, counted as a transient and as a recovery', JSON.stringify({ r, w: s.waits }));
+  s = sim('lookup');
+  r = await runWithRetry(s.deps, lookupAnswers(['other', 200]));
+  check(r.value === 400 && r.attempts === 1 && s.waits.length === 0, 'M3 any other 400 (another code) is not retried');
+  s = sim('read');
+  r = await runWithRetry(s.deps, lookupAnswers(['premature', 200]));
+  check(r.value === 400 && r.attempts === 1 && s.waits.length === 0, 'M4 mutation: the same 400 on a call that is not a lookup GET (kind read: the old classification, or a POST search) is not retried');
+  for (const kind of ['create', 'write', 'login'] as const) {
+    s = sim(kind, { notWritten: async () => true });
+    r = await runWithRetry(s.deps, lookupAnswers(['premature', 200]));
+    check(r.value === 400 && r.attempts === 1, `M5 the same 400 on a ${kind} (POST create, PUT/DELETE, login) is never retried`);
+  }
+  s = sim('lookup');
+  r = await runWithRetry(s.deps, lookupAnswers(Array(10).fill('premature')));
+  check(r.value === 400 && r.attempts === MAX_ATTEMPTS && !!r.gaveUp && s.events.filter((e) => e.type === 'exhausted').length === 1, 'M6 endless premature closes stop after the attempt limit with the 400 returned (never guessed), counted once as exhausted', JSON.stringify({ attempts: r.attempts, gaveUp: r.gaveUp }));
+  check(isPrematureCloseOutcome({ status: 400, body: PREMATURE }) && !isPrematureCloseOutcome({ status: 400, body: JSON.stringify({ code: PREMATURE_CLOSE_CODE, message: 'Connection prematurely closed' }) }) && !isPrematureCloseOutcome({ status: 500, body: PREMATURE }) && !isPrematureCloseOutcome({ status: 400 }) && !isPrematureCloseOutcome({ status: 400, body: 'not json' }), 'M7 the exception is exact: code AND message AND status 400 (a different message, a 500, no body or a non-JSON body are not it)');
 }
 
 async function main(): Promise<void> {
@@ -542,6 +586,7 @@ async function main(): Promise<void> {
   await partC();
   await partP();
   await partQ();
+  await partM();
   process.stdout.write(`\n${total - failed}/${total} checks passed\n`);
   process.exit(failed === 0 ? 0 : 1);
 }
