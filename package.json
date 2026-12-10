@@ -70,7 +70,7 @@
     "check:list-preference-lock": "ts-node scripts/check-list-preference-lock.ts",
     "check:pressure": "ts-node scripts/check-pressure.ts",
     "generate:file-durations": "ts-node scripts/generate-file-durations.ts",
-    "check:ui-resilience": "ts-node scripts/check-ui-resilience.ts",
+    "check:ui-resilience": "ts-node -r tsconfig-paths/register scripts/check-ui-resilience.ts",
     "check:selective-escalation": "ts-node scripts/check-selective-escalation.ts",
     "reset:field-config": "ts-node scripts/reset-field-config.ts",
     "format": "prettier --write .",

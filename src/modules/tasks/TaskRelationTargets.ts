@@ -51,7 +51,7 @@ export async function ensureTaskRelationTargetsForRole(browser: Browser, role: '
     const page = await context.newPage();
     registerPageForRecovery(page, role, authManager);
     await page.goto(`${config.appUrl.replace(/\/+$/, '')}/sales/home`, { waitUntil: 'domcontentloaded' });
-    await getTaskRelationTargets(page);
+    await getTaskRelationTargets(page, { fromFixture: true });
     readyRoles.add(role);
   } finally {
     await context.close();
@@ -61,7 +61,23 @@ export async function ensureTaskRelationTargetsForRole(browser: Browser, role: '
 // (the creation's own pages use DealsPage/MeetingsPage), which would wait on itself forever
 const building = new Set<number>();
 
-export async function getTaskRelationTargets(page: Page): Promise<TaskRelationTargets> {
+/**
+ * The line logged when a set is about to be built: a WARN only when it is built from inside a test (a page object asked for it: the 75-160 s are then
+ * inside that test's time budget); an INFO when the fixture builds it before the test clock starts (the fixture path was warning too, sandbox proof of
+ * 2026-12-10, which made the warning say the opposite of what was happening).
+ */
+export function relationTargetsBuildNotice(userId: number, fromFixture: boolean): { level: 'warn' | 'info'; text: string } {
+  return fromFixture
+    ? { level: 'info', text: `Building the task relation targets for user ${userId} in the fixture, before the test clock starts (75-160 s)` }
+    : {
+        level: 'warn',
+        text:
+          `Task relation targets for user ${userId} are being built INSIDE this test's time budget (75-160 s): a spec that needs them should declare ` +
+          "test.use({ relationTargetRoles: ['admin', 'restricted'] }) so a fixture builds them before the test clock starts",
+      };
+}
+
+export async function getTaskRelationTargets(page: Page, opts: { fromFixture?: boolean } = {}): Promise<TaskRelationTargets> {
   const api = await LeadApi.forPage(page);
   try {
     const userId = await api.getMyUserId();
@@ -72,10 +88,9 @@ export async function getTaskRelationTargets(page: Page): Promise<TaskRelationTa
     }
     let pending = targetsByUser.get(userId);
     if (!pending) {
-      logger.warn(
-        `Task relation targets for user ${userId} are being built INSIDE this test's time budget (75-160 s): a spec that needs them should declare ` +
-          "test.use({ relationTargetRoles: ['admin', 'restricted'] }) so a fixture builds them before the test clock starts"
-      );
+      const notice = relationTargetsBuildNotice(userId, opts.fromFixture === true);
+      if (notice.level === 'warn') logger.warn(notice.text);
+      else logger.info(notice.text);
       pending = createTargets(page, api, userId);
       targetsByUser.set(userId, pending);
       pending.catch(() => targetsByUser.delete(userId));
