@@ -141,6 +141,11 @@ export class RetryLedger {
     this.testRemainingMs = remainingMs;
   }
 
+  /** Milliseconds left of the running test's own timeout; Infinity when no test clock was given (scripts, globalSetup). */
+  timeLeftMs(): number {
+    return this.testRemainingMs ? this.testRemainingMs() : Number.POSITIVE_INFINITY;
+  }
+
   /** Why a wait of `waitMs` may not start, or null when it may. */
   refuse(waitMs: number): string | null {
     if (this.runRetries >= this.limits.runRetryCap) return `run budget used up (${this.limits.runRetryCap} retries in this process)`;

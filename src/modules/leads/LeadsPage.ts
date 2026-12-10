@@ -1294,28 +1294,15 @@ export class LeadsPage extends BasePage {
   // the real error on final exhaustion — never silently swallowed.
   async clickAddLead(): Promise<void> {
     logger.info('Clicking Add Lead');
-    const maxAttempts = 3;
-
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      await this.click(this.addButton(), 'add lead button');
-
-      try {
-        await this.withSessionExpiryRecovery(() =>
-          expect(this.firstNameInput()).toBeVisible({
-            timeout: 10000,
-          })
-        );
-        logger.success('Lead form opened');
-        return;
-      } catch (error) {
-        if (attempt === maxAttempts) throw error;
-        logger.warn(
-          `Add Lead modal did not finish rendering within 10s (attempt ${attempt}/${maxAttempts}) — ` +
-            'closing and retrying'
-        );
-        await this.closeModalIfOpen();
-      }
-    }
+    // Bounded close-and-reopen and the 429 ladder: BasePage.openFormWithRecovery (the same loop as Contacts, run #272).
+    await this.openFormWithRecovery({
+      description: 'Add Lead',
+      firstInput: this.firstNameInput(),
+      isShellOpen: () => this.editModal().isVisible(),
+      clickOpen: () => this.click(this.addButton(), 'add lead button'),
+      closeShell: () => this.closeModalIfOpen(),
+      waitMs: 10000,
+    });
   }
 
   // ──────────────────────────────────────────────────────────

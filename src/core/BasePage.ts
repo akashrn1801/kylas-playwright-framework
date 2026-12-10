@@ -18,7 +18,8 @@ import { safeWaitForURL } from '../utils/navigation';
 import { ErrorCollector } from '../error-collector/ErrorCollector';
 import { SENSITIVE_FIELD_PATTERN } from '../utils/sensitiveFieldPattern';
 import { describeRequestAge } from '../utils/requestAge';
-import { adaptiveTimeout } from '../utils/pressure';
+import { adaptiveTimeout, adaptiveWait, retryTransient, testTimeRoomMs } from '../utils/pressure';
+import { describeRepeats } from '../utils/transientPolicy';
 import { trackFailedWrites, recentFailedWrite, recentFailedRead, recentFailedReads, unansweredCalls } from '../utils/failedWriteTracker';
 import { trackPageErrors, pageErrorSignal } from '../utils/pageErrorTracker';
 
@@ -823,6 +824,101 @@ export class BasePage {
     );
   }
 
+  // WHY (sandbox run #272, notes.spec.ts:82 NT3): the Tasks tab's list call answered in 14.9 s (server wait 5.3 s, body 9.6 s for 376 bytes) and the meetings one in 12.9 s,
+  // while the skeleton wait was a fixed 15 s, so it ended just before the answer. The wait now (1) stretches like the entity GET's bound (adaptiveWait: up to
+  // `capMs` while this worker's recent calls were slow, never into the last 20 s of the test), and (2) when the base wait ends with the skeleton still up AND a
+  // matching API call is still in flight (sent, not finished: `inFlight`), keeps waiting for it up to the same cap. A skeleton with nothing in flight fails
+  // at the base wait, as before; the assertion is the same `toHaveCount(0)` and the failure is the original one.
+  protected async waitForListLoaded(
+    skeleton: Locator,
+    description: string,
+    opts: { baseMs?: number; capMs?: number; inFlight?: RegExp } = {}
+  ): Promise<void> {
+    const baseMs = opts.baseMs ?? 15000;
+    const capMs = opts.capMs ?? 30000;
+    const inFlight = opts.inFlight ?? /./;
+    const startedAt = Date.now();
+    const first = adaptiveWait(baseMs, capMs);
+    try {
+      await expect(skeleton, description).toHaveCount(0, { timeout: first });
+      return;
+    } catch (error) {
+      const ceiling = Math.max(first, Math.min(capMs, testTimeRoomMs()));
+      const left = ceiling - (Date.now() - startedAt);
+      const pending = unansweredCalls(this.page, 0).filter((c) => inFlight.test(c.label));
+      if (left < 1000 || pending.length === 0) throw error;
+      logger.info(`${description}: still loading after ${Math.round((Date.now() - startedAt) / 1000)}s with ${pending.length} call(s) in flight (${pending.map((c) => c.label).slice(0, 3).join(', ')}) — waiting up to ${Math.round(left / 1000)}s more`);
+      await expect(skeleton, description).toHaveCount(0, { timeout: left });
+    }
+  }
+
+  // WHY (sandbox run #272, contacts.spec.ts:244 and contactFieldLimits.rbac.spec.ts:925): the Add Contact form's own reads (`GET /v1/layouts/contact/create`,
+  // `score-rules/fields`, `tenants/usage`) all answered 429, the modal opened EMPTY, and the three bounded attempts did nothing: the old loop re-clicked
+  // only when the modal was not open, so an empty modal was waited on for 3 x 10 s and never rebuilt. Now: attempt 1 clicks only when no modal is open (so
+  // an open, filled form is never touched: its first input is visible and the method returns at once); each later attempt closes the input-less shell
+  // (nothing was typed, so nothing is lost) and clicks Add again. When that still shows no input and a page read answered 429 (not answered 2xx since),
+  // the reopening continues on the shared 429 ladder (3/5/8/12/15/15 s, per-test budget and time reserve, counted as layer "page") and ends in a named
+  // failure. Without 429 evidence it ends exactly as before: the caller's loud expect on the first input.
+  protected async openFormWithRecovery(o: {
+    description: string;
+    firstInput: Locator;
+    isShellOpen: () => Promise<boolean>;
+    clickOpen: () => Promise<void>;
+    closeShell: () => Promise<void>;
+    waitMs?: number;
+  }): Promise<void> {
+    const waitMs = o.waitMs ?? config.timeouts.expect;
+    const inputShown = (): Promise<boolean> =>
+      this.withSessionExpiryRecovery(() => expect(o.firstInput).toBeVisible({ timeout: waitMs })).then(
+        () => true,
+        () => false
+      );
+    const reopen = async (): Promise<void> => {
+      if (await o.isShellOpen().catch(() => false)) {
+        logger.info(`${o.description} form: its first field is not rendered — closing the empty form and opening it again`);
+        await o.closeShell();
+      }
+      await o.clickOpen();
+    };
+    const rateLimited = (): boolean => recentFailedReads(this.page, 180000).some((r) => /-> 429$/.test(r.summary));
+    const maxAttempts = 3;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      if (attempt === 1) {
+        if (!(await o.isShellOpen().catch(() => false))) await o.clickOpen();
+      } else {
+        await reopen();
+      }
+      if (await inputShown()) {
+        logger.success(`${o.description} form opened`);
+        return;
+      }
+      logger.info(`"${o.description}" form did not open (attempt ${attempt}/${maxAttempts})`);
+    }
+    if (rateLimited()) {
+      const result = await retryTransient<boolean>(
+        'page',
+        `open the ${o.description} form`,
+        'read',
+        async () => {
+          await reopen();
+          const shown = await inputShown();
+          return { value: shown, outcome: { status: shown ? 200 : rateLimited() ? 429 : 200 } };
+        }
+      );
+      if (result.value) {
+        logger.success(`${o.description} form opened after ${result.attempts} reopening(s) on the 429 ladder`);
+        return;
+      }
+      if (result.gaveUp) {
+        throw new Error(
+          `The ${o.description} form never rendered its first field: a page read answered 429 and reopening the form${describeRepeats(result.attempts, result.waitedMs, result.gaveUp)} did not help ${await this.describeStallCauses()}`.trim()
+        );
+      }
+    }
+    await this.withSessionExpiryRecovery(() => expect(o.firstInput).toBeVisible({ timeout: waitMs }));
+    logger.success(`${o.description} form opened`);
+  }
+
   /**
    * Waits for `locator` to be visible for up to `timeout` (default: the navigation timeout, as the plain waitFor it
    * replaces), but gives up early with the real reason when the control can never appear: the page shows the rate-limit
@@ -1254,27 +1350,53 @@ export class BasePage {
   // Caller must ensure the options are already visible. `maxOptions` caps the
   // random range (for the existing `Math.min(count, 5)` call sites); `force`
   // passes through to the click. Returns the selected option's trimmed text.
+  // WHY `reopen` (sandbox run #272, call-logs.spec.ts:756): the menu was re-rendered shut by slow answers while attempt 1 waited for its option,
+  // and every re-roll then waited 15 s for an option of a CLOSED menu (3 x 15 s, then "failed to select any of 5 options"). With `reopen` each attempt
+  // first asks whether the menu is open (`isOpen`) and opens it (`open`) only when it is not, so an open menu is never toggled shut; the options are
+  // then counted again for that attempt. Without `reopen` nothing changes. `actionTimeoutMs` bounds the read and the click (15000 by default).
   protected async selectRandomOptionWithRetry(
     options: Locator,
     description: string,
-    opts: { maxOptions?: number; force?: boolean } = {}
+    opts: {
+      maxOptions?: number;
+      force?: boolean;
+      reopen?: { isOpen: () => Promise<boolean>; open: () => Promise<void> };
+      actionTimeoutMs?: number;
+    } = {}
   ): Promise<string> {
+    const actionTimeout = opts.actionTimeoutMs ?? 15000;
     const total = await options.count();
     if (total === 0) {
       throw new Error(`${description}: no options available to select`);
     }
-    const range = opts.maxOptions ? Math.min(total, opts.maxOptions) : total;
+    let range = opts.maxOptions ? Math.min(total, opts.maxOptions) : total;
     let selectedText = 'unknown';
     let selectedIndex = -1;
     let done = false;
     let lastError: unknown;
     for (let attempt = 1; attempt <= 3 && !done; attempt++) {
+      if (opts.reopen) {
+        try {
+          if (!(await opts.reopen.isOpen())) {
+            logger.info(`${description}: the menu is closed (attempt ${attempt}/3) — opening it again`);
+            await opts.reopen.open();
+            await options.first().waitFor({ state: 'visible', timeout: Math.min(actionTimeout, 5000) });
+          }
+          const now = await options.count();
+          if (now === 0) throw new Error('the menu shows no options after it was opened');
+          range = opts.maxOptions ? Math.min(now, opts.maxOptions) : now;
+        } catch (error) {
+          lastError = error;
+          logger.info(`${description}: could not get the menu open (attempt ${attempt}/3): ${String(error)}`);
+          continue;
+        }
+      }
       const idx = Math.floor(Math.random() * range);
       const option = options.nth(idx);
       logger.info(`${description}: attempting index ${idx} of ${total} (attempt ${attempt}/3)`);
       try {
-        selectedText = (await option.textContent({ timeout: 15000 }))?.trim() ?? 'unknown';
-        await option.click({ timeout: 15000, force: opts.force ?? false });
+        selectedText = (await option.textContent({ timeout: actionTimeout }))?.trim() ?? 'unknown';
+        await option.click({ timeout: actionTimeout, force: opts.force ?? false });
         selectedIndex = idx;
         done = true;
       } catch (error) {
@@ -1848,9 +1970,10 @@ export class BasePage {
     // skeleton rows remain. Selecting the tab is idempotent: it is clicked only when it is not already pressed.
     const waitForSettled = (): Promise<void> =>
       this.withSessionExpiryRecovery(async () => {
-        await expect(tabs, `Notes panel should show its tabs (own tab "${ownTab}")`).toBeVisible({ timeout: 15000 });
+        // NT3 (run #272): the panel's own calls took 13-15 s on a loaded backend, so these waits stretch like the skeleton wait below
+        await expect(tabs, `Notes panel should show its tabs (own tab "${ownTab}")`).toBeVisible({ timeout: adaptiveWait(15000, 30000) });
         await expect(card.locator('.notes-chip:disabled'), 'Notes panel tabs should be enabled (the panel has finished loading)').toHaveCount(0, {
-          timeout: 15000,
+          timeout: adaptiveWait(15000, 30000),
         });
         if ((await ownTabButton.getAttribute('aria-pressed', { timeout: config.timeouts.expect })) !== 'true') {
           await ownTabButton.click({ timeout: config.timeouts.expect });
@@ -1858,10 +1981,11 @@ export class BasePage {
         await expect(ownTabButton, `The Notes tab "${ownTab}" should be the selected one`).toHaveAttribute('aria-pressed', 'true', {
           timeout: config.timeouts.expect,
         });
-        await expect(
+        await this.waitForListLoaded(
           card.locator('.note-skeleton__item'),
-          'Notes panel should finish loading (no skeleton placeholder rows) before its note count is read'
-        ).toHaveCount(0, { timeout: 15000 });
+          'Notes panel should finish loading (no skeleton placeholder rows) before its note count is read',
+          { inFlight: /\/notes\// }
+        );
       });
     // Deletes the first listed note through the row's own trash button and its inline "Delete this note?" prompt.
     const deleteFirstNote = async (): Promise<void> => {

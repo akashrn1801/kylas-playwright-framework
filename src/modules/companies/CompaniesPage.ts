@@ -520,29 +520,14 @@ export class CompaniesPage extends BasePage {
     // RBAC suites), the loop exits after one attempt with identical behavior.
     // The modal-open guard ensures a re-attempt can never click the list's Add
     // button through an already-open modal's backdrop.
-    const maxAttempts = 3;
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      if (!(await this.editModal().isVisible().catch(() => false))) {
-        await this.click(this.addButton(), 'add company button');
-      }
-      const opened = await this.nameInput()
-        .waitFor({ state: 'visible', timeout: config.timeouts.expect })
-        .then(() => true)
-        .catch(() => false);
-      if (opened) {
-        logger.success('Company form opened');
-        return;
-      }
-      logger.info(
-        `"Add Company" modal did not open (attempt ${attempt}/${maxAttempts}) — re-clicking`
-      );
-    }
-
-    // Never opened after all attempts — surface the original loud, actionable failure.
-    await this.withSessionExpiryRecovery(() =>
-      expect(this.nameInput()).toBeVisible({ timeout: config.timeouts.expect })
-    );
-    logger.success('Company form opened');
+    // Bounded reopening and the 429 ladder: BasePage.openFormWithRecovery (the same loop as Contacts, run #272).
+    await this.openFormWithRecovery({
+      description: 'Add Company',
+      firstInput: this.nameInput(),
+      isShellOpen: () => this.editModal().isVisible(),
+      clickOpen: () => this.click(this.addButton(), 'add company button'),
+      closeShell: () => this.closeModalIfOpen(),
+    });
   }
 
   // ──────────────────────────────────────────────────────────
