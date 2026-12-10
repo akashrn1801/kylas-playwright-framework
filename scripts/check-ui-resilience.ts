@@ -4,6 +4,7 @@
  *   U4-U7  a block with 0 elements: the failure names the failed or unanswered calls; a healthy page's failure is left exactly as it was
  *   L1-L6  the Company live search behind a lookup GET that answers the premature-close 400 (ADR 0014 exception; run #273, deals.rbac:593)
  *   N1-N5  the Notes panel's tab and chip waits extend while a notes or tenants/usage call is still in flight (run #273, deals.rbac:565)
+ *   K1-K6  the shortcuts intro open: start-up 429 + Forbidden page recovered on the module's ladder, bounded failure by name, healthy open untouched (run #273, KS11a)
  *   T1-T4  a wait that starts on the sign-in page recovers the session at once instead of waiting 16 s there (run #273, deals.rbac:212)
  *   S1-S3  an entity GET answered before the wait was armed is not lost (run #273, deals.rbac:1107: 15 s and a reload)
  *   Y1-Y6  the Leads list cached on the board (Kanban) view: the cached preference is cleared and the page reloaded on the page ladder, never a write (runs #271/#272)
@@ -23,6 +24,9 @@ import { chromium, Locator, Page, expect } from '@playwright/test';
 import { BasePage } from '../src/core/BasePage';
 import { describeStableReadings, floorToReportMinute, readReportAgainstStableApi } from '../src/modules/reports/ReportsPage';
 import { AuthManager, RATE_LIMIT_PAGE, registerPageForRecovery } from '../src/auth/authManager';
+import { INTRO_USER_WAIT, ShortcutsPage } from '../src/modules/shortcuts/ShortcutsPage';
+import { forgetTestRateLimitBudget } from '../src/modules/shortcuts/ShortcutsApi';
+import { config } from '../config/config';
 import { retryClock, retryLedger, latencyWindow } from '../src/utils/pressure';
 import { ErrorCollector } from '../src/error-collector/ErrorCollector';
 
@@ -108,6 +112,7 @@ class Probe extends BasePage {
 let limitedLoads = 0; // how many of the next /list loads get a 429 from /v1/items
 let itemsStatus = 200;
 let hangPath = false;
+const ks = { remaining429: 0, loadIs429: false, loads: 0, usersMe: 'ok' as 'ok' | '401', usersMeDelayMs: 0 }; // the fake shortcuts start-up
 const lookupModes: string[] = []; // what the next /v1/companies/lookup answers: 'ok' | 'premature' | 'other400'
 const lookupCalls: string[] = []; // the methods of the lookups the fake app got
 const prefState = { kanbanFor: 0, hits: 0, writes: 0, loads: 0 }; // /leads: the next `kanbanFor` preference reads answer Kanban
@@ -215,6 +220,35 @@ const server = http.createServer((req, res) => {
       res.writeHead(status, { 'content-type': 'application/json' });
       res.end('{}');
     }, ms);
+    return;
+  }
+  if (url === '/ks') {
+    ks.loads += 1;
+    ks.loadIs429 = ks.remaining429 > 0;
+    if (ks.loadIs429) ks.remaining429 -= 1;
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end(`<!doctype html><body><div id="app">Loading</div><script>
+      Promise.all([fetch('/v1/entities/label'), fetch('/v1/users/me/settings'), fetch('/v1/users/me/permissions')]).then(async (rs) => {
+        if (rs.some((r) => r.status === 429)) { document.body.innerHTML = '<h1>Forbidden</h1><a>Home</a>'; return; }
+        const me = await fetch('/v1/users/me');
+        if (!me.ok) return;
+        setTimeout(() => document.body.insertAdjacentHTML('beforeend', '<div role="dialog" class="shortcuts-intro">intro</div>'), 300);
+      });
+    </script></body>`);
+    return;
+  }
+  if (url === '/v1/entities/label' || url === '/v1/users/me/settings' || url === '/v1/users/me/permissions' || url === '/v1/users/me') {
+    const isMe = url === '/v1/users/me';
+    setTimeout(() => {
+      if (ks.loadIs429) {
+        res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '1' });
+      } else if (isMe && ks.usersMe === '401') {
+        res.writeHead(401, { 'content-type': 'application/json' });
+      } else {
+        res.writeHead(200, { 'content-type': 'application/json' });
+      }
+      res.end('{}');
+    }, isMe ? ks.usersMeDelayMs : 0);
     return;
   }
   if (url === '/typeahead') {
@@ -515,6 +549,100 @@ async function main(): Promise<void> {
       r = await run(probe, page);
       check(!r.ok && r.seconds >= 4.2 && r.seconds < 5.6, 'N5 a call that never answers is waited for only up to the cap (4.5 s here, 30 s in the suite)', JSON.stringify({ ...r, message: r.message.slice(0, 80) }));
       await page.context().close();
+    }
+
+    // K1-K6: the shortcuts intro open (sandbox #273, KS11a: three start-up calls 429, the app showed Forbidden, users/me never sent, a 120 s wait). Waits scaled: 1.5 s base, 3 s cap; Retry-After 1 s.
+    {
+      const realApp = config.appUrl;
+      const realApi = config.apiBaseUrl;
+      const savedWait = { ...INTRO_USER_WAIT };
+      config.appUrl = base;
+      config.apiBaseUrl = base;
+      INTRO_USER_WAIT.baseMs = 1500;
+      INTRO_USER_WAIT.capMs = 3000;
+      const openIntro = async (remaining429: number, usersMe: 'ok' | '401' = 'ok', delay = 0): Promise<{ page: Page; sp: ShortcutsPage }> => {
+        forgetTestRateLimitBudget();
+        ks.remaining429 = remaining429;
+        ks.loads = 0;
+        ks.usersMe = usersMe;
+        ks.usersMeDelayMs = delay;
+        const page = await (await browser.newContext()).newPage();
+        const sp = new ShortcutsPage(page);
+        await sp.openWithoutDismissal('/ks');
+        return { page, sp };
+      };
+      try {
+        // K1: the first load is a start-up 429 burst and Forbidden; the reload is fine and the intro opens
+        let { page, sp } = await openIntro(1);
+        let message = '';
+        let t0 = Date.now();
+        try {
+          await sp.expectIntroOpen();
+        } catch (error) {
+          message = String(error);
+        }
+        check(message === '' && ks.loads === 2 && (await page.locator('[role="dialog"].shortcuts-intro').isVisible()), 'K1 three start-up calls answer 429 and the page shows Forbidden: one reload (after the 1 s Retry-After) and the intro opens', JSON.stringify({ message: message.slice(0, 200), loads: ks.loads, ms: Date.now() - t0 }));
+        await page.context().close();
+        // K2: it never recovers: a named failure inside the bound, nowhere near 120 s
+        ({ page, sp } = await openIntro(99));
+        message = '';
+        t0 = Date.now();
+        try {
+          await sp.expectIntroOpen();
+        } catch (error) {
+          message = String(error);
+        }
+        const took = Date.now() - t0;
+        check(/The app's start-up calls answered 429 and the page showed Forbidden after 5 reloads/.test(message) && /\/v1\/users\/me\/permissions 429/.test(message) && /\[page calls: failed reads: GET \/v1\/\S+ -> 429/.test(message) && ks.loads === 6 && took < 40000, 'K2 a page that never recovers fails by name after 5 reloads, with the 429 endpoints and the page calls, inside the bound', JSON.stringify({ message: message.slice(0, 420), loads: ks.loads, ms: took }));
+        await page.context().close();
+        // K3: a healthy open is untouched
+        ({ page, sp } = await openIntro(0));
+        t0 = Date.now();
+        await sp.expectIntroOpen();
+        check(ks.loads === 1 && (await page.locator('[role="dialog"].shortcuts-intro').isVisible()) && Date.now() - t0 < 4000, 'K3 a healthy open is untouched: one load, no reload, no wait', JSON.stringify({ loads: ks.loads, ms: Date.now() - t0 }));
+        await page.context().close();
+        // K4: mutation: the old open path (a plain wait for users/me OK) never finishes on the same page (3 s here stands for the 120 s)
+        ks.remaining429 = 99;
+        ks.loads = 0;
+        const oldPage = await (await browser.newContext()).newPage();
+        const oldWait = oldPage.waitForResponse((r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/v1/users/me' && r.ok(), { timeout: 3000 });
+        oldWait.catch(() => undefined);
+        await oldPage.goto(`${base}/ks`, { waitUntil: 'domcontentloaded' });
+        message = '';
+        try {
+          await oldWait;
+        } catch (error) {
+          message = String(error);
+        }
+        check(/Timeout 3000ms exceeded/.test(message) && ks.loads === 1, 'K4 mutation: the old open path (a plain wait for users/me OK, no Forbidden detection) hangs on the same page until its timeout, with no reload', message.slice(0, 100));
+        await oldPage.context().close();
+        // K5: users/me answered 401 (the start-up calls are fine): not a 429, no reload, the failure names it
+        ({ page, sp } = await openIntro(0, '401'));
+        message = '';
+        try {
+          await sp.expectIntroOpen();
+        } catch (error) {
+          message = String(error);
+        }
+        check(/GET \/v1\/users\/me was not answered OK on a Kylas host/.test(message) && !/answered 429/.test(message) && ks.loads === 1, 'K5 a users/me that answers 401 is not treated as a 429: one load, no reload, the original failure by name', JSON.stringify({ message: message.slice(0, 200), loads: ks.loads }));
+        await page.context().close();
+        // K6: users/me still in flight when the base wait ends (2.2 s against 1.5 s): the wait is extended while the call is in flight, no reload
+        ({ page, sp } = await openIntro(0, 'ok', 2200));
+        message = '';
+        try {
+          await sp.expectIntroOpen();
+        } catch (error) {
+          message = String(error);
+        }
+        check(message === '' && ks.loads === 1, 'K6 a users/me still in flight at the base wait is waited for (up to the cap), with no reload', JSON.stringify({ message: message.slice(0, 160), loads: ks.loads }));
+        await page.context().close();
+      } finally {
+        config.appUrl = realApp;
+        config.apiBaseUrl = realApi;
+        INTRO_USER_WAIT.baseMs = savedWait.baseMs;
+        INTRO_USER_WAIT.capMs = savedWait.capMs;
+        forgetTestRateLimitBudget();
+      }
     }
 
     // T1-T4: the app signed the user out just before the wait started (sandbox #273, deals.rbac:212: a 400 001002 at 08:43:15.207, the sign-in page at 08:43:15.83, the wait at 08:43:15.94)
