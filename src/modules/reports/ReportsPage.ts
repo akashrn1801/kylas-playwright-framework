@@ -1690,8 +1690,9 @@ export class ReportsPage extends BasePage {
     // — the fuzzy backend search can return unrelated rows for a name that
     // was genuinely never created, which a bare "row count is 0" check
     // would wrongly fail on.
-    const count = await this.reportRowByName(name).count();
-    expect(count, `Expected "${name}" to NOT appear in the Reports list, but found ${count} matching row(s)`).toBe(0);
+    await this.withSessionExpiryRecovery(() =>
+      expect(this.reportRowByName(name), `Expected "${name}" to NOT appear in the Reports list`).toHaveCount(0)
+    );
   }
 
   // WHY a direct API call to confirm the real 404, not just the frontend's
@@ -2271,8 +2272,9 @@ export class ReportsPage extends BasePage {
   }
 
   async assertTableModeDrillThroughLinksPresent(): Promise<void> {
-    const count = await this.tableModeDrillThroughLinks().count();
-    expect(count, 'Expected at least one Table-mode drill-through link').toBeGreaterThan(0);
+    await this.withSessionExpiryRecovery(() =>
+      expect(this.tableModeDrillThroughLinks(), 'Expected at least one Table-mode drill-through link').not.toHaveCount(0)
+    );
   }
 
   async assertNoTableModeDrillThroughLinks(): Promise<void> {

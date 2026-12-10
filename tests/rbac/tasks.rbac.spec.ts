@@ -398,10 +398,10 @@ test.describe('Tasks RBAC', () => {
 
     await tasksPage.toggleHideEmptyFields();
 
-    expect(
-      await restrictedPage.getByText('Description', { exact: true }).count(),
+    await expect(
+      restrictedPage.getByText('Description', { exact: true }),
       'Description field label should disappear (one fewer occurrence) after the Hide Empty Fields toggle'
-    ).toBe(descriptionBaseline - 1);
+    ).toHaveCount(descriptionBaseline - 1);
 
     await tasksPage.assertTabVisible('Other Details');
     const otherDetailsTab = restrictedPage
@@ -430,14 +430,10 @@ test.describe('Tasks RBAC', () => {
     const descriptionBaseline = await restrictedPage.getByText('Description', { exact: true }).count();
 
     await tasksPage.toggleHideEmptyFields();
-    expect(await restrictedPage.getByText('Description', { exact: true }).count()).toBe(
-      descriptionBaseline - 1
-    );
+    await expect(restrictedPage.getByText('Description', { exact: true })).toHaveCount(descriptionBaseline - 1);
 
     await tasksPage.toggleHideEmptyFields();
-    expect(await restrictedPage.getByText('Description', { exact: true }).count()).toBe(
-      descriptionBaseline
-    );
+    await expect(restrictedPage.getByText('Description', { exact: true })).toHaveCount(descriptionBaseline);
 
     logger.success('TK26 passed');
   });
@@ -456,9 +452,7 @@ test.describe('Tasks RBAC', () => {
     const descriptionBaseline = await restrictedPage.getByText('Description', { exact: true }).count();
 
     await tasksPage.toggleHideEmptyFields();
-    expect(await restrictedPage.getByText('Description', { exact: true }).count()).toBe(
-      descriptionBaseline - 1
-    );
+    await expect(restrictedPage.getByText('Description', { exact: true })).toHaveCount(descriptionBaseline - 1);
 
     const newDescription = `Revealed description ${Date.now()}`;
     await tasksPage.clickEditButtonInDetailPanel();
@@ -483,9 +477,7 @@ test.describe('Tasks RBAC', () => {
       'Hide Empty Fields toggle should still be pressed after reloading'
     ).toHaveAttribute('aria-pressed', 'true', { timeout: config.timeouts.navigation });
 
-    expect(await restrictedPage.getByText('Description', { exact: true }).count()).toBe(
-      descriptionBaseline
-    );
+    await expect(restrictedPage.getByText('Description', { exact: true })).toHaveCount(descriptionBaseline);
     await expect(restrictedPage.getByText(newDescription)).toBeVisible({ timeout: 10000 });
 
     logger.success('TK27 passed');

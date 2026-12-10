@@ -452,6 +452,7 @@ test.describe('Deals RBAC', () => {
       await safeWaitForURL(restrictedPage, /deals\/details\//, config.timeouts.navigation);
       // Page loaded — verify edit button is NOT visible
       const editBtn = restrictedPage.locator('#edit-action-btn');
+      // poll-ok: reported, not changed (KI-99): this assertion sits in a try with a bare catch, so a failure here would be swallowed as "redirected"
       const editBtnVisible = await editBtn.isVisible();
       expect(editBtnVisible).toBe(false);
       logger.success('Edit button not visible for restricted user on admin deal — RBAC working');

@@ -625,11 +625,10 @@ test.describe('Meetings', () => {
 
     await meetingsPage.toggleHideEmptyFields();
 
-    const descriptionLabelCountAfter = await adminPage.getByText('Description', { exact: true }).count();
-    expect(
-      descriptionLabelCountAfter,
+    await expect(
+      adminPage.getByText('Description', { exact: true }),
       'Description field label presence must be unaffected by the Hide Empty Fields toggle'
-    ).toBe(descriptionLabelCountBefore);
+    ).toHaveCount(descriptionLabelCountBefore);
 
     logger.success('M26 passed');
   });

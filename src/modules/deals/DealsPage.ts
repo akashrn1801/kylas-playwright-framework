@@ -1244,8 +1244,7 @@ export class DealsPage extends BasePage {
     for (let i = 0; i < numberOfInstallments; i++) {
       const nameInput = this.partPaymentNameInput(i);
       await this.withSessionExpiryRecovery(() => expect(nameInput).toBeVisible({ timeout: 10000 }));
-      const defaultName = await nameInput.inputValue();
-      expect(defaultName).toBe(`Installment ${i + 1}`);
+      await this.withSessionExpiryRecovery(() => expect(nameInput).toHaveValue(`Installment ${i + 1}`));
       logger.success(`Installment ${i + 1} row present`);
     }
 
@@ -1425,9 +1424,8 @@ export class DealsPage extends BasePage {
       .first()
       .locator('.is-invalid__single-value');
     await firstPaymentStatusValue.waitFor({ state: 'visible', timeout: 10000 });
-    const statusText = await firstPaymentStatusValue.textContent();
-    expect(statusText?.trim()).toBe('Received');
-    logger.success(`First payment status verified: ${statusText}`);
+    await this.withSessionExpiryRecovery(() => expect(firstPaymentStatusValue).toHaveText('Received'));
+    logger.success('First payment status verified: Received');
   }
 
   // WHY: mirrors CompaniesPage.captureCompanyCreateOutcome()'s classification
@@ -1540,9 +1538,8 @@ export class DealsPage extends BasePage {
     // Assert first installment status is Received
     const firstPaymentStatus = this.page.locator('.part-payment-status').first();
     await firstPaymentStatus.waitFor({ state: 'visible', timeout: 10000 });
-    const statusText = (await firstPaymentStatus.textContent())?.trim() ?? '';
-    expect(statusText).toBe('Received');
-    logger.success(`First payment status: ${statusText}`);
+    await this.withSessionExpiryRecovery(() => expect(firstPaymentStatus).toHaveText('Received'));
+    logger.success('First payment status: Received');
 
     // Read all three summary values
     const actualTotalEl = this.page

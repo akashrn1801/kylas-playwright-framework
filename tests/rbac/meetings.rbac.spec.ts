@@ -452,13 +452,10 @@ test.describe('Meetings RBAC', () => {
 
     await meetingsPage.toggleHideEmptyFields();
 
-    const descriptionLabelCountAfter = await restrictedPage
-      .getByText('Description', { exact: true })
-      .count();
-    expect(
-      descriptionLabelCountAfter,
+    await expect(
+      restrictedPage.getByText('Description', { exact: true }),
       'Description field label presence must be unaffected by the Hide Empty Fields toggle'
-    ).toBe(descriptionLabelCountBefore);
+    ).toHaveCount(descriptionLabelCountBefore);
 
     logger.success('M30 passed');
   });

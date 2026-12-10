@@ -454,6 +454,90 @@ function checkNotesDomOutsideNotesPage(filePath: string): Violation[] {
   return violations;
 }
 
+// WHY (sandbox run #272, tasks.spec.ts:481): `expect(await locator.count()).toBe(n)` reads ONCE and compares, so it races whatever the app is
+// still rendering (Expected 2, Received 1 right after a toggle). The locator methods below do not retry; the matching web-first assertion does
+// (toHaveCount, toHaveText, toContainText, toHaveValue, toBeChecked, toBeVisible/toBeHidden, expect.poll). Flagged: `expect(await x.count())`
+// and the same for the other one-shot reads; and `const v = await x.count(); expect(v).toBe(n)` (exact comparator) or any one-shot read of text,
+// value or state kept in a variable and asserted in the NEXT statement. Not flagged: a count compared with toBeGreaterThan(...) after the code
+// waited for an element, and a read inside a `.catch(...)` fallback (the web-first assertion before it already waited). An intentional one-shot read
+// carries `// poll-ok: <reason>` on the line of the read or the line above it.
+const ONE_SHOT_READS = new Set([
+  'count', 'isVisible', 'isHidden', 'isChecked', 'isDisabled', 'isEnabled', 'isEditable', 'textContent', 'innerText', 'innerHTML', 'inputValue', 'getAttribute', 'allTextContents', 'allInnerTexts',
+]);
+const EXACT_COMPARATORS = new Set(['toBe', 'toEqual', 'toStrictEqual', 'toHaveLength']);
+
+function oneShotReadOf(expr: ts.Expression | undefined): string | null {
+  if (!expr || !ts.isAwaitExpression(expr) || !ts.isCallExpression(expr.expression)) return null;
+  const callee = expr.expression.expression;
+  return ts.isPropertyAccessExpression(callee) && ONE_SHOT_READS.has(callee.name.text) ? callee.name.text : null;
+}
+
+function insideCatchCallback(node: ts.Node): boolean {
+  for (let p: ts.Node | undefined = node.parent; p; p = p.parent) {
+    if (ts.isCallExpression(p) && ts.isPropertyAccessExpression(p.expression) && p.expression.name.text === 'catch') return true;
+  }
+  return false;
+}
+
+/** The comparator of an `expect(...).<not.>toX(...)` chain, or null when `call` is not one. */
+function comparatorOf(call: ts.CallExpression): string | null {
+  return ts.isPropertyAccessExpression(call.expression) ? call.expression.name.text : null;
+}
+
+function checkOneShotReadsBeforeAssertions(filePath: string): Violation[] {
+  const rel = toRepoRelative(filePath);
+  const text = fs.readFileSync(filePath, 'utf-8');
+  const lines = text.split('\n');
+  const sourceFile = ts.createSourceFile(filePath, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const violations: Violation[] = [];
+  const hint = 'assert with the web-first form that retries (expect(locator).toHaveCount / toHaveText / toContainText / toHaveValue / toBeChecked / toBeHidden, or expect.poll(() => ...)); a one-shot read races the app';
+  const marked = (node: ts.Node): boolean => /poll-ok:/.test(`${lines[lineOf(sourceFile, node) - 2] ?? ''}\n${lines[lineOf(sourceFile, node) - 1] ?? ''}`);
+  const isExpectCall = (n: ts.Node): n is ts.CallExpression => ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === 'expect';
+  const expectOfStatement = (stmt: ts.Statement): { call: ts.CallExpression; comparator: string | null } | null => {
+    let found: { call: ts.CallExpression; comparator: string | null } | null = null;
+    forEachDescendant(stmt, (n) => {
+      if (found || !ts.isCallExpression(n) || !ts.isPropertyAccessExpression(n.expression)) return;
+      const receiver = n.expression.expression;
+      const inner = ts.isPropertyAccessExpression(receiver) && receiver.name.text === 'not' ? receiver.expression : receiver;
+      if (isExpectCall(inner)) found = { call: inner, comparator: comparatorOf(n) };
+    });
+    return found;
+  };
+  forEachDescendant(sourceFile, (node) => {
+    if (insideCatchCallback(node)) return;
+    if (isExpectCall(node)) {
+      const read = oneShotReadOf(node.arguments[0]);
+      if (read && !marked(node)) {
+        violations.push({ rule: 'no-one-shot-read-in-assertion', file: rel, line: lineOf(sourceFile, node), message: `expect(await ....${read}()) reads once and compares — ${hint}` });
+      }
+      return;
+    }
+    if (!ts.isBlock(node) && !ts.isSourceFile(node) && !ts.isCaseClause(node)) return;
+    const statements = ts.isBlock(node) || ts.isSourceFile(node) ? node.statements : node.statements;
+    statements.forEach((stmt, i) => {
+      if (!ts.isVariableStatement(stmt)) return;
+      const next = statements[i + 1];
+      if (!next) return;
+      for (const decl of stmt.declarationList.declarations) {
+        const read = ts.isIdentifier(decl.name) ? oneShotReadOf(decl.initializer) : null;
+        if (!read || marked(decl) || !ts.isIdentifier(decl.name)) continue;
+        const assertion = expectOfStatement(next);
+        const arg = assertion?.call.arguments[0];
+        if (!assertion || !arg || !ts.isIdentifier(arg) || arg.text !== decl.name.text) continue;
+        const exact = assertion.comparator !== null && EXACT_COMPARATORS.has(assertion.comparator);
+        if (read === 'count' && !exact) continue;
+        violations.push({
+          rule: 'no-one-shot-read-in-assertion',
+          file: rel,
+          line: lineOf(sourceFile, decl),
+          message: `\`${decl.name.text}\` is read once with ${read}() and asserted on the next statement — ${hint}`,
+        });
+      }
+    });
+  });
+  return violations;
+}
+
 function loadSharedConfigDirs(): string[] {
   const raw = JSON.parse(fs.readFileSync(SHARED_CONFIG_SUITES_PATH, 'utf-8')) as Record<
     string,
@@ -481,6 +565,9 @@ function main(): void {
   }
   for (const file of findSourceFiles(TESTS_ROOT)) {
     allViolations.push(...checkNotesDomOutsideNotesPage(file));
+  }
+  for (const file of [...sourceFiles, ...findSourceFiles(TESTS_ROOT)]) {
+    allViolations.push(...checkOneShotReadsBeforeAssertions(file));
   }
 
   if (allViolations.length === 0) {
