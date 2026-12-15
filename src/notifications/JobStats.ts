@@ -30,10 +30,13 @@ export interface GitHubJobEntry {
   conclusion: string | null;
   startedAt: string | null;
   completedAt: string | null;
+  /** The job's own GitHub page (`html_url`); absent for older callers and fixtures. */
+  url?: string;
 }
 
 export interface JobTiming {
   name: string;
+  url?: string;
   startedAt: string;
   completedAt: string;
   durationMs: number;
@@ -91,6 +94,7 @@ export async function fetchGitHubJobs(
         conclusion: string | null;
         started_at: string | null;
         completed_at: string | null;
+        html_url?: string;
       }[];
     };
     for (const j of body.jobs) {
@@ -100,6 +104,7 @@ export async function fetchGitHubJobs(
         conclusion: j.conclusion,
         startedAt: j.started_at,
         completedAt: j.completed_at,
+        ...(j.html_url ? { url: j.html_url } : {}),
       });
     }
     if (body.jobs.length < 100) break;
@@ -108,18 +113,27 @@ export async function fetchGitHubJobs(
   return jobs;
 }
 
-/** `run_started_at` of the workflow run (GitHub's own start of the run, after queueing), or null when it cannot be read. */
+/**
+ * The start of the workflow run as far as GitHub says: the earlier of `created_at` (the first attempt; never changes) and `run_started_at` (the LATEST
+ * attempt: after "Re-run failed jobs" it is the rerun's start, which made sandbox #268's email show the last attempt as the whole run). Null when it cannot be read.
+ */
 export async function fetchGitHubRunStartedAt(repo: string, runId: string, token: string): Promise<string | null> {
   try {
     const res = await fetch(`${GITHUB_API_BASE}/repos/${repo}/actions/runs/${runId}`, {
       headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' },
     });
     if (!res.ok) return null;
-    const body = (await res.json()) as { run_started_at?: string | null };
-    return body.run_started_at && Number.isFinite(Date.parse(body.run_started_at)) ? new Date(body.run_started_at).toISOString() : null;
+    const body = (await res.json()) as { run_started_at?: string | null; created_at?: string | null };
+    return earliestValidTime([body.created_at, body.run_started_at]);
   } catch {
     return null;
   }
+}
+
+/** The earliest of the given ISO times that parse, as an ISO string; null when none does. */
+export function earliestValidTime(times: Array<string | null | undefined>): string | null {
+  const ms = times.map((t) => (t ? Date.parse(t) : NaN)).filter((t) => Number.isFinite(t));
+  return ms.length > 0 ? new Date(Math.min(...ms)).toISOString() : null;
 }
 
 // WHY pure and separate from fetchGitHubJobs() above (this pipeline's own
@@ -142,7 +156,7 @@ export function computeJobStats(rawJobs: GitHubJobEntry[]): JobStats {
       incompleteJobCount += 1;
       continue;
     }
-    jobs.push({ name: j.name, startedAt: j.startedAt, completedAt: j.completedAt, durationMs });
+    jobs.push({ name: j.name, ...(j.url ? { url: j.url } : {}), startedAt: j.startedAt, completedAt: j.completedAt, durationMs });
   }
   const totalJobMinutes = Math.round(jobs.reduce((sum, j) => sum + j.durationMs, 0) / 60000);
   return { jobs, totalJobMinutes, incompleteJobCount, ...(firstJobStartedAt ? { firstJobStartedAt } : {}) };
@@ -242,10 +256,13 @@ export interface RecoveryEventLike {
   timestamp: string;
   // "POST https://host/path" for an api-429 event: the host tells a Kylas API throttle from a third party's (Sentry telemetry)
   detail?: string;
+  // ADR 0030, optional: events of the retry policy carry their layer ('api' | 'login' | 'setup' | 'page')
+  layer?: string;
 }
 
 export interface JobRecoveryRow {
   jobName: string;
+  jobUrl?: string;
   startedAt: string;
   completedAt: string;
   durationMs: number;
@@ -317,6 +334,7 @@ export function buildJobRecoveryRows(
       .map((t) => concurrentAt(jobs, t));
     rows.push({
       jobName: job.name,
+      ...(job.url ? { jobUrl: job.url } : {}),
       startedAt: job.startedAt,
       completedAt: job.completedAt,
       durationMs: job.durationMs,
@@ -324,7 +342,10 @@ export function buildJobRecoveryRows(
       rateLimitApi: events.filter((e) => e.kind === 'api-429' && !isThirdPartyUrl(e.detail)).length,
       rateLimitThirdParty: events.filter((e) => e.kind === 'api-429' && isThirdPartyUrl(e.detail)).length,
       errorBoundaryPages: events.filter((e) => e.kind === 'error-boundary-page').length,
-      setupRetries: events.filter((e) => e.kind === 'globalsetup-transient-retry').length,
+      // ADR 0030: the setup and login retries now come from the shared policy (kind api-retry, layer setup | login); the old kind stays counted
+      setupRetries: events.filter(
+        (e) => e.kind === 'globalsetup-transient-retry' || (e.kind === 'api-retry' && e.outcome === 'retrying' && (e.layer === 'setup' || e.layer === 'login'))
+      ).length,
       failedAfterRecovery: events.filter((e) => e.outcome === 'failed').length,
       peakConcurrentInWindow,
       maxConcurrentAtEvents: atEvents.length > 0 ? Math.max(...atEvents) : undefined,
@@ -352,4 +373,28 @@ export async function loadJobStats(
   } catch {
     return null;
   }
+}
+
+/**
+ * The test shards of one run that share the work (`playwright-selective (shard n/N)`, `playwright-ci (shard n/N)`): the only jobs whose durations
+ * are meant to be equal. The rerun, formFields, shortcuts and manual-rerun jobs run other, smaller work and would read as an imbalance (sandbox
+ * run #271: the 2m 45s rerun job made "6 shards: 2m 45s to 2h 10m 37s, 98% apart" out of 5 shards 49m to 2h 10m).
+ */
+export const BALANCED_SHARD_JOB = /^playwright-(?:selective|ci) \(shard \d+\/\d+\)/i;
+
+export interface ShardBalance {
+  count: number;
+  minMs: number;
+  maxMs: number;
+  /** (max - min) / max, 0 to 1. */
+  spread: number;
+}
+
+/** Spread of the balanced shards only; null with fewer than 2 of them. */
+export function shardBalance(jobs: ReadonlyArray<{ name: string; durationMs: number }>): ShardBalance | null {
+  const ms = jobs.filter((j) => BALANCED_SHARD_JOB.test(j.name)).map((j) => j.durationMs);
+  if (ms.length < 2) return null;
+  const minMs = Math.min(...ms);
+  const maxMs = Math.max(...ms);
+  return { count: ms.length, minMs, maxMs, spread: maxMs > 0 ? (maxMs - minMs) / maxMs : 0 };
 }

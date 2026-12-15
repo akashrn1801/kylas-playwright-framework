@@ -182,9 +182,9 @@ function printRemainingChecklist(entity: string, moduleDir: string): void {
 4. Confirm .github/scripts/detect-tests.sh's singular->plural mapping covers
    "${moduleDir}" — if it doesn't pluralize with a trailing "s" the generic
    way, add it to that script's own case statement (§B.3).
-5. If this module ever becomes a Form-Field-Limit-style consumer, add a
-   SINGULAR_TO_CANONICAL_MODULE_NAME entry in
-   src/notifications/ReportParser.ts's deriveModuleFromFile() (§B.4).
+5. A Form-Field-Limit file for this module (<entity>FieldLimits.spec.ts) needs no code edit: the entity is
+   matched to this module directory on its own; run npm run check:modules to confirm (it names
+   any file whose entity matches no folder) (§B.4).
 6. Add a "test:${moduleDir}" script to package.json, following the existing
    pattern (§B.5).
 7. Regenerate the test-count baseline and generated docs:

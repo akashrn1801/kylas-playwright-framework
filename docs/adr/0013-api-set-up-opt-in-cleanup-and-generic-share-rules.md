@@ -3,13 +3,13 @@
 > **Purpose:** Records why Lead tests now create and read data through the API, why cleanup is opt-in, how list preferences are protected, and why share rules are modelled for every entity rather than for leads.
 > **Read when:** You add a test that creates records, change `src/fixtures/index.ts`, touch `src/utils/apiClient.ts` / `leadApi.ts` / `shareRuleApi.ts`, or give another entity share-rule tests.
 > **Size budget:** 8k chars (hard cap 60k)
-> **Last verified:** 2026-10-30 @ fdf15d2 (base commit of the work; changes uncommitted)
+> **Last verified:** 2026-12-07 @ 6f01da4
 
 ## Status
 Accepted — 2026-10-30. Built and exercised on QA (single worker). The mutation and repeat-each results are in the build report, not here.
 
 ## Context
-- Every Lead test created its data through the UI (a full form fill, minutes each) and none deleted it. QA held 14,745 leads, and the restricted user saw 2,806 admin-owned leads only through share rules old tests created and never removed (patterns matched the L10-L20 shares; no team or role rules exist; no rule grants the restricted user "all admin leads").
+- Every Lead test created its data through the UI (a full form fill, minutes each) and none deleted it. QA held 14,745 leads, and the restricted user saw 2,806 admin-owned leads only through share rules old tests created and never removed.
 - Assertions read the persisted state through the list search (which trails a write) or through unscoped page text.
 - A share is not a lead feature: the rule is created by `POST /v1/<entity>/{id}/share`, listed and edited on Setup → Data Management → Share Data, saved by `PUT /v1/<entity>/{id}/share/{ruleId}` and removed by `DELETE /v1/share-rules/{id}/delete`. Deleting a record removes its rules (0 left, checked live for leads).
 - List sort, page size and view mode are stored per user (`POST /v1/search-lists/{id}/mark-as-preferred`, one call per setting, applied after a short delay). A test that changed them left the shared account in that state (seen: Kanban and "Last Name, Descending" persisted into later tests).
@@ -34,11 +34,11 @@ Accepted — 2026-10-30. Built and exercised on QA (single worker). The mutation
 - **Deleting test data by default (first version of this ADR):** reversed 2026-10-30; one later bulk cleanup (Setup → Data Management → Share Data for old shares) is preferred.
 - **A global auto-cleanup of every test's leads:** the Reports specs assert Lead totals, so deleting other tests' leads could shift them mid-run.
 - **Per-entity share helpers:** the feature is one page and one API; copies would drift.
-- **Retrying every API call, or POST:** a retried create could create a duplicate; a hang-up was seen once and could not be reproduced (360 calls, fresh/shared/parallel/idle) — it is unexplained, so the retry is deliberately narrow.
-- **Shortening the restore with "sleep until applied":** preference writes are applied with a delay, so the next read polls the real state instead.
+- **Retrying every API call, or POST:** a retried create could duplicate; the one hang-up seen could not be reproduced (360 calls), so the retry is deliberately narrow.
+- **"Sleep until applied" for the restore:** preference writes apply with a delay, so the next read polls the real state.
 
 ## How to revert
 Remove the two fixtures and `src/utils/{apiClient,leadApi,shareRuleApi}.ts`, `src/core/sharePermissions.ts`, `src/modules/shareRules/`; the tests that use them (marked in the build report) go with them. Existing tests do not depend on any of it.
 
 ## Commit(s)
-Not committed yet (the maintainer commits).
+Not committed (the maintainer commits).

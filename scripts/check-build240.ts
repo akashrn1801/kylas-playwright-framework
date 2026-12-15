@@ -101,32 +101,37 @@ function main(): void {
   check(/429 Kylas API/.test(r.html.replace(/<[^>]*>/g, ' ')) && /429 third-party/.test(r.html.replace(/<[^>]*>/g, ' ')) && /real throttling; third-party 429s, such as Sentry telemetry sent by the app, are counted apart as noise, not rate limiting of our tests/.test(t), 'E5: Load Signals has "429 Kylas API" and "429 third-party" columns and says what the second one is');
   check(!/429 API/.test(t), 'E5: the old "429 API" column heading is gone');
 
-  // ── E6: one row per module (the layout of the build #225 reference, UI and RBAC combined) ──
+  // ── E6: one row per module and side (the layout of the build #225 reference, "Leads (UI)" / "Leads (RBAC)") ──
   const mt = allModulesTable(r.html) ?? [];
   const cov240 = moduleCoverageViolations(r.html, fx.modules.map((m) => ({ name: m.name, type: m.type, total: m.total })));
   const names240 = [...new Set(fx.modules.map((m) => m.name))];
-  check(cov240.length === 0, `every module in the results has ONE row whose count is its UI + RBAC tests (${names240.length} modules: ${names240.join(', ')})`, cov240.join('; '));
+  check(cov240.length === 0, `every module side in the results has ONE row whose count is that side's tests (${names240.length} modules, ${fx.modules.length} sides: ${names240.join(', ')})`, cov240.join('; '));
   const byName = new Map(mt.map((x) => [x.name, x]));
-  check(mt.length === names240.length && /Module Analytics/.test(t) && new RegExp(`${r.report.total} tests, ${names240.length} modules`).test(t) && !/passed every test first time/.test(t), 'E6: one row per module, the totals line says "943 tests, 17 modules", the "27 modules passed every test first time" one-liner is gone', `${mt.length} rows`);
+  check(mt.length === fx.modules.length && /Module Analytics/.test(t) && new RegExp(`${r.report.total} tests, ${names240.length} modules, ${fx.modules.length} sides`).test(t) && !/passed every test first time/.test(t), 'E6: one row per module, the totals line says "943 tests, 17 modules, 34 sides", the "27 modules passed every test first time" one-liner is gone', `${mt.length} rows`);
   const sum = (name: string, f: (m: (typeof fx.modules)[number]) => number): number => fx.modules.filter((m) => m.name === name).reduce((n, m) => n + f(m), 0);
-  const dash = byName.get('Dashboard');
-  const leads = byName.get('Leads');
-  check(dash?.total === 61 && dash?.pass === 59 && dash?.flaky === 2 && leads?.total === 80 && leads?.pass === 78 && leads?.flaky === 2, 'E6: Dashboard 61 tests (59 pass, 2 flaky = UI 33 + RBAC 28) and Leads 80 (78 pass, 2 flaky)', JSON.stringify([dash, leads]));
+  const side = (n: string) => byName.get(n);
+  const dashU = side('Dashboard (UI)'); const dashR = side('Dashboard (RBAC)'); const leadU = side('Leads (UI)'); const leadR = side('Leads (RBAC)');
+  // the sides add up to the combined numbers of the real build (Dashboard 61 tests, 59 pass, 2 flaky; Leads 80, 78, 2); each side carries its own
+  const sideNumbers = [[dashU, 33, 33, 0], [dashR, 28, 26, 2], [leadU, 40, 39, 1], [leadR, 40, 39, 1]] as const;
+  check(sideNumbers.every(([row, tot, pass, flaky]) => row?.total === tot && row?.pass === pass && row?.flaky === flaky) && (dashU?.total ?? 0) + (dashR?.total ?? 0) === 61 && (dashU?.pass ?? 0) + (dashR?.pass ?? 0) === 59 && (dashU?.flaky ?? 0) + (dashR?.flaky ?? 0) === 2 && (leadU?.total ?? 0) + (leadR?.total ?? 0) === 80 && (leadU?.pass ?? 0) + (leadR?.pass ?? 0) === 78 && (leadU?.flaky ?? 0) + (leadR?.flaky ?? 0) === 2, 'E6: Dashboard (UI 33 + RBAC 28 = 61 tests, 59 pass, 2 flaky) and Leads (UI 40 + RBAC 40 = 80, 78 pass, 2 flaky), each side on its own row', JSON.stringify([dashU, dashR, leadU, leadR]));
   void sum;
-  check(byName.get('Call-logs')?.total === 56 && byName.get('Call-logs')?.skipped === 1 && /1 skipped/.test(byName.get('Call-logs')?.trend ?? '') && mt.filter((x) => x.bg !== '').length === 6, 'E6: Call-logs 56 tests with "1 skipped" in its Trend; the 6 modules with a retry are the tinted rows', mt.filter((x) => x.bg !== '').map((x) => x.name).join(', '));
-  check(['#FFFCE8', '#FFF5F4'].includes(byName.get('Dashboard')?.bg ?? ''), 'E6: a module with a retry has a tinted row (light amber)', byName.get('Dashboard')?.bg);
-  check(moduleTableLayoutViolations(r.html).length === 0, 'E6: the table equals the reference layout (columns, header, cell structure, alphabetical order)', moduleTableLayoutViolations(r.html).join('; '));
+  // a row is tinted when its side had a retry, a failure or a rerun: derived from the parsed report, not from the rendering
+  const needTint = [...new Set(r.report.modules.filter((m) => m.firstRun.flaky > 0 || m.failed > 0 || m.passedOnlyOnRerun > 0).map((m) => m.name))].sort();
+  const tinted = [...new Set(mt.filter((x) => x.bg !== '').map((x) => x.module))].sort();
+  check(side('Call-logs (UI)')?.total === 29 && side('Call-logs (RBAC)')?.total === 27 && side('Call-logs (UI)')?.skipped === 1 && tinted.join('|') === needTint.join('|') && tinted.length === 6, 'E6: Call-logs (UI) 29 tests with the chip "1 skipped" (RBAC 27); the tinted rows are exactly the modules with a flaky, failed or rerun test (6 modules)', `tinted ${tinted.join(', ')} / needed ${needTint.join(', ')}`);
+  check(['#FFFCE8', '#FFF5F4'].includes(side('Dashboard (RBAC)')?.bg ?? ''), 'E6: a module with a flaky test has a tinted row (light amber)', side('Dashboard (RBAC)')?.bg);
+  check(moduleTableLayoutViolations(r.html).length === 0, 'E6: the table equals the approved layout (columns, bar, totals row, module order)', moduleTableLayoutViolations(r.html).join('; '));
   const moduleTables = (r.html.match(/<table id="all-modules"/g) ?? []).length;
   check(moduleTables === 1 && !/more modules? with failures or flaky tests/.test(t) && !r.html.includes('>Pass (final)</th>') && !r.html.includes('>Type</th>'), 'E7: ONE Module Analytics table, not capped, no second table, no Type column', String(moduleTables));
 
   // ── E7: sizes, content kept, nothing lost by the compaction ──
   const kib = (h: string): number => Buffer.byteLength(h) / 1024;
-  const cardsIn = (h: string): number => (h.match(/<div id="test-/g) ?? []).length;
-  check(kib(r.sent) < 98 && kib(r.html) > kib(r.sent) * 1.3 && cardsIn(r.sent) === 8, `E7: build #240 is ${kib(r.sent).toFixed(1)} KiB as sent (${kib(r.html).toFixed(1)} KiB with every style inline) and keeps all 8 detail cards`);
+  const cardsIn = (h: string): number => (h.match(/<a id="t-[^"]*" name="[^"]*"><\/a> ?<div style="border-left:3px/g) ?? []).length;
+  check(kib(r.sent) < 98 && kib(r.html) > kib(r.sent) * 1.3 && cardsIn(r.html) === 8, `E7: build #240 is ${kib(r.sent).toFixed(1)} KiB as sent (${kib(r.html).toFixed(1)} KiB with every style inline) and keeps all 8 detail cards`);
   const r235 = replayBuild235();
-  check(kib(r235.sent) < 100 && cardsIn(r235.sent) === 10, `E7: build #235 is ${kib(r235.sent).toFixed(1)} KiB as sent and keeps all 10 detail cards`);
+  check(kib(r235.sent) < 100 && cardsIn(r235.html) === 10, `E7: build #235 is ${kib(r235.sent).toFixed(1)} KiB as sent and keeps all 10 detail cards`);
   const worst = replayBuild235({ fixture: buildWorstCaseFixture() });
-  check(cardsIn(worst.sent) >= 80, `E7: the worst case (60 failed, 80 flaky, 790 background errors) keeps every card (${cardsIn(worst.sent)}) and is ${kib(worst.sent).toFixed(1)} KiB as sent (reported, not limited)`);
+  check(cardsIn(worst.html) >= 80, `E7: the worst case (60 failed, 80 flaky, 790 background errors) keeps every card (${cardsIn(worst.html)}) and is ${kib(worst.sent).toFixed(1)} KiB as sent (reported, not limited)`);
   const norm = (h: string): string => normalizeTags(h).replace(/Generated [^<·]*·/g, 'Generated ·');
   check(norm(EmailTemplate.expandStyles(new EmailTemplate().html(r.ctx))) === norm(new EmailTemplate().htmlReadable(r.ctx)), 'E7: the email as html() sends it, with its classes expanded, is exactly the readable email (nothing was removed or changed, only moved)');
   check(/<style>[^]*\.x0\{/.test(r.sent) && (r.sent.match(/ class="[^"]*\bx[0-9a-z]+/g) ?? []).length > 500 && !/ style="font-size:12px;color:#1B1F24;padding:6px 0;"/.test(r.sent), 'E7: repeated inline styles are classes of the head <style> block (x0, x1, ...)');

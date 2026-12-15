@@ -9,7 +9,7 @@
  *  - Run end: the moment the email is generated. The merge job that builds it is still running, so no later real end exists; the line
  *    says so.
  */
-export type RunStartSource = 'github-run' | 'github-first-job' | 'jenkins-build';
+export type RunStartSource = 'github-run' | 'github-first-job' | 'jenkins-build' | 'tests-start';
 
 export interface RunStart {
   iso: string;
@@ -21,6 +21,18 @@ export interface RunTimes {
   runStart: RunStart | null;
   /** ISO time the email was generated: the run's end as far as the email can know. */
   runEnd: string;
+}
+
+/**
+ * The start of the WHOLE run (2026-12-09, sandbox #268: the email said 8:45 pm to 9:55 pm while the tests ran 4:54 pm to 9:50 pm). GitHub's `run_started_at` and
+ * the jobs API describe the LATEST attempt, so after "Re-run failed jobs" the start is the rerun's. A run cannot start after its first test: when the known
+ * start is later than the tests' start, the tests' start is the earliest time the report can prove, and the email says so.
+ */
+export function wholeRunStart(runStart: RunStart | null | undefined, testsStart: string): RunStart | null {
+  if (!runStart) return null;
+  const t0 = Date.parse(testsStart);
+  if (Number.isFinite(t0) && Date.parse(runStart.iso) > t0) return { iso: new Date(t0).toISOString(), source: 'tests-start' };
+  return runStart;
 }
 
 /** Jenkins: epoch milliseconds in RUN_STARTED_AT_MS (currentBuild.startTimeInMillis); null when absent or not a number. */

@@ -3,6 +3,20 @@ import { BasePage } from '../../core/BasePage';
 import { config } from '../../../config/config';
 import { logger } from '../../utils/logger';
 import { LeadsPage } from '../leads/LeadsPage';
+import {
+  FORBIDDEN_HOME_PATTERN,
+  StartupRejection,
+  describeRejections,
+  kylasHostsFrom,
+  retryOnRateLimit,
+  shouldRecover,
+  startupRejectionFrom,
+} from './startupRecovery';
+import { waitForClock } from './startupWait';
+import { annotateRateLimit, testRateLimitBudget } from './ShortcutsApi';
+
+/** The intro's wait for `GET /v1/users/me`: 20 s, extended up to 45 s only while a `/v1/` call is still in flight (run #273, KS11a: it used to be the whole 120 s test budget). */
+export const INTRO_USER_WAIT = { baseMs: 20_000, capMs: 45_000 }; // mutable only for scripts/check-ui-resilience.ts
 
 // WHY this module exists (2026-12-01, Keyboard shortcuts exploration on QA, ~/shortcuts-explore/REPORT.md): Kylas added a
 // command palette (Ctrl+K / Meta+K), a "?" shortcut sheet with settings, and g/c chords. Everything here is read from
@@ -100,6 +114,9 @@ export class ShortcutsPage extends BasePage {
   private readonly savedStatus = (): Locator => this.sheet().locator('.shortcut-sheet__saved[role="status"]');
   private readonly replayIntroButton = (): Locator => this.sheet().locator('button.shortcut-sheet__button').filter({ hasText: 'Replay the intro' });
   private readonly paletteFooterSettings = (): Locator => this.palette().locator('button.command-palette__footer-link').filter({ hasText: 'Settings' });
+  // A sidebar link to a Sales list page: the sidebar shows ONE placeholder link until the nav list is in, then 14 links of which 13 go to /sales
+  // pages (staging probe 2026-12-07), so the first link of the sidebar is NOT the signal; a list-page link is (see loadWithRecovery).
+  private readonly navListLink = (): Locator => this.page.getByRole('complementary').locator('a[href^="/sales/"][href$="/list"]').first();
   private readonly activeScopeChip = (): Locator => this.palette().locator('.command-palette__scope.active');
   private readonly introDialog = (): Locator => this.page.locator('[role="dialog"].shortcuts-intro');
   private readonly introButton = (button: IntroButton): Locator => this.introDialog().locator(INTRO_BUTTON_SELECTORS[button]);
@@ -125,8 +142,39 @@ export class ShortcutsPage extends BasePage {
   // Constructor
   // ───────────────────────────────────────────────────────
 
+  // The start-up calls that answered 429 on a Kylas host in the CURRENT document load (a navigation request starts a new load and
+  // clears the list). Third-party hosts are never recorded. Used only by the bounded recovery below (ADR 0023, KI-83).
+  private readonly startupRejections: StartupRejection[] = [];
+  private readonly kylasHosts = kylasHostsFrom(config.appUrl, config.apiBaseUrl);
+  // True once `GET /v1/users/me` was answered OK on a Kylas host in the CURRENT document load (cleared by a main-frame navigation request, so also by a reload).
+  // The intro opens 1.5 s after the app knows the user; kept from the page's creation, so an answer that comes before a wait is armed is not missed.
+  private usersMeAnswered = false;
+  // Set by openWithoutDismissal(): the next expectIntroOpen() waits for the user to be known (and recovers from a start-up 429 / Forbidden page).
+  private introPending = false;
+
   constructor(page: Page) {
     super(page);
+    testRateLimitBudget(); // starts the test's rate-limit clock (ShortcutsApi.ts)
+    page.on('request', (request) => {
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+        this.startupRejections.length = 0;
+        this.usersMeAnswered = false;
+      }
+    });
+    page.on('response', (response) => {
+      try {
+        const url = new URL(response.url());
+        if (response.request().method() === 'GET' && url.pathname === '/v1/users/me' && this.kylasHosts.includes(url.host.toLowerCase()) && response.ok()) this.usersMeAnswered = true;
+      } catch {
+        /* not a parsable url */
+      }
+      const rejection = startupRejectionFrom(
+        { url: response.url(), status: response.status(), retryAfter: response.headers()['retry-after'] },
+        this.kylasHosts,
+        Date.now()
+      );
+      if (rejection) this.startupRejections.push(rejection);
+    });
   }
 
   // ───────────────────────────────────────────────────────
@@ -172,12 +220,101 @@ export class ShortcutsPage extends BasePage {
    */
   async open(path = '/sales/leads/list'): Promise<void> {
     logger.info(`Opening ${path} for the shortcuts`);
-    await this.navigateTo(`${config.appUrl}${path}`);
-    await this.waitReady();
+    await this.loadWithRecovery('Control+k', () => this.navigateTo(`${config.appUrl}${path}`));
   }
 
-  async waitReady(): Promise<void> {
-    await this.waitForRendered(this.headerPaletteButton(), 'header palette-key hint (button.global-search__palette)');
+  async waitReady(paletteKey: PaletteKey = 'Control+k'): Promise<void> {
+    await this.loadWithRecovery(paletteKey);
+  }
+
+  /**
+   * The hint and the key listener, with the bounded recovery from the staging start-up 429s (ADR 0023 and 0024, KI-83, the one
+   * exception to "no retries"): when the wait fails, ForbiddenHome is showing AND a start-up call answered 429 on a Kylas host in
+   * this load, the page is reloaded and the wait repeated. The waits, the 5-retry cap, the 75 s test budget and the 30 s reserve are
+   * the same as the API calls' (startupRecovery.ts; the wait is the 429's Retry-After, capped at 30 s, else the table). Any other
+   * failure, including a ForbiddenHome without a start-up 429, is thrown at once and unchanged. `firstLoad` is the navigation of
+   * the first attempt (none for waitReady); every later attempt is a reload. Every recovery is logged ("recovered from start-up 429
+   * on ...", "rate-limit wait N s before attempt K ...") and annotates the test, so the runs that needed one can be counted.
+   *
+   * WHY the nav-list wait (staging 2026-12-07, KS6g; the app's bundle, the failing trace and a cold-context probe): the `g` chords are
+   * built from the nav list (`headerList.Headers.Sales`, from IndexedDB or `GET /v1/ui/apps/settings`); until it is in, only `g s`
+   * exists and every other chord is silently ignored, while Ctrl+K already works (the palette does not depend on that list). In the
+   * failing run the list was answered at ~+14.5 s and `g` `m` were pressed at +13.9 s, 0.1 s after the Ctrl+K gate had passed. Probe
+   * (cold context, that call delayed 5 s): `g l` before the answer 0 of 6, right after it 6 of 6; the sidebar goes from 1 link to 14.
+   */
+  private async loadWithRecovery(paletteKey: PaletteKey, firstLoad?: () => Promise<void>): Promise<void> {
+    const budget = testRateLimitBudget();
+    await retryOnRateLimit<void>(
+      {
+        budget,
+        wait: waitForClock,
+        warn: (text) => logger.warn(text),
+        recoveredPrefix: 'recovered from start-up 429 on',
+        label: 'the page load',
+        onRecovered: () => annotateRateLimit(budget),
+      },
+      async (attempt) => {
+        if (attempt > 1) await this.page.reload({ waitUntil: 'domcontentloaded' });
+        try {
+          if (attempt === 1 && firstLoad) await firstLoad();
+          await this.waitForRendered(this.headerPaletteButton(), 'header palette-key hint (button.global-search__palette)');
+          await this.waitForRendered(this.navListLink(), 'sidebar link to a Sales list page (the nav list the g chords are built from)');
+          await this.waitForKeyListener(paletteKey);
+          return { done: true, value: undefined };
+        } catch (error) {
+          const rejections = [...this.startupRejections];
+          const text = await this.page.locator('body').innerText().catch(() => '');
+          const forbiddenShowing = FORBIDDEN_HOME_PATTERN.test(text);
+          if (!shouldRecover({ forbiddenShowing, rejections })) return { done: false, rejections: [], error };
+          logger.warn(`ForbiddenHome after start-up 429 on ${describeRejections(rejections)} (load ${attempt})`);
+          return { done: false, rejections, error };
+        }
+      }
+    );
+  }
+
+  /**
+   * The header hint is visible BEFORE the app attaches its keydown listener (a React effect). Live on QA 2026-12-07 with the CPU slowed
+   * 4x to 12x: a chord pressed right after the hint was dropped in 4 of 6 loads, and the palette key first worked 190 to 660 ms after
+   * it (the palette's rows are complete as soon as it opens, so only the listener lags). QA trace 2026-12-04 (KS6b): `g` was pressed
+   * 0.1 s after the hint, 1.4 s before the page's own `POST /v1/search/deal`; KS4, KS11a and KSR3 show the palette open with its input
+   * never focused (22 polls "inactive"). The listener is not in the DOM, so the app's own answer to the palette key is the signal:
+   * the key is pressed until the palette opens AND takes focus (bounded), then closed again.
+   * Hardened under CPU throttling and the trace above; that this explains every staging KS6/KS8 failure of 2026-12-04 is not confirmed.
+   */
+  private async waitForKeyListener(paletteKey: PaletteKey): Promise<void> {
+    let presses = 0;
+    await this.withSessionExpiryRecovery(() =>
+      expect
+        .poll(
+          async () => {
+            await this.focusBody();
+            presses += 1;
+            await this.page.keyboard.press(paletteKey);
+            const opened = await this.palette().waitFor({ state: 'visible', timeout: 1000 }).then(
+              () => true,
+              () => false
+            );
+            if (!opened) return false;
+            const focused = await this.page
+              .waitForFunction(() => document.activeElement?.matches('.command-palette[role="dialog"] input[role="combobox"]') === true, undefined, { timeout: 500 })
+              .then(
+                () => true,
+                () => false
+              );
+            if (focused) return true;
+            await this.pressEscape();
+            await this.palette().waitFor({ state: 'hidden', timeout: 1000 }).catch(() => undefined);
+            return false;
+          },
+          { timeout: config.timeouts.navigation, message: `the app answering ${paletteKey}: palette open with its input focused (key listener attached)` }
+        )
+        .toBe(true)
+    );
+    if (presses > 1) logger.warn(`The app needed ${presses} ${paletteKey} presses to open the palette with focus (key listener attached late)`);
+    else logger.info(`The app answered the first ${paletteKey} press`);
+    await this.pressEscape();
+    await this.expectPaletteClosed();
   }
 
   // ───────────────────────────────────────────────────────
@@ -377,13 +514,45 @@ export class ShortcutsPage extends BasePage {
   }
 
   /**
+   * Arms the wait for a panel call the lead's details page makes (`GET /v1/<panel>/relation?targetEntityId=<id>`), for either of our lead ids.
+   * Hardening; inferred from live QA evidence 2026-12-07: `j` pressed right after the lead's own GET and heading was dropped 0 of 3,
+   * and worked 3 of 3 once the notes and tasks relation responses were in. Not the CI cause of KS13a on staging (429s, KI-83).
+   */
+  private armLeadPanelResponse(panel: 'notes' | 'tasks', leadIds: number[]): Promise<Response> {
+    return this.armResponseWaitWithRecovery(
+      (res) => {
+        const url = new URL(res.url());
+        return (
+          res.request().method() === 'GET' &&
+          url.pathname === `/v1/${panel}/relation` &&
+          url.searchParams.get('targetEntityType') === 'LEAD' &&
+          leadIds.includes(Number(url.searchParams.get('targetEntityId')))
+        );
+      },
+      `GET /v1/${panel}/relation of the lead opened from the list`,
+      config.timeouts.navigation
+    );
+  }
+
+  /**
    * Opens one of our leads FROM THE LIST: the existing LeadsPage search (list search box, then a click on the row), which is what
-   * gives `j` and `k` their list context. The gate is armed first, for either of our lead ids; returns the id that was opened.
+   * gives `j` and `k` their list context. The gates are armed first, for either of our lead ids: the lead's own GET, then the notes and
+   * tasks panel calls (the details page ignores `j` until they are in); returns the id that was opened.
    */
   async openLeadFromListSearch(firstName: string, leadIds: number[]): Promise<number> {
     const gate = this.armLeadResponse((leadId) => leadIds.includes(leadId), 'GET /v1/leads/<id> of the lead opened from the list');
-    await new LeadsPage(this.page).searchAndOpenLead(firstName);
+    const notesGate = this.armLeadPanelResponse('notes', leadIds);
+    const tasksGate = this.armLeadPanelResponse('tasks', leadIds);
+    // a failing step must not leave these rejections unhandled
+    notesGate.catch(() => undefined);
+    tasksGate.catch(() => undefined);
+    await new LeadsPage(this.page).searchAndOpenLead(firstName, undefined, { skipDriftReload: true });
     const id = this.idFromLeadResponse(await gate);
+    await notesGate;
+    await tasksGate;
+    // the list was loaded afresh by searchAndOpenLead (a full page load), so the keys need the same readiness gate as any new load:
+    // the palette hint, the nav list and an answered Ctrl+K (no navigation, so the list context `j` and `k` need is kept)
+    await this.waitReady();
     await this.expectLeadHeadingContains(firstName);
     return id;
   }
@@ -501,9 +670,10 @@ export class ShortcutsPage extends BasePage {
 
   // ── The intro dialog itself (KS11, KSR3). Raw page calls only: no BasePage click or navigation, which would dismiss it. ──
 
-  /** Opens the page with a plain goto (BasePage.navigateTo would dismiss the intro). The intro shows a few seconds after load. */
+  /** Opens the page with a plain goto (BasePage.navigateTo would dismiss the intro). The intro shows a few seconds after load; expectIntroOpen() waits for it and recovers from a start-up 429. */
   async openWithoutDismissal(path = '/sales/leads/list'): Promise<void> {
     logger.info(`Opening ${path} without dismissing the intro`);
+    this.introPending = true;
     await this.page.goto(`${config.appUrl}${path}`, { waitUntil: 'domcontentloaded' });
   }
 
@@ -512,8 +682,14 @@ export class ShortcutsPage extends BasePage {
     await this.introButton(button).click({ timeout: config.timeouts.expect });
   }
 
-  /** A key with the intro open (no body focus first: Enter activates the intro's focused default button, report O5). */
+  /**
+   * A key with the intro open (no body focus first: Enter activates the intro's focused default button, report O5).
+   * waitReady() cannot be used here: its Ctrl+K and Escape would dismiss or alter the intro, and these tests use raw page calls only.
+   * The app's own signal is used instead: the intro's effect focuses its default button ("Try it now") and registers its keydown
+   * handler in that same effect (app bundle, staging 2026-12-07), so a focused default button means the key will be heard.
+   */
   async pressKeyOnIntro(key: 'Enter' | 'Escape'): Promise<void> {
+    await expect(this.introButton('Try it now')).toBeFocused({ timeout: config.timeouts.expect });
     logger.info(`Pressing ${key} on the intro`);
     await this.page.keyboard.press(key);
   }
@@ -550,10 +726,10 @@ export class ShortcutsPage extends BasePage {
     await this.page.reload({ waitUntil: 'domcontentloaded' });
   }
 
-  async reloadAndWaitReady(): Promise<void> {
+  async reloadAndWaitReady(paletteKey: PaletteKey = 'Control+k'): Promise<void> {
     logger.info('Reloading the page');
     await this.page.reload({ waitUntil: 'domcontentloaded' });
-    await this.waitReady();
+    await this.loadWithRecovery(paletteKey);
   }
 
   // ───────────────────────────────────────────────────────
@@ -824,8 +1000,69 @@ export class ShortcutsPage extends BasePage {
     await this.withSessionExpiryRecovery(() => expect(this.activeScopeChip()).toHaveText(label, { timeout: config.timeouts.expect }));
   }
 
+  // The intro's own signal (read from the app's bundle, staging 2026-12-07): the intro component opens it 1500 ms after the app knows
+  // the user (`setTimeout(..., 1500)` once `userId` is set, if it was not seen and no dialog is open). Which response sets it is
+  // inferred from the KS11b trace (staging, 2 workers): `users/me` answered at +14.8 s and the intro appeared at ~+16.2 s, while
+  // `tenants`/`settings` had answered at +14.2 s and no intro was there at +15.8 s. Under load the start-up chain took ~14 s, so a
+  // 10 s wait started at the page load gave up with "Loading..." showing. So: wait for GET /v1/users/me (recorded from the page's creation),
+  // then expect the dialog with the original wait. A caller that did not open the page here (the Replay the intro button, KS10f)
+  // has no such signal and goes straight to the original wait.
+  //
+  // Run #273, KS11a (shortcuts.spec.ts:737): a 429 window made the app's first three start-up calls answer 429 (entities/label,
+  // users/me/settings, users/me/permissions, 10:52:39.9-40.1), the app showed its Forbidden page and never sent users/me, and this wait (then the
+  // whole 120 s navigation timeout, equal to the test's) ran until the test timed out. Now the wait is bounded (20 s, up to 45 s only while a
+  // `/v1/` call is still in flight: waitWhileCallsInFlight) and it sits on the module's own start-up recovery (ADR 0023/0024: ForbiddenHome AND a
+  // start-up 429 in this load -> reload, waits of 2/6/15/22/28 s = 73 s, 75 s budget, 30 s reserve; the shared policy is off in this module so the two
+  // never stack). Any other failure (users/me answered 401 or another non-OK, a Forbidden page without a 429) is thrown at once.
   async expectIntroOpen(): Promise<void> {
+    const pending = this.introPending;
+    this.introPending = false;
+    if (pending) await this.waitForUserKnownWithRecovery();
     await this.withSessionExpiryRecovery(() => expect(this.introDialog()).toBeVisible({ timeout: config.timeouts.expect }));
+  }
+
+  private async waitForUserKnownWithRecovery(): Promise<void> {
+    const budget = testRateLimitBudget();
+    try {
+      await retryOnRateLimit<void>(
+        {
+          budget,
+          wait: waitForClock,
+          warn: (text) => logger.warn(text),
+          recoveredPrefix: 'recovered from start-up 429 on',
+          label: 'the intro page load',
+          onRecovered: () => annotateRateLimit(budget),
+        },
+        async (attempt) => {
+          if (attempt > 1) await this.page.reload({ waitUntil: 'domcontentloaded' });
+          try {
+            await this.waitWhileCallsInFlight(
+              (timeoutMs) => expect.poll(() => this.usersMeAnswered, { timeout: timeoutMs, message: 'GET /v1/users/me answered OK on a Kylas host (the app knows the user)' }).toBe(true),
+              'The intro cannot open before the app knows the user',
+              { baseMs: INTRO_USER_WAIT.baseMs, capMs: INTRO_USER_WAIT.capMs, inFlight: /\/v\d+\// }
+            );
+            return { done: true, value: undefined };
+          } catch (error) {
+            const rejections = [...this.startupRejections];
+            const text = await this.page.locator('body').innerText().catch(() => '');
+            const forbiddenShowing = FORBIDDEN_HOME_PATTERN.test(text);
+            if (!shouldRecover({ forbiddenShowing, rejections })) {
+              throw new Error(
+                `The intro cannot open before the app knows the user: GET /v1/users/me was not answered OK on a Kylas host within ${INTRO_USER_WAIT.baseMs / 1000}-${INTRO_USER_WAIT.capMs / 1000} s (attempt ${attempt}). ${error instanceof Error ? error.message.split('\n')[0] : String(error)} ${await this.describeStallCauses()}`.trim(),
+                { cause: error }
+              );
+            }
+            logger.warn(`ForbiddenHome after start-up 429 on ${describeRejections(rejections)} (intro load ${attempt})`);
+            return { done: false, rejections, error };
+          }
+        }
+      );
+    } catch (error) {
+      const gaveUp = /^Rate limited \(HTTP 429\) and gave up after (\d+) attempts/.exec(error instanceof Error ? error.message : '');
+      if (!gaveUp) throw error;
+      const reloads = Number(gaveUp[1]) - 1;
+      throw new Error(`The app's start-up calls answered 429 and the page showed Forbidden after ${reloads} reload${reloads === 1 ? '' : 's'}: ${(error as Error).message} ${await this.describeStallCauses()}`.trim(), { cause: error });
+    }
   }
 
   async expectIntroClosed(): Promise<void> {

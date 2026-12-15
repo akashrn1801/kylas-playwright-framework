@@ -1,7 +1,12 @@
 import type { Request } from '@playwright/test';
 import { test, expect } from '../../src/fixtures/index';
 import { safeWaitForURL } from '../../src/utils/navigation';
-import { DealsPage } from '../../src/modules/deals/DealsPage';
+import {
+  DealsPage,
+  DEAL_ROW_MENU,
+  DEAL_BULK_BAR,
+  DEAL_READ_ONLY_DETAIL_MENU,
+} from '../../src/modules/deals/DealsPage';
 import { getTaskRelationTargets } from '../../src/modules/tasks/TaskRelationTargets';
 import {
   generateDealData,
@@ -14,6 +19,7 @@ import { waitForRecordAction } from '../../src/utils/recordActionsApi';
 import { generateCallLogData } from '../../src/data/factories/callLogFactory';
 import { ContactsPage } from '../../src/modules/contacts/ContactsPage';
 import { CompaniesPage } from '../../src/modules/companies/CompaniesPage';
+import { NotesPage } from '../../src/modules/notes/NotesPage';
 import { generateContactData } from '../../src/data/factories/contactFactory';
 import { generateCompanyData } from '../../src/data/factories/companyFactory';
 import { logger } from '../../src/utils/logger';
@@ -194,6 +200,10 @@ async function createFreshContactAndCompany(
 }
 
 test.describe('Deals RBAC', () => {
+  // The task relation targets (TaskRelationTargets) every deal create without named records needs take 75-160 s to build on a fresh worker. A fixture with its
+  // own timeout builds them for both roles before the test clock starts (sandbox run #273, 1107: 118 s of its 480 s, paid again by the retry on a fresh worker).
+  test.use({ relationTargetRoles: ['admin', 'restricted'] });
+
   test('@smoke @regression @prodSafe restricted user can navigate to deals list', async ({
     restrictedPage,
   }) => {
@@ -210,6 +220,9 @@ test.describe('Deals RBAC', () => {
     await dealsPage.goToDealsList();
     const dealId = await dealsPage.createDeal(dealData);
     await dealsPage.assertDealCreated(dealData, dealId ?? undefined);
+    expect(dealId, 'The created deal id').not.toBeNull();
+    // Live 2026-12-08: the owner's row menu has no Reassign for a restricted user
+    await dealsPage.assertRowMenuAndBulkBar(dealData.name, dealId!, DEAL_ROW_MENU.restrictedOwn, DEAL_BULK_BAR.own);
     logger.success('D11 passed');
   });
 
@@ -439,14 +452,20 @@ test.describe('Deals RBAC', () => {
     // Restricted user navigates directly to admin deal via URL
     await restrictedDealsPage.navigateTo(`${config.appUrl}/sales/deals/details/${dealId}`);
 
-    try {
-      await safeWaitForURL(restrictedPage, /deals\/details\//, config.timeouts.navigation);
+    // WHY the assertion is outside any try/catch (KI-99, found 2026-12-10): it used to sit inside `try { ... } catch { /* redirected */ }`, so a visible
+    // edit button threw, was caught and logged as "redirected", and D14 could never fail on it. Only the wait for the details URL may fail softly.
+    const onDetailsPage = await safeWaitForURL(restrictedPage, /deals\/details\//, config.timeouts.navigation).then(
+      () => true,
+      () => false
+    );
+    if (onDetailsPage) {
       // Page loaded — verify edit button is NOT visible
-      const editBtn = restrictedPage.locator('#edit-action-btn');
-      const editBtnVisible = await editBtn.isVisible();
-      expect(editBtnVisible).toBe(false);
+      await expect(
+        restrictedPage.locator('#edit-action-btn'),
+        'The edit button must not be visible to the restricted user on an admin-owned deal'
+      ).toBeHidden({ timeout: config.timeouts.expect });
       logger.success('Edit button not visible for restricted user on admin deal — RBAC working');
-    } catch {
+    } else {
       // Redirected away — also valid RBAC behaviour
       logger.success('Restricted user redirected from admin deal — RBAC working');
     }
@@ -474,7 +493,10 @@ test.describe('Deals RBAC', () => {
   // Share — individual permissions
   // ──────────────────────────────────────────────────────────
 
-  test('@regression admin shares deal Read only restricted user sees only Clone in ellipsis not Delete Share Reassign', async ({
+  // WHY one test for the read-only share (merged with the old D23, "no productivity icons"): both need the same shared deal. The exact
+  // sets were read live on staging (2026-12-08): the detail menu offers only Clone; the list row offers Open in new tab, Clone and Send WA
+  // Message; the bulk bar only Email, Whatsapp and Export; the right panel shows none of the productivity icons.
+  test('@regression admin shares deal Read only restricted user sees the exact read-only menus and no productivity icons', async ({
     adminPage,
     restrictedPage,
   }) => {
@@ -490,24 +512,13 @@ test.describe('Deals RBAC', () => {
 
     const restrictedDealsPage = new DealsPage(restrictedPage);
     await restrictedDealsPage.goToDealDetailsById(dealId);
-    await restrictedDealsPage.openEllipsisMenu();
-    const dropdownMenu = restrictedPage.locator('.dropdown-menu.show');
-    await expect(
-      dropdownMenu.locator('a.dropdown-item').filter({ hasText: 'Clone' }),
-      'Clone should be visible for read-only share'
-    ).toBeVisible({ timeout: 5000 });
-    await expect(
-      dropdownMenu.locator('a.dropdown-item').filter({ hasText: 'Delete' }),
-      'Delete should be hidden for read-only share'
-    ).toBeHidden({ timeout: 3000 });
-    await expect(
-      dropdownMenu.locator('a.dropdown-item').filter({ hasText: 'Share' }),
-      'Share should be hidden for read-only share'
-    ).toBeHidden({ timeout: 3000 });
-    await expect(
-      dropdownMenu.locator('a.dropdown-item').filter({ hasText: 'Reassign' }),
-      'Reassign should be hidden for read-only share'
-    ).toBeHidden({ timeout: 3000 });
+    await restrictedDealsPage.assertDetailMenu(DEAL_READ_ONLY_DETAIL_MENU);
+    await restrictedDealsPage.assertRightPanelIconNotVisible('Notes');
+    await restrictedDealsPage.assertRightPanelIconNotVisible('Tasks');
+    await restrictedDealsPage.assertRightPanelIconNotVisible('Meetings');
+    await restrictedDealsPage.assertRightPanelIconNotVisible('Call Logs');
+    await restrictedDealsPage.assertRightPanelIconNotVisible('Quotations');
+    await restrictedDealsPage.assertRowMenuAndBulkBar(dealData.name, dealId, DEAL_ROW_MENU.readOnlyShare, DEAL_BULK_BAR.readOnlyShare);
     logger.success('D16 passed');
   });
 
@@ -577,8 +588,9 @@ test.describe('Deals RBAC', () => {
     await restrictedDealsPage.goToDealDetailsById(dealId);
     await restrictedDealsPage.assertRightPanelIconVisible('Notes');
     const noteText = `D18 note ${Date.now()}`;
-    // WHY: addNoteFromPanel already asserts the note row becomes visible — real end-state
-    await restrictedDealsPage.addNoteFromPanel(noteText);
+    // WHY: addOwnNote already asserts the own tab lists one more note — real end-state
+    await restrictedDealsPage.clickRightPanelIcon('Notes');
+    await new NotesPage(restrictedPage).addOwnNote(noteText, 'Deals');
     logger.success('D18 passed');
   });
 
@@ -814,30 +826,6 @@ test.describe('Deals RBAC', () => {
     logger.success('D22 passed');
   });
 
-  test('@regression admin shares deal Read only restricted user sees no productivity icons', async ({
-    adminPage,
-    restrictedPage,
-  }) => {
-    test.setTimeout(480000);
-    const adminDealsPage = new DealsPage(adminPage);
-    const dealData = generateSharedDealData();
-    await adminDealsPage.goToDealsList();
-    const dealId = await adminDealsPage.createDeal(dealData);
-    if (!dealId) throw new Error('Deal ID not captured — cannot share');
-    await adminDealsPage.goToDealDetailsById(dealId);
-    const restrictedUserName = await adminDealsPage.getLoggedInUserName('restricted');
-    await adminDealsPage.shareDeal(restrictedUserName, []);
-
-    const restrictedDealsPage = new DealsPage(restrictedPage);
-    await restrictedDealsPage.goToDealDetailsById(dealId);
-    await restrictedDealsPage.assertRightPanelIconNotVisible('Notes');
-    await restrictedDealsPage.assertRightPanelIconNotVisible('Tasks');
-    await restrictedDealsPage.assertRightPanelIconNotVisible('Meetings');
-    await restrictedDealsPage.assertRightPanelIconNotVisible('Call Logs');
-    await restrictedDealsPage.assertRightPanelIconNotVisible('Quotations');
-    logger.success('D23 passed');
-  });
-
   // ──────────────────────────────────────────────────────────
   // Share — deal-associated-contact access gap (confirmed live)
   // WHY: Sharing a deal does NOT propagate access to its linked contact.
@@ -1033,7 +1021,8 @@ test.describe('Deals RBAC', () => {
 
     // Note
     await restrictedDealsPage.assertRightPanelIconVisible('Notes');
-    await restrictedDealsPage.addNoteFromPanel(`D24a note ${Date.now()}`);
+    await restrictedDealsPage.clickRightPanelIcon('Notes');
+    await new NotesPage(restrictedPage).addOwnNote(`D24a note ${Date.now()}`, 'Deals');
 
     // Task
     await restrictedDealsPage.assertRightPanelIconVisible('Tasks');
@@ -1098,92 +1087,19 @@ test.describe('Deals RBAC', () => {
     await restrictedDealsPage.goToDealDetailsById(dealId);
     await restrictedDealsPage.clickRightPanelIcon('Notes');
 
-    // WHY: Confirmed live — the generic `div.row.pt-2.pl-2.pr-2` class combo
-    // also matches unrelated elements elsewhere on the deal detail page (0 of
-    // 3 page-wide matches were actually inside the Notes card on an empty-notes
-    // deal). Scope to the Notes card specifically, and target the stable
-    // `.note.card` per-note wrapper instead of the ambiguous inner row class.
-    const notesCard = restrictedPage
-      .locator('.card')
-      .filter({ has: restrictedPage.locator('h2').filter({ hasText: 'Notes' }) })
-      .first();
-    const noteRow = notesCard.locator('.note.card');
-    // WHY: Adding/deleting a note briefly re-renders skeleton placeholder rows
-    // (react-loading-skeleton) before settling — wait for those to clear so the
-    // count reflects real, final content instead of a mid-fetch transient state.
-    const waitForSkeletonsToClear = () =>
-      expect(notesCard.locator('.react-loading-skeleton')).toHaveCount(0, { timeout: 15000 });
-
-    // WHY: Confirmed live — the INITIAL notes fetch after opening the panel also
-    // briefly renders 3 skeleton placeholder rows (sharing the same .note.card
-    // wrapper as real notes) before settling. Capturing the baseline without
-    // waiting for this to clear caught the transient skeleton count (3) instead
-    // of the true starting count (0 on a fresh deal) — never assert an absolute
-    // count, but also never capture a baseline mid-fetch.
-    await waitForSkeletonsToClear();
-    const baselineCount = await noteRow.count();
-
-    // Add first note (to keep)
-    await restrictedPage.locator('textarea.notes-textarea').click();
-    const richTextEditor = restrictedPage.getByRole('textbox', { name: 'Rich Text Editor, main' });
-    await richTextEditor.waitFor({ state: 'visible', timeout: 10000 });
-    await richTextEditor.fill('Note to keep');
-    await restrictedPage.getByText('Add', { exact: true }).click();
-    await waitForSkeletonsToClear();
-    await expect(noteRow, 'Note count should be baseline + 1 after first add').toHaveCount(
-      baselineCount + 1,
-      { timeout: 10000 }
-    );
-
-    // Add second note (to delete)
-    await restrictedPage.locator('textarea.notes-textarea').click();
-    await richTextEditor.waitFor({ state: 'visible', timeout: 10000 });
-    await richTextEditor.fill('Note to delete');
-    await restrictedPage.getByText('Add', { exact: true }).click();
-    await waitForSkeletonsToClear();
-    await expect(noteRow, 'Note count should be baseline + 2 after second add').toHaveCount(
-      baselineCount + 2,
-      { timeout: 10000 }
-    );
-
-    // Delete the newest note (notes are newest-first)
-    const lastNoteEllipsis = noteRow.first().locator('button[data-toggle="dropdown"]');
-    await lastNoteEllipsis.click();
-    const deleteMenuItem = restrictedPage
-      .locator('.dropdown-menu.show .dropdown-item')
-      .filter({ hasText: 'Delete' });
-    await deleteMenuItem.waitFor({ state: 'visible', timeout: 5000 });
-    await deleteMenuItem.click();
-    const confirmDeleteButton = restrictedPage.locator('button#confirm.btn-danger');
-    await confirmDeleteButton.waitFor({ state: 'visible', timeout: 5000 });
-    await confirmDeleteButton.click();
-    await waitForSkeletonsToClear();
-    await expect(noteRow, 'Note count should be baseline + 1 after deleting one note').toHaveCount(
-      baselineCount + 1,
-      { timeout: 10000 }
-    );
-
-    // WHY: Verify note TEXT via CKEditor iframe (skip the active editor) — confirms
-    // real content state, not just a row-count coincidence
-    const checkNoteText = async (text: string): Promise<boolean> =>
-      restrictedPage.evaluate((t) => {
-        for (const iframe of Array.from(document.querySelectorAll('iframe'))) {
-          if (iframe.title?.includes('Rich Text Editor')) continue;
-          try {
-            if (iframe.contentDocument?.body?.innerText?.includes(t)) return true;
-          } catch {
-            /* cross-origin iframe — skip */
-          }
-        }
-        return false;
-      }, text);
-    expect(
-      await checkNoteText('Note to delete'),
-      'Deleted note text should no longer be present'
-    ).toBe(false);
-    expect(await checkNoteText('Note to keep'), 'Kept note text should still be present').toBe(
-      true
-    );
+    // The adds, the counts, the delete and the text checks all go through NotesPage (the one notes API); the own tab is "Deals".
+    const notes = new NotesPage(restrictedPage);
+    // WHY: Capture baseline before adding notes — entity may have pre-existing notes from prior runs
+    const baselineCount = await notes.ownNoteCount('Deals');
+    await notes.addOwnNote('Note to keep', 'Deals');
+    // WHY: the second note is the one deleted ("newest first": it is listed first)
+    await notes.addOwnNote('Note to delete', 'Deals');
+    await notes.expectOwnNoteCount('Deals', baselineCount + 2, 'Note count should be baseline + 2 after the two adds');
+    await notes.deleteFirstOwnNote('Deals');
+    await notes.expectOwnNoteCount('Deals', baselineCount + 1, 'Note count should be baseline + 1 after deleting one note');
+    // WHY: the text proves WHICH note went (a count alone would also pass if the wrong one were removed)
+    await notes.expectNoteTextAbsent('Note to delete');
+    await notes.expectNoteText('Note to keep');
 
     logger.success('D25 passed');
   });

@@ -1,8 +1,8 @@
 import { request as apiRequest } from '@playwright/test';
 import * as fs from 'fs';
 import { buildApiUrl } from '../../config/config';
-import { isRetryableHttpStatus } from '../utils/retryableStatus';
-import { logger } from '../utils/logger';
+import { retryTransient } from '../utils/pressure';
+import { looksLikeTransportError } from '../utils/transientPolicy';
 
 // ADR 0016 (S1) / ADR 0017 (B5): the one way to ask the backend whether an access token is still accepted,
 // shared by globalSetup (validation once per role) and AuthManager (before a 401 clears the shared state).
@@ -50,36 +50,35 @@ export async function tokenAcceptedByApi(role: string, token: string): Promise<b
   const url = buildApiUrl('/products/layout?view=create');
   const apiContext = await apiRequest.newContext();
   try {
-    const attempts = 3;
-    for (let attempt = 1; attempt <= attempts; attempt++) {
-      let status: number | null = null;
-      let body = '';
-      try {
-        const response = await apiContext.get(url, {
-          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
-        });
-        status = response.status();
-        body = (await response.text()).slice(0, 300);
-      } catch (error) {
-        if (attempt === attempts) {
-          throw new Error(`[globalSetup] Session check for ${role}: no response from ${url} after ${attempts} attempts (${String(error)})`);
-        }
-        logger.warn(`[globalSetup] Session check for ${role}: no response (${String(error)}) — retry ${attempt}/${attempts - 1}`);
-        continue;
-      }
-      if (status >= 200 && status < 300) return true;
-      if (status === 401 || status === 403) return false;
-      // ADR 0017: 400 001002 "not able to recognize you" is how the backend answers a REVOKED token (tokens/refresh
-      // or logout by any holder of the account): the session is not usable, not an unexpected error.
-      if (status === 400 && isRevokedTokenBody(body)) return false;
-      if (isRetryableHttpStatus(status) && attempt < attempts) {
-        logger.warn(`[globalSetup] Session check for ${role}: HTTP ${status} — retry ${attempt}/${attempts - 1}`);
-        await new Promise((resolve) => setTimeout(resolve, 2000 * attempt));
-        continue;
-      }
-      throw new Error(`[globalSetup] Session check for ${role}: HTTP ${status} from ${url}. Response: ${body}`);
+    // ADR 0030: the shared policy paces the repeats (transport error, 429, 5xx: backoff with jitter and Retry-After, counted as
+    // layer "setup"); 401/403 and the revoked-token 400 are answers, not transient, and come back at once.
+    let answer: { status: number; body: string };
+    try {
+      const result = await retryTransient<{ status: number; body: string }>(
+        'setup',
+        `GET /products/layout (session check ${role})`,
+        'read',
+        async () => {
+          const response = await apiContext.get(url, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } });
+          const status = response.status();
+          return {
+            value: { status, body: (await response.text()).slice(0, 300) },
+            outcome: { status, retryAfter: response.headers()['retry-after'] },
+          };
+        },
+        { isTransportError: looksLikeTransportError }
+      );
+      answer = result.value;
+    } catch (error) {
+      throw new Error(`[globalSetup] Session check for ${role}: no response from ${url} (${String(error)})`);
     }
-    return false;
+    const { status, body } = answer;
+    if (status >= 200 && status < 300) return true;
+    if (status === 401 || status === 403) return false;
+    // ADR 0017: 400 001002 "not able to recognize you" is how the backend answers a REVOKED token (tokens/refresh
+    // or logout by any holder of the account): the session is not usable, not an unexpected error.
+    if (status === 400 && isRevokedTokenBody(body)) return false;
+    throw new Error(`[globalSetup] Session check for ${role}: HTTP ${status} from ${url}. Response: ${body}`);
   } finally {
     await apiContext.dispose();
   }

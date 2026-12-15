@@ -1,7 +1,7 @@
 import { test, expect } from '../../src/fixtures/index';
 import type { LeadCleanup, ShareRuleCleanup } from '../../src/fixtures/index';
 import { safeWaitForURL } from '../../src/utils/navigation';
-import { LeadsPage } from '../../src/modules/leads/LeadsPage';
+import { LeadsPage, LEAD_READ_ONLY_SHARE } from '../../src/modules/leads/LeadsPage';
 import { ContactsPage } from '../../src/modules/contacts/ContactsPage';
 import { CompaniesPage } from '../../src/modules/companies/CompaniesPage';
 import {
@@ -33,6 +33,7 @@ import { TasksPage } from '../../src/modules/tasks/TasksPage';
 import { generateTaskData } from '../../src/data/factories/taskFactory';
 import { MeetingsPage } from '../../src/modules/meetings/MeetingsPage';
 import { CallLogsPage } from '../../src/modules/call-logs/CallLogsPage';
+import { NotesPage } from '../../src/modules/notes/NotesPage';
 import { generateCallLogData } from '../../src/data/factories/callLogFactory';
 
 // WHY the API read-back: the stage text on the detail page is an unscoped text match, so the
@@ -265,13 +266,12 @@ async function shareNewLeadWithRestricted(
   return { leadId: lead.id, leadName, ruleId: rules[0].id, adminApi, restrictedApi, ruleApi };
 }
 
-// Admin: finds the lead's rule on the Share Data page by filter, opens it, and returns the page
-async function openLeadRuleOnShareDataPage(adminPage: PageArg, leadName: string): Promise<ShareRulesPage> {
+// Admin: finds the lead's rule on the Share Data page by filter, checks its id is the rule the share created, opens it, and returns the page
+async function openLeadRuleOnShareDataPage(adminPage: PageArg, leadName: string, expectedRuleId: number): Promise<ShareRulesPage> {
   const rulesPage = new ShareRulesPage(adminPage);
-  await rulesPage.goToShareRulesList();
-  await rulesPage.filterByRecord('LEAD', leadName);
-  await rulesPage.assertSingleRuleListedFor('LEAD', leadName);
-  await rulesPage.openListedRule();
+  const listedRuleId = await rulesPage.findRuleIdForRecord('LEAD', leadName);
+  expect(listedRuleId, 'The rule id read from the Share Data list row').toBe(expectedRuleId);
+  await rulesPage.openRuleById(listedRuleId);
   return rulesPage;
 }
 
@@ -326,7 +326,11 @@ test.describe('Leads RBAC', () => {
 
   // ── L10 ───────────────────────────────────────────────────
 
-  test('@regression admin shares lead Read only restricted user sees only Clone in ellipsis not Delete Share Reassign Convert', async ({
+  // WHY one test for the read-only share (merged with the old L14, "no productivity icons"): both need the same shared lead. The exact
+  // sets were read live on staging (2026-12-08): the detail menu offers Clone and Trigger Sequence (so "only Clone" overclaimed); the list
+  // row offers Open in new tab, Clone, Trigger Sequence and Send WA Message; the bulk bar Email, Whatsapp, Run Campaign and Export.
+  // The API half of the read-only rights is L77/L80/L79 (SD-32157 notes, SD-32158 tasks).
+  test('@regression admin shares lead Read only restricted user sees the exact read-only menus and no productivity icons', async ({
     adminPage,
     restrictedPage,
   }) => {
@@ -342,13 +346,13 @@ test.describe('Leads RBAC', () => {
     await adminLeadsPage.shareLead(restrictedUserName, []);
     await restrictedLeadsPage.navigateTo(`${config.appUrl}/sales/leads/details/${leadId}`);
     await safeWaitForURL(restrictedPage, /leads\/details\//, config.timeouts.navigation);
-    // WHY the positive check first: the title says "only Clone", so Clone must really be offered —
-    // and a visible Clone proves the menu has rendered before the absent options are checked
-    await restrictedLeadsPage.assertEllipsisOptionVisible('Clone');
-    await restrictedLeadsPage.assertEllipsisOptionNotVisible('Delete');
-    await restrictedLeadsPage.assertEllipsisOptionNotVisible('Share');
-    await restrictedLeadsPage.assertEllipsisOptionNotVisible('Reassign');
-    await restrictedLeadsPage.assertEllipsisOptionNotVisible('Convert');
+    // WHY the menu first: its items prove the detail page has rendered, which "icon not visible" cannot (it passes on an empty page)
+    await restrictedLeadsPage.assertEllipsisOptions(LEAD_READ_ONLY_SHARE.detailMenu);
+    await restrictedLeadsPage.assertRightPanelIconNotVisible('Notes');
+    await restrictedLeadsPage.assertRightPanelIconNotVisible('Tasks');
+    await restrictedLeadsPage.assertRightPanelIconNotVisible('Meetings');
+    await restrictedLeadsPage.assertRightPanelIconNotVisible('Call Logs');
+    await restrictedLeadsPage.assertRowMenuAndBulkBar(leadData.firstName, leadId!, LEAD_READ_ONLY_SHARE.rowMenu, LEAD_READ_ONLY_SHARE.bulkBar);
     logger.success('L10 passed');
   });
 
@@ -436,38 +440,6 @@ test.describe('Leads RBAC', () => {
     logger.success('L13 passed');
   });
 
-  // ── L14 ───────────────────────────────────────────────────
-
-  test('@regression admin shares lead Read only with restricted user and restricted sees lead but no productivity icons', async ({
-    adminPage,
-    restrictedPage,
-  }) => {
-    test.setTimeout(480000);
-    const adminLeadsPage = new LeadsPage(adminPage);
-    const restrictedLeadsPage = new LeadsPage(restrictedPage);
-    const leadData = generateSharedLeadData();
-    await adminLeadsPage.goToLeadsList();
-    const leadId = await adminLeadsPage.createLead(leadData);
-    expect(leadId).not.toBeNull();
-    await adminLeadsPage.searchAndOpenLead(leadData.firstName, leadId ?? undefined);
-    const restrictedUserName = await adminLeadsPage.getLoggedInUserName('restricted');
-    // WHY: Share with Read only — no extra permissions
-    await adminLeadsPage.shareLead(restrictedUserName, []);
-    // WHY: Restricted user navigates to shared lead via ID
-    await restrictedLeadsPage.navigateTo(`${config.appUrl}/sales/leads/details/${leadId}`);
-    await safeWaitForURL(restrictedPage, /leads\/details\//, config.timeouts.navigation);
-    // WHY the positive anchor: "icon not visible" passes instantly when nothing has rendered yet, so
-    // first prove the lead detail page is rendered (Clone is offered to a read-only share)
-    await restrictedLeadsPage.assertEllipsisOptionVisible('Clone');
-    // UI half: L14 (passes). API half: L77/L80/L79 (SD-32157 notes, SD-32158 tasks).
-    // WHY: Read only — productivity icons should NOT be visible
-    await restrictedLeadsPage.assertRightPanelIconNotVisible('Notes');
-    await restrictedLeadsPage.assertRightPanelIconNotVisible('Tasks');
-    await restrictedLeadsPage.assertRightPanelIconNotVisible('Meetings');
-    await restrictedLeadsPage.assertRightPanelIconNotVisible('Call Logs');
-    logger.success('L14 passed');
-  });
-
   // ── L16 ───────────────────────────────────────────────────
 
   test('@regression admin shares lead with Note permission and restricted user can add note from lead detail', async ({
@@ -499,7 +471,9 @@ test.describe('Leads RBAC', () => {
     await restrictedPage.reload({ waitUntil: 'domcontentloaded' });
     await restrictedLeadsPage.assertRightPanelIconVisible('Notes');
     await restrictedLeadsPage.clickRightPanelIcon('Notes');
-    await restrictedLeadsPage.assertNoteTextPresent(noteText);
+    const notes = new NotesPage(restrictedPage);
+    await notes.waitForPanelReady('Leads');
+    await notes.expectNoteText(noteText);
     logger.success('L16 passed');
   });
 
@@ -900,8 +874,7 @@ test.describe('Leads RBAC', () => {
       .filter({ hasText: 'Reason' })
       .first();
     await expect(reasonSection).toBeVisible({ timeout: 5000 });
-    const reasonText = await reasonSection.textContent();
-    expect(reasonText).toContain(selectedReason);
+    await expect(reasonSection).toContainText(selectedReason);
     logger.success(`Closed Lost reason verified: ${selectedReason}`);
     logger.success('L26 passed');
   });
@@ -935,8 +908,7 @@ test.describe('Leads RBAC', () => {
       .filter({ hasText: 'Reason' })
       .first();
     await expect(reasonSection).toBeVisible({ timeout: 5000 });
-    const reasonText = await reasonSection.textContent();
-    expect(reasonText).toContain(selectedReason);
+    await expect(reasonSection).toContainText(selectedReason);
     logger.success(`Closed Unqualified reason verified: ${selectedReason}`);
     logger.success('L29 passed');
   });
@@ -970,88 +942,19 @@ test.describe('Leads RBAC', () => {
     // click, matching every other module with this concept.
     await restrictedLeadsPage.assertRightPanelIconVisible('Notes');
     await restrictedLeadsPage.clickRightPanelIcon('Notes');
-    // WHY: Confirmed live on Deals' identical Notes component — the generic
-    // `div.row.pt-2.pl-2.pr-2` class combo also matches unrelated elements
-    // elsewhere on the detail page (0 of 3 page-wide matches were actually
-    // inside the Notes card on an empty-notes entity). Scope to the Notes card
-    // specifically and target the stable `.note.card` per-note wrapper instead
-    // — this is the same shared Notes UI component Deals already fixed, not a
-    // Leads-specific pattern.
-    const notesCard = restrictedPage
-      .locator('.card')
-      .filter({ has: restrictedPage.locator('h2').filter({ hasText: 'Notes' }) })
-      .first();
-    const noteRow = notesCard.locator('.note.card');
-    // WHY: Adding/deleting a note (and the initial fetch after opening the panel)
-    // briefly renders react-loading-skeleton placeholder rows sharing the same
-    // .note.card wrapper as real notes, before settling. Capturing counts
-    // without waiting for these to clear catches a transient mid-fetch state
-    // instead of the true count — never assert an absolute count, but also
-    // never read mid-skeleton.
-    const waitForSkeletonsToClear = () =>
-      expect(notesCard.locator('.react-loading-skeleton')).toHaveCount(0, { timeout: 15000 });
-    await waitForSkeletonsToClear();
+    // The adds, the counts, the delete and the text checks all go through NotesPage (the one notes API); the own tab is "Leads".
+    const notes = new NotesPage(restrictedPage);
     // WHY: Capture baseline before adding notes — entity may have pre-existing notes from prior runs
-    const baselineCount = await noteRow.count();
-    // B6: the editor appears once the textarea is clicked; wait for it, then fill and Add (same sequence as
-    // LeadsPage.addNote(), no pauses: fill and click wait for an editable, enabled target)
-    const noteEditor = restrictedPage.getByRole('textbox', { name: 'Rich Text Editor, main' });
-    // WHY: Add first note — this note will be kept
-    await restrictedPage.locator('textarea.notes-textarea').click();
-    await expect(noteEditor).toBeVisible({ timeout: config.timeouts.expect });
-    await noteEditor.fill('Note to keep');
-    await restrictedPage.getByText('Add', { exact: true }).click();
-    await waitForSkeletonsToClear();
-    await expect(noteRow, 'Note count should be baseline + 1 after first add').toHaveCount(
-      baselineCount + 1,
-      { timeout: 10000 }
-    );
-    // WHY: Add second note — this note will be deleted
-    await restrictedPage.locator('textarea.notes-textarea').click();
-    await expect(noteEditor).toBeVisible({ timeout: config.timeouts.expect });
-    await noteEditor.fill('Note to delete');
-    await restrictedPage.getByText('Add', { exact: true }).click();
-    await waitForSkeletonsToClear();
-    // WHY: Verify both new notes were added on top of baseline — auto-retrying
-    // toHaveCount (not a single .count() snapshot) gives a safety margin beyond
-    // the skeleton wait, matching Deals' more robust assertion style
-    await expect(noteRow, 'Note count should be baseline + 2 after second add').toHaveCount(
-      baselineCount + 2,
-      { timeout: 10000 }
-    );
-    // WHY: Delete the first note (newest first display) — "Note to delete" was added last so appears first
-    const lastNoteEllipsis = noteRow.first().locator('button[data-toggle="dropdown"]');
-    await lastNoteEllipsis.click();
-    // B6: no pauses: the menu item click waits for the item, the confirm button is waited for below
-    await restrictedPage
-      .locator('.dropdown-menu.show .dropdown-item')
-      .filter({ hasText: 'Delete' })
-      .click();
-    // WHY: Confirm delete in modal
-    await restrictedPage
-      .locator('button#confirm.btn-danger')
-      .waitFor({ state: 'visible', timeout: 5000 });
-    await restrictedPage.locator('button#confirm.btn-danger').click();
-    await waitForSkeletonsToClear();
-    // WHY: Verify count dropped by 1 relative to baseline
-    await expect(noteRow, 'Note count should be baseline + 1 after deleting one note').toHaveCount(
-      baselineCount + 1,
-      { timeout: 10000 }
-    );
-    // WHY: Note text lives in CKEditor iframes — skip the active editor iframe (title="Rich Text Editor, main")
-    // and use innerText (excludes hidden/removed nodes) to check only saved-note display iframes
-    const checkNoteText = async (text: string): Promise<boolean> =>
-      restrictedPage.evaluate((t) => {
-        for (const iframe of Array.from(document.querySelectorAll('iframe'))) {
-          if (iframe.title && iframe.title.includes('Rich Text Editor')) continue;
-          try {
-            if (iframe.contentDocument?.body?.innerText?.includes(t)) return true;
-          } catch {}
-        }
-        return false;
-      }, text);
-    expect(await checkNoteText('Note to delete')).toBe(false);
-    expect(await checkNoteText('Note to keep')).toBe(true);
+    const baselineCount = await notes.ownNoteCount('Leads');
+    await notes.addOwnNote('Note to keep', 'Leads');
+    // WHY: the second note is the one deleted ("newest first": it is listed first)
+    await notes.addOwnNote('Note to delete', 'Leads');
+    await notes.expectOwnNoteCount('Leads', baselineCount + 2, 'Note count should be baseline + 2 after the two adds');
+    await notes.deleteFirstOwnNote('Leads');
+    await notes.expectOwnNoteCount('Leads', baselineCount + 1, 'Note count should be baseline + 1 after deleting one note');
+    // WHY: the text proves WHICH note went (a count alone would also pass if the wrong one were removed)
+    await notes.expectNoteTextAbsent('Note to delete');
+    await notes.expectNoteText('Note to keep');
     logger.success('L28 passed');
   });
 
@@ -1474,6 +1377,8 @@ test.describe('Leads RBAC', () => {
         'Edit',
         'Convert',
         'Clone',
+        // QA + staging 2026-12-07: the row menu gained "Trigger Sequence" (the detail menu above already lists it)
+        'Trigger Sequence',
         'Send WA Message',
         'Delete',
       ]);
@@ -1585,7 +1490,8 @@ test.describe('Leads RBAC', () => {
 
       await leadsPage.selectLeadRow(created.id);
       await leadsPage.assertSelectedLeadCount(1);
-      await leadsPage.assertBulkActionsVisible(['Email', 'Update', 'Whatsapp', 'Export', 'Delete']);
+      await leadsPage.assertBarIsReadOnLeadsList();
+      await leadsPage.assertBulkActions(['Email', 'Update', 'Whatsapp', 'Run Campaign', 'Export', 'Delete']);
       await leadsPage.deselectLeadRow(created.id);
       await leadsPage.assertBulkBarHidden();
     } finally {
@@ -1626,7 +1532,7 @@ test.describe('Leads RBAC', () => {
       // before: the rule grants Update, Note and Task
       await waitForRestrictedRights(restrictedPage, shared.leadId, permissionSet(['update', 'note', 'task']));
 
-      const rulesPage = await openLeadRuleOnShareDataPage(adminPage, shared.leadName);
+      const rulesPage = await openLeadRuleOnShareDataPage(adminPage, shared.leadName, shared.ruleId);
       expect(await rulesPage.getPermissionStates()).toMatchObject({ update: true, note: true, task: true, meeting: false });
       await rulesPage.setPermission('update', false);
       await rulesPage.saveRule();
@@ -1671,7 +1577,7 @@ test.describe('Leads RBAC', () => {
     try {
       await waitForRestrictedRights(restrictedPage, shared.leadId, permissionSet(['note']));
 
-      const rulesPage = await openLeadRuleOnShareDataPage(adminPage, shared.leadName);
+      const rulesPage = await openLeadRuleOnShareDataPage(adminPage, shared.leadName, shared.ruleId);
       expect(await rulesPage.getPermissionStates()).toMatchObject({ note: true, task: false });
       await rulesPage.setPermission('task', true);
       await rulesPage.saveRule();
@@ -1715,7 +1621,7 @@ test.describe('Leads RBAC', () => {
     try {
       await waitForRestrictedRights(restrictedPage, shared.leadId, permissionSet(['update', 'note']));
 
-      const rulesPage = await openLeadRuleOnShareDataPage(adminPage, shared.leadName);
+      const rulesPage = await openLeadRuleOnShareDataPage(adminPage, shared.leadName, shared.ruleId);
       expect(await rulesPage.getPermissionStates()).toMatchObject({ update: true, note: true, meeting: false });
       await rulesPage.setPermission('update', false);
       await rulesPage.setPermission('meeting', true);
@@ -1761,7 +1667,7 @@ test.describe('Leads RBAC', () => {
     try {
       await waitForRestrictedRights(restrictedPage, shared.leadId, permissionSet(['update', 'note']));
 
-      const rulesPage = await openLeadRuleOnShareDataPage(adminPage, shared.leadName);
+      const rulesPage = await openLeadRuleOnShareDataPage(adminPage, shared.leadName, shared.ruleId);
       await rulesPage.deleteRule();
 
       // The restricted user's own read of the lead is the real access check

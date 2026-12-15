@@ -3,7 +3,7 @@
 > **Purpose:** Resolved incidents and durable findings for the email/notification pipeline, the `ci/reporting-history` ledger, suite-drift detection and the reporting-phase enhancements.
 > **Read when:** changing anything under `src/notifications/`, `src/reporters/`, `scripts/merge-misc-errors.ts`; an email shows a wrong delta, a false "Suite Drift", a "No Tests Executed" verdict or an empty trend.
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-10-06 @ 1bd03cc
+> **Last verified:** 2026-12-09 @ 1ff9c9b
 
 How the system works: [../REPORTING.md](../REPORTING.md). Open reporting items: [../KNOWN_ISSUES_ACTIVE.md](../KNOWN_ISSUES_ACTIVE.md) (KI-18). Template: [../CONTRIBUTING_TESTS.md](../CONTRIBUTING_TESTS.md#size-policy).
 
@@ -59,8 +59,8 @@ How the system works: [../REPORTING.md](../REPORTING.md). Open reporting items: 
 ### Module Analytics showed one entity as two modules — 2026-09-28
 - **Symptom:** Form Field Limit specs appeared as a separate module instead of grouping under their entity (e.g. Leads).
 - **Root cause:** `deriveModuleFromFile()` derives the name from the directory, but specs are named with the singular (`leadFieldLimits.spec.ts`) while directories are plural.
-- **Fix:** `SINGULAR_TO_CANONICAL_MODULE_NAME` map in `src/notifications/ReportParser.ts` (needed by five entities; Products & Services' filename already matches).
-- **Revert:** remove the map entries (modules split again).
+- **Fix:** `SINGULAR_TO_CANONICAL_MODULE_NAME` map in `src/notifications/ReportParser.ts` (needed by five entities; Products & Services' filename already matches). **Replaced 2026-12-08** (`9e1612c`) by matching the entity to its module folder on the disk, `resolveFieldLimitEntity()`, checked by `npm run check:modules` ([ADR 0028](../adr/0028-module-analytics-rows-per-side-and-modules-from-disk.md)).
+- **Revert:** n/a — superseded by ADR 0028 (reverting restores the hand map).
 - **Commit:** `253afc3`
 
 ### Module display-name quirks deliberately NOT fixed — 2026-09-30
@@ -104,3 +104,25 @@ How the system works: [../REPORTING.md](../REPORTING.md). Open reporting items: 
 - **Fix:** default to `span.update`.
 - **Revert:** n/a.
 - **Commit:** unknown — see `git log -S'span.update'`.
+
+## Open billing/account items (moved verbatim from the active list, 2026-12-08)
+
+Still OPEN; IDs unchanged. Closing one: move a ≤15-line summary under it as resolved history and delete the pointer in `KNOWN_ISSUES_ACTIVE.md`.
+
+### KI-77 — Billing usage has no refresh time, and live search totals differ from the billing counts (QA, 2026-11-26)
+- **Status:** open, observed on QA, not reported to Kylas · **Since:** 2026-11-26
+- **What:** `GET /v1/tenants/usage` `updatedAt` equals `renewalAt` on every read, so it is not a refresh time. Tasks, meetings, call logs, quotations: live search total = billing count; leads, deals, contacts, companies: 410, 1, 36, 40 lower; notes 2,805 against 561. The email therefore counts "created" as live-after minus live-before ([ADR 0019](../adr/0019-capacity-gate-before-any-test.md)); not confirmed: that creates reach billing only at the nightly refresh.
+
+### KI-76 — "Upgrade your plan" modal after Add: 57 tests "locator not found" (2026-11-26)
+- **Status:** open, account side; selectors **unverified** · **Since:** 2026-11-26
+- **What:** reported, not reproduced; `BasePage` names any open modal (signature `account-plan-limit`). **Next:** capture its DOM.
+
+### KI-75 — Restricted user reads `GET /v1/tenants/usage` (HTTP 200) (2026-11-26)
+- **Status:** open, Kylas bug, **not yet reported** · **Since:** 2026-11-26 (QA)
+- **Test:** `billing.rbac.spec.ts` BLR2 (`BILLING-USAGE:restricted-read`): accepted = expected failure.
+
+## Email navigation findings (2026-12-09)
+- **KI-95, `polish()` heading rule is dead code:** `renderPage()` in `src/notifications/EmailTemplate.ts` runs `addAir(body)` and then `polish(page)`. `polish()` matches `font-size:10.5px;...;color:#xxxxxx;margin(-bottom):...`, but `addAir()` has already rewritten `margin-bottom` into `padding-bottom:6px;border-bottom:1px solid #EDF0F3;margin-bottom:12px;`, so nothing matches: a full-suite render has 0 heading icons and no `class="h"`. Left unfixed (owner decision 2026-12-09: fixing restyles every heading). The back links are added by `addBackLinks()` and do not depend on it. Next: delete the dead rule, or match the post-`addAir()` style with `check:email-safety` and screenshots.
+- **KI-96, the `check:*` scripts run by hand only:** `scripts/hooks/pre-commit` runs the `waitForTimeout` grep and ESLint on staged files, `pre-push` checks branch rules, and none of the nine `.github/workflows/*.yml` or the five `Jenkinsfile*` calls any `check:` script (grep, 2026-12-09). Proposal (a separate change): one step in `dev.yml` after `npm ci`: `npx tsc --noEmit`, then `npm run check:email-links && npm run check:email-size && npm run check:scenarios && npm run check:modules && npm run check:email-safety` (offline, no secrets).
+- **Sandbox #268 `requestfailed` entries (31 in the shard files; the email said 30):** all 31 are `net::ERR_ABORTED` on resource type `xhr` (none `document`), none has a response, 28 happened in tests that passed first time and 3 in flaky tests, 0 in the one failed test (KS13b); 23 of 31 fall within 10 s of the end of their attempt (page teardown), 8 mid-test (13 s to 136 s before the end). Endpoints: `POST /v1/rules/triggers` 9, `POST /v1/ai-agent/search` 5, `GET /v1/deals/:id/pipeline` 4, `GET /v1/companies/layouts/edit/default` 3, `GET /v1/deals/layouts/edit/default` 3, `GET /v1/rules/picklist-dependencies/company/triggers` 3, `GET /v1/emails/search/smart-list/count` 2, other 2. Not proven from the report data: that each abort is a navigation (the trace would show it), so nothing was reclassified. `POST /v1/ai-agent/search` is NOT in known noise; the owner decides (it changes the health score).
+

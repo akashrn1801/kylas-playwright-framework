@@ -81,6 +81,8 @@ export class ProductsAndServicesPage extends BasePage {
       .locator('xpath=ancestor::div[contains(@class,"form-group")]')
       .locator('.invalid-feedback');
   private readonly priceInput = (): Locator => this.page.locator('input[id="0_11_input_price"]');
+  private readonly priceFieldError = (): Locator =>
+    this.priceInput().locator('xpath=ancestor::div[contains(@class,"form-group")]').locator('.invalid-feedback');
   private readonly descriptionWrapper = (): Locator =>
     this.page.locator('div[id="0_22_input_description"]');
   private readonly hsnSacInput = (): Locator =>
@@ -1033,6 +1035,25 @@ export class ProductsAndServicesPage extends BasePage {
    * message text below is copied verbatim from that live capture, not
    * guessed.
    */
+  // Staging 2026-12-08: with only a Name typed, Save is refused in the browser: Price shows "This is a required field" and no
+  // POST /v1/products is sent, so nothing is created (the standing "no new products" rule holds).
+  async assertPriceRequiredWhenSavingWithNameOnly(name: string): Promise<void> {
+    const posts = this.watchRequests((r) => r.method() === 'POST' && /^\/v1\/products\/?$/.test(new URL(r.url()).pathname));
+    try {
+      await this.fill(this.nameInput(), name, 'product name');
+      await this.click(this.saveButton(), 'Save (price required check)');
+      await this.withSessionExpiryRecovery(() =>
+        expect(this.priceFieldError(), 'Price should be reported as required').toHaveText('This is a required field', {
+          timeout: config.timeouts.expect,
+        })
+      );
+      expect(posts.sentCount(), 'No product may be created by a save that is refused').toBe(0);
+      logger.success('Price is required: "This is a required field", nothing sent');
+    } finally {
+      posts.stop();
+    }
+  }
+
   async assertDuplicateNameFieldError(): Promise<void> {
     await this.withSessionExpiryRecovery(() =>
       expect(

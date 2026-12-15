@@ -1,7 +1,7 @@
 import { Page, Locator, expect } from '@playwright/test';
-import { BasePage } from '../../core/BasePage';
-import { config } from '../../../config/config';
-import { logger } from '../../utils/logger';
+import { BasePage } from '../../../core/BasePage';
+import { config } from '../../../../config/config';
+import { logger } from '../../../utils/logger';
 
 // WHY this module exists (2026-11-26, Billing exploration, QA): Setup → Billing shows the account's capacity
 // (records, storage, custom fields, …) and its plan. This page object only READS. It has no method that clicks
@@ -92,23 +92,6 @@ export class BillingPage extends BasePage {
       expect(this.planCards().first()).toBeVisible({ timeout: config.timeouts.navigation })
     );
     logger.success('On Billing → Subscription Details');
-  }
-
-  /**
-   * RBAC: open a billing URL as a user who must NOT have it and report whether the app's "Forbidden" page is shown.
-   *
-   * WHY a plain goto and a boolean, not navigateTo() + withSessionExpiryRecovery(): "Forbidden" is also what an
-   * invalid session renders, so those combinators would try to "recover" from the very page this test expects
-   * (the same collision FormFieldsConfigPage documents for its RBAC checks). The caller asserts the boolean.
-   */
-  async openAndReadForbidden(path: 'usage-statistics' | 'subscription-details'): Promise<boolean> {
-    logger.info(`Opening Billing → ${path} without permission`);
-    await this.page.goto(`${config.appUrl}/setup/billing/${path}`, { waitUntil: 'domcontentloaded' });
-    // a plain div beside a "Home" button, not a heading (page snapshot, QA 2026-11-26)
-    const forbidden = this.page.getByText('Forbidden', { exact: true });
-    const content = this.usageCards().or(this.planCards());
-    await forbidden.or(content).first().waitFor({ state: 'visible', timeout: config.timeouts.navigation });
-    return forbidden.isVisible();
   }
 
   // ──────────────────────────────────────────────────────────

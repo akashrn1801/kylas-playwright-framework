@@ -3,7 +3,7 @@
 > **Purpose:** The only list of OPEN problems in this repo — one short entry each. Resolved history lives in [known-issues/](./known-issues/README.md); real Kylas product bugs are tracked outside this repo.
 > **Read when:** triaging a failure ("is this already known?"), picking up follow-up work, or closing/adding an issue at the end of a task (Definition of Done step 3).
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-12-03 @ c562351
+> **Last verified:** 2026-12-15 @ 6d6cda9 (the commit sandbox #275 ran on; the later f454be1 only adds workflow files)
 
 **Rules.** Open items only. Entry ≤ 8 lines: Status · Since · What · Evidence / next check · History link. IDs (`KI-nn`) are stable — never renumber. When an item is closed, move a ≤15-line summary to its topic file (template in [CONTRIBUTING_TESTS.md](./CONTRIBUTING_TESTS.md#size-policy)) and delete the entry here. Status: **open** (confirmed, not fixed) · **inconclusive** (investigated, no root cause; do not re-close without new evidence) · **unverified** (carried over, not re-checked against the repo on the date above).
 
@@ -11,15 +11,63 @@
 
 ## A. Failing / flaky tests
 
+### KI-98 — Staging 429/5xx under load: retry policy proved offline, sandbox #272 on 2fba162 passed 1048 (class b, 2026-12-09)
+- **Status:** hardened, ladder proven offline only · **Since:** 2026-12-09 · **What/limits:** [ADR 0030](./adr/0030-transient-retry-policy-and-load-shaping.md), audit [BACKEND_CALL_AUDIT.md](./BACKEND_CALL_AUDIT.md); the Notes/Reports 0-element cause is open.
+- **Evidence:** #271 shard 2: all 102 API 429s in one 60.0 s window (11:53:00.354-11:54:00.002 UTC), the 429 page gave up after 4 refreshes (22-23 s). #272 `leads.rbac.spec.ts:1519`: `createLead` 429 from 18:33:36 to at least 18:34:09, gave up after 4 attempts and 6 s. Now one ladder for the page and every API call: 3/5/8/12/15/15 s (+-15%), 7 attempts on 429 only, Retry-After wins, 90 s per-test budget; confirm on the next shard log. **Sandbox #275 (6d6cda9, 2026-12-15, green):** 12 real Kylas 429s in the formFields contact job, ladder retried 4, recovered 3, gave up 0, 0 failed; the blank-page guard was not needed (0 events).
+- **Call-logs list view (closed 2026-12-10):** `call-logs.spec.ts:156` met L68's Kanban view; the app caches the preferred list in IndexedDB `kylasStorage.user.preferredSmartlist` and does not call `GET /v1/search-lists/preferred` on reload, so a context that loaded Kanban keeps it. Fixed on one machine by the shared reader lock (2-worker proof 3/3); other shards stay open (design in CHANGELOG).
+
+### KI-100 — Sandbox #272 flaky tests (7), classified 2026-12-10; all fixed, staging proof 2026-12-10 passed (items 1-12); verified clean in sandbox #275 (all seven passed, none flaky)
+- contacts:244 / FFRC16 (Add form opened empty after 429s) -> `openFormWithRecovery`; NT3 (slow notes searches vs a fixed 15 s) -> `waitForListLoaded`; call-logs:756 (re-rendered shut menu) -> `reopen`; tasks:433 (one-shot count); R65 `reports:1000` (report minute window vs API seconds) -> `floorToReportMinute` + stable reads; leads.rbac:1519 (KI-98); L68 cached board view -> `recoverFromCachedBoardView`. #273: FFRC16's form ladder, the API, 429-page and Add-form ladders all ran on real 429s and recovered; board recovery not triggered (no collision).
+
+### KI-101 — Sandbox #273 (b59b763): deals.rbac 1107, 212, 565, 593 and shortcuts KS11a (classified 2026-12-10, fixes in the round 4/5 commits; 1107, 212, 565, 593 and KS11a verified clean in sandbox #275, 2026-12-15)
+- **1107 (d + b):** timed out at 480 s on both attempts: no hang, a uniform slowdown on a busy shard; the one-time task relation targets (118/113 s) sat inside the test budget (a fresh worker pays them again) -> fixture `relationTargetsReady` with its own timeout; a 15 s missed entity-GET response -> `responseSinceNavigation`. Same hidden cost in any spec using DealsPage.createDeal without named records, TasksPage.fillRelation, MeetingsPage.fillRelatedTo, addContactToDeal: deals.rbac declares `relationTargetRoles`, the others still build lazily (a warning names it).
+- **212 (b + d):** the app signed the user out after `GET /v1/contacts/has-duplicates` 400 001002 (08:43:15.207; why unexplained, KI-81/92 family); the wait began on /signIn and the helper page had no recovery -> both fixed. **565 (b):** `notes/relation` and `tenants/usage` hung 15-27 s -> in-flight extension. **593 (b):** `GET /v1/companies/lookup` 400 000000 "Connection prematurely closed BEFORE response" after 11.55 s -> ADR 0014 amendment.
+- **KS11a (class b + d, fixed in the round 5 commits, verified clean in sandbox #275):** `shortcuts.spec.ts:737` hit a 429 window (10:52:39.9-40.1: `entities/label`, `users/me/settings`, `users/me/permissions`, no Retry-After) and the app showed Forbidden and never sent `users/me`; `openWithoutDismissal` waited 120 s for it (the test budget) with no Forbidden/429 detection. Now `expectIntroOpen` waits 20 s (up to 45 s only while a `/v1/` call is in flight) on the module's start-up recovery (ForbiddenHome + a start-up 429: reload, 2/6/15/22/28 s, 75 s budget) and fails by name; other failures (a 401 on users/me) are thrown at once. Proof K1-K6.
+### KI-102 — Sandbox #275: restricted FFRPS24 failed once on the first attempt, passed on retry (flaky, class unexplained, seen once)
+- **Status:** open, **unexplained** · **Since:** 2026-12-15 (sandbox #275, 6d6cda9)
+- **Evidence:** `FFRPS24 restricted user should confirm a valid Email value is accepted when editing a product` (`productsAndServicesFieldLimits.rbac.spec.ts:887`): `expect(nameInput).not.toHaveValue('')` timed out at 10 s ("element not found"), `ProductsAndServicesPage.ts:779`; passed on retry. No Kylas 429 in its shard. Not the same symptom as the older FFRPS24 failure in [sharding-and-locks.md](./known-issues/sharding-and-locks.md).
+- **Next check:** keep its `trace.zip` on a recurrence (was the edit form open but empty, or not open?); no fix guessed.
+
+### KI-97 — Deals: the share-rule page may show every switch off after a save from the page (class a, staging)
+- **Status:** open, seen once, not reproduced since · **Since:** 2026-12-08
+- **Evidence:** (restricted tab) deal rule saved with update on: PUT 200, the restricted user got it; the reopened page (after 30 s too) shows all switches off. The share POST id is the rule id for leads only: use the row's `#check_<id>`. 2026-12-09: 5 never-saved rules, page = API.
+
+### KI-92 — Fixture POST: one `400 001002` in globalSetup, token valid 0.3 s later; unexplained (sandbox 48043499497)
+- **Status:** hardened (name-checked retry, `globalSetup.ts`), root cause not confirmed; no staging run yet · **Since:** 2026-12-08 · [evidence](./known-issues/session-expiry-and-auth.md)
+
+### KI-91 — Three first-attempt setup failures, cause not established (QA 2026-12-08)
+- **Status:** open, **unexplained** (not labelled flakes; all passed on re-run) · **Since:** 2026-12-08
+- **Evidence:** (1) deals.rbac:559 07:15Z: Add Contact company lookup returned no options 30 s after the company was saved; status not logged. (2) contacts.rbac:469 08:02Z: `GET /v1/contacts/491527` not seen in 15 s, the reload retry failed too; no trace kept. (3) reports.rbac:336 08:23Z (class b, proven): `POST /v3/reports/search` answered HTTP 500; 6/6 on re-run. None is 01503001 or a start-up 429 (the 429s in those runs are Sentry `envelope` posts). (4) 2026-12-09: both fresh logins failed attempt 1 ("no userId"), attempt 2 passed. (5) 2026-12-08 TK28: `page.goto` 60 s timeout, bundles 19-40 s, 1.9 s later. **Next check:** keep `test-results/` before any re-run; on a recurrence read the trace's network for the lookup / detail GET.
+
+### KI-90 — QA custom-field Date picker changes with the frontend build; `selectDateCustomField` knows only the old one (class a, QA 2026-12-08)
+- **Status:** open, not fixed (outside the notes work; the helper needs to handle both widgets, a decision) · **Since:** 2026-12-08
+- **Evidence:** builds `index.973155bc916142e6` (6/6 fresh Add Lead loads), `55b17866537d8f20`, `7f4d52f9d3ca54bd` render `react-datepicker` + `moment-date-picker` (nav `aria-label` "Previous month"/"Next month", month/year dropdowns); `e3b386f48e136752` (46/46) and `bbf98e22433a8f40` (6/6) render the react-dates one the helper waits for (`BasePage.ts:3419`, 10 s wait for 'Move forward to switch to the next month.'). 9 failures at that line in one day (CO9, deals:559/:977, leads.rbac:474, tasks.spec:129, tasks.rbac:214; 5 traces, all new picker). QA serves different builds within the hour. **Next check:** same probe (open Add Lead, click `customFieldValues.cfDate`).
+
+### KI-85 — Staging: `POST /v1/notes/tasks/related/search` answers 404 `NOT_FOUND`; the lead's Tasks notes tab is empty (class b: staging backend lacks the endpoint)
+- **Status:** open (env/backend, for the stage owners); tests adapted · **Since:** 2026-12-07 (QA has the endpoint; the Meetings related endpoint works on staging, NT6 passes)
+- **Evidence:** staging NT5 2/2: note saved (`POST /v1/notes/relation` 200), Tasks tab shows "No notes found" after a 404 `{"status":"NOT_FOUND"}`.
+- **Tests:** `NotesPage.selectTasksTab()` returns false only for that 404 + NOT_FOUND (warning in the log); NT5 then skips with that reason, NT3 omits its Tasks empty-state check and adds a `skipped-check` annotation (the 404 also renders "No notes found", so it never counts as a pass). On QA both run for real. **Next check:** when the stage owners deploy it, the skip stops by itself.
+
+### KI-84 — `POST /v1/meetings` right after a lead is created: 422 `01503001` "Invalid lead summary response." (app lag, QA)
+- **Status:** open (app); `createMeetingOnLead` repeats the POST, capped ([ADR 0014](./adr/0014-definitive-errors-and-ready-signals.md) amendment 2026-12-07) · **Since:** 2026-12-07
+- **Evidence (QA):** 8 runs: 7 repeated, 3 needed the 3rd attempt (the cap), 0 exhausted, 0 duplicates. Count: `grep -c "recovered from 01503001"`. Next: app-team repro; remove the repeat when fixed.
+
+### KI-83: open (app + env), moved verbatim to [keyboard-shortcuts.md](./known-issues/keyboard-shortcuts.md) (2026-12-10, to keep this file under its budget).
+
+### KI-82 — A role's display name missing from userNames.json: tests read the wrong page (qa run 47276248898, shard 2, 2026-12-04)
+- **Status:** fixed in code, not verified live (no CI run yet) · **Since:** 2026-12-04
+- **Symptom / root cause:** shard 2 logged "Could not capture display name for restricted"; quotations.rbac and ui/leads/leads.spec.ts:335 failed after a 60 s click in `getLoggedInUserName`. globalSetup saved the name only if a listener on GET `/v1/users/me` caught it within 2 s, and `getLoggedInUserName` clicked the CURRENT page's `.user-profile-dropdown`, so it could never return another role's name.
+- **Fix:** `resolveUserDisplayName(role)` (`src/auth/userDisplayName.ts`): file entry, else GET `/v1/users/me` with THAT role's token, else an Error naming role, file and status; `npm run check:user-display-name`. Close after a green CI run where `restricted` is missing from the listener.
+
 ### KI-03 — Quotations "auto-reveal a hidden field" is a timing outlier
 - **Status:** open · **Since:** 2026-09-09
 - **What:** `@regression admin should auto-reveal a hidden field immediately after editing it, without re-toggling` (`quotations.spec.ts`) and its restricted twin (`quotations.rbac.spec.ts`) run several times longer than the same Hide-Empty-Fields test in every other module. Recurring Companies / Products & Services Hide-Empty-Fields failures in the 2026-09-29 run match the same shape.
-- **Next check:** needs the test's own `trace.zip` (CI interleaves two workers' log lines, so the log alone cannot isolate the slow step). No guessed fix applied.
+- **Next check:** needs the test's own `trace.zip` (CI interleaves two workers' log lines). No guessed fix applied.
 
 ### KI-04 — Inconclusive one-off flakes (do not re-close without new evidence)
 - **Status:** inconclusive · **Since:** 2026-07-06 … 2026-08-03
-- **What:** six one-off flakes (Deals shared-deal Call-log permission; Quotations RBAC ~8-min `openCreateForm()` timeout; call-logs company live-search "no options"; meetings reschedule 3× HTTP 500; tasks RBAC edit-modal hang; meeting-creation 500 / Deals RBAC Task-permission timeout), each a single or unreproducible occurrence. Detail: [rbac-and-test-isolation.md](./known-issues/rbac-and-test-isolation.md), [locators-and-timing.md](./known-issues/locators-and-timing.md).
-- **Watch, 2026-11-25 (sandbox #240, each passed on retry, cause unclear, no change):** `dashboard.rbac:501` DB22 ("Target page ... closed" waiting for `.dashboard-header h2`: the test ran out of time); `dashboard.rbac:523` DB23 (dashlet-wizard radios not visible in 120 s); `call-logs.spec:56` (`GET /v1/users/me` never sent after the page's 3 requests were aborted).
+- **What:** six one-off flakes (Deals shared-deal Call-log permission; Quotations RBAC ~8-min `openCreateForm()` timeout; call-logs company live-search "no options"; meetings reschedule 3× HTTP 500; tasks RBAC edit-modal hang; meeting-creation 500 / Deals RBAC Task-permission timeout). Detail: [rbac-and-test-isolation.md](./known-issues/rbac-and-test-isolation.md), [locators-and-timing.md](./known-issues/locators-and-timing.md).
+- **Watch, 2026-11-25 (sandbox #240, each passed on retry, no change):** `dashboard.rbac:501` DB22, `dashboard.rbac:523` DB23 (dashlet-wizard radios not visible in 120 s), `call-logs.spec:56` (`GET /v1/users/me` never sent).
 
 ### KI-05 — Dashboard render race (DB33 / DB36) and the stuck-dashlet symptom
 - **Status:** open · **Since:** 2026-09-02
@@ -36,95 +84,42 @@
 - **What:** HTTP 400 `000000` "Failed to resolve '…' and search domain query" / "Connection prematurely closed BEFORE response" on `POST /v1/contacts/`, `GET /v1/quotations/layout/{list,create}` and (staging) `POST /v1/quotations/`. Detail: [rate-limits-and-error-pages.md](./known-issues/rate-limits-and-error-pages.md).
 
 ### KI-51 — Sandbox 40821683680: cross-shard admin session storm
-- **Status:** open; measured 2026-11-04 on QA and staging: a new login does NOT invalidate other access tokens; the mid-run refresh path (`GET /v1/tokens/refresh/`) is untested; per-worker re-login storm addressed by ADR 0016 S1/S2 (code on this branch, not yet proven under the 10-worker sandbox load) · **Since:** 2026-10-29
-- **What:** all shards share one admin; shard 3 proactively re-logged in (595 s left) at 05:26:50 and shards 1, 2, 4 saw `Session expiry detected` within 3 s, re-logging in until 05:34. First `/sales/` race capped; the storm is untouched.
-- **Ask / next check:** does a new admin login kill older tokens on staging? Should CI refresh admin at all? [session-expiry-and-auth.md](./known-issues/session-expiry-and-auth.md).
+- **Status:** open; measured 2026-11-04: a new login does NOT invalidate other access tokens; the mid-run refresh path (`GET /v1/tokens/refresh/`) is untested; re-login storm addressed by ADR 0016 S1/S2 (not yet proven under the 10-worker sandbox load) · **Since:** 2026-10-29
+- **What:** all shards share one admin; shard 3 re-logged in proactively (595 s left) and shards 1, 2, 4 saw `Session expiry detected` within 3 s, re-logging in for 8 min. **Next:** does a new admin login kill older tokens on staging? Should CI refresh admin at all? [session-expiry-and-auth.md](./known-issues/session-expiry-and-auth.md).
 
 ### KI-72 — Task relation picked a record another shard deleted: fixed, summary in [rbac-and-test-isolation.md](./known-issues/rbac-and-test-isolation.md)
 - **Open:** a limiter change is unproven; the quotations list-layout 429 is not recovered.
 
 ### KI-78 — Ctrl K "Keyboard shortcuts" announcement covers the page (QA, 2026-11-27)
-- **Status:** second fix 2026-12-01, **not yet verified on QA** (offline `check:fail-fast` only; the first fix was verified on QA 2026-11-27) · **Since:** 2026-11-27 (dev smoke 45807808557: 15 of 51; qa run 46019807812: 48 of 66 failures, `<div class="shortcuts-intro-layer">` "intercepts pointer events" on raw `locator.click` in page objects, mostly RBAC specs)
-- **Root cause (run 46019807812):** globalSetup's own login (`establishRole`) never dismissed the pop-up, so every saved state lacked `kylas.keyboardShortcuts={"seen":[userId]}` and each test context started with it pending; BasePage guards check once before a BasePage click and miss raw clicks (`TasksPage:578`, `DealsPage:2820`, `ContactsPage:1274`, `LeadsPage:2227/3197/3226`).
-- **Probed live (QA, both users):** `div.shortcuts-intro[role=dialog]`; Try it now / See all shortcuts / Maybe later / Shortcut settings, Esc and Enter also mark it seen; browser-only, a new login shows it again. Staging/prod unknown (the state check skips an environment without the header palette button).
-- **Fix:** (1) `establishRole` and both `AuthManager` UI logins call `ensureIntroSeen` (dismiss up to 8 s, else write the user into `seen` directly; throws only without a userId), `reauthenticatePage` dismisses, and `saveGuardedStorageState(..., { requireIntroSeen: true })` refuses an unmarked state ([ADR 0020](./adr/0020-intro-popup-at-source-and-context-handler.md)); (2) `installIntroPopupGuard(context)` (locator handler on every page of every test context, new tabs included); opt-out `test.use({ introPopupGuard: false })` for the intro tests; (3) BasePage guards unchanged. Not covered: raw `page.keyboard.*`.
-- **Next check:** one QA run: no "intercepts pointer events"; globalSetup logs the dismissal or "wrote user ... into kylas.keyboardShortcuts.seen directly"; "(context safety net)" lines show what the handler caught.
+- **Status:** second fix 2026-12-01, **not yet verified on QA** (offline `check:fail-fast` only; the first fix was verified 2026-11-27) · **Since:** 2026-11-27 (qa run 46019807812: 48 of 66 failures, `<div class="shortcuts-intro-layer">` "intercepts pointer events" on raw `locator.click`, mostly RBAC specs)
+- **Root cause:** globalSetup's login (`establishRole`) never dismissed the pop-up, so saved states lacked `kylas.keyboardShortcuts={"seen":[userId]}`; BasePage guards check once before a BasePage click and miss raw clicks. Live (QA): `div.shortcuts-intro[role=dialog]`; its buttons, Esc and Enter mark it seen; browser-only. Staging/prod unknown.
+- **Fix:** (1) `establishRole`, `AuthManager` UI logins and `reauthenticatePage` dismiss it (`ensureIntroSeen`, else write the user into `seen`); `saveGuardedStorageState(..., { requireIntroSeen: true })` refuses an unmarked state ([ADR 0020](./adr/0020-intro-popup-at-source-and-context-handler.md)); (2) `installIntroPopupGuard(context)` (opt-out `test.use({ introPopupGuard: false })`). Not covered: raw `page.keyboard.*`. **Next check:** one QA run: no "intercepts pointer events".
 
-### KI-77 — Billing usage has no refresh time, and live search totals differ from the billing counts (QA, 2026-11-26)
-- **Status:** open, observed on QA, not reported to Kylas · **Since:** 2026-11-26
-- **What:** `GET /v1/tenants/usage` `updatedAt` equals `renewalAt` (21 May 2027) on every read, so it is not a refresh time; the page's "Data shown until" shows today's date. Tasks, meetings, call logs and quotations: live search total = billing count; leads, deals, contacts, companies: 410, 1, 36, 40 lower (search index); notes 2,805 against 561.
-- **Effect:** the email shows no refresh time and counts "created" as live-after minus live-before ([ADR 0019](./adr/0019-capacity-gate-before-any-test.md)). Not confirmed: that creates reach billing only at the nightly refresh (needs a run that creates).
-
-### KI-76 — "Upgrade your plan" modal after Add: 57 tests "locator not found" (2026-11-26)
-- **Status:** open, account side; selectors **unverified** · **Since:** 2026-11-26
-- **What:** reported, not reproduced; `BasePage` names any open modal (signature `account-plan-limit`). **Next:** capture its DOM.
-
-### KI-75 — Restricted user reads `GET /v1/tenants/usage` (HTTP 200) (2026-11-26)
-- **Status:** open, Kylas bug, **not yet reported** · **Since:** 2026-11-26 (QA)
-- **Test:** `billing.rbac.spec.ts` BLR2 (`BILLING-USAGE:restricted-read`): accepted = expected failure.
+### KI-75, KI-76 and KI-77: open billing/account items in [reporting-and-notifications.md](./known-issues/reporting-and-notifications.md) (moved there verbatim on 2026-12-08 to keep this file inside 30k).
 
 ### KI-74 — Staging: `POST /v1/deals/` sent, then `net::ERR_FAILED` (2026-11-25)
 - **Status:** open, Kylas/environment side · **Since:** 2026-11-25
 - **What:** sandbox #240 `deals.rbac:1518`: create sent +281 ms, no answer for 120 s, `net::ERR_FAILED`; passed on retry. The request left the browser, so not a lost click; see KI-71 for the stall pattern.
 
-### KI-71 — Staging-wide API stalls: 2026-11-18 once, 2026-11-19 three windows in one run (sandbox 44361216176, 44464192762)
-- **Status:** open, environment (staging backend), 4 windows in 2 days · **Since:** 2026-11-18
-- **What (11-18):** every `/v1/` call held about 58 s, released together at 18:37:04-09 on 3 shards; `POST /v1/deals/` 500 `01003002` after 46 s, a contact create unanswered in 45 s, a Products lookup unanswered in 10 s. All passed on retry.
-- **What (11-19, f635980, 5 shards, 4 workers each):** windows where every worker of a shard logged nothing, released together: 05:26:11-44 (s2, s5), 05:32:46-05:33:46 (all 5, released 05:33:44-46: list waits 59.5 s and 59.3 s), 05:40:54-05:41:36 (s1, s2, s4, s5). Proven by trace or log (request sent, no answer): login.spec:16 attempt 1 (login PUT; attempt 2 got 200, then no post-login request until the release), meetings.rbac:189 (`contacts/lookup`), tasks.rbac:39 (`users/lookup`, `tasks/search`), contacts.rbac:81 (`users/lookup` x5, `tenants/usage`), contacts.rbac:572 (`POST /v1/contacts/` 44,683 ms). deals.rbac:323: hold proven, but the app dropped its requests at 60 s and the test waited on a dead page (now reloads once on a transport failure). call-logs.rbac:472 attempt 1: probable, unproven (lookup returned 0 options inside the 05:41 window).
-- **Not holds (ours):** deals.rbac:666, call-logs.rbac:247, call-logs.rbac:472 retry, call-logs.spec:554 (causes in CHANGELOG); fixed or instrumented 2026-11-19. Run 44533064234 (accf30e): another all-worker stall 13:42:37-13:43:20Z (s4, s5), then 429 pages: KI-72.
-- **Tests:** no wait passes a stall. Create captures, saves, `LoginPage` and lookups say "sent, no answer" or "never sent"; list/detail failures append `describePageStall()`.
-- **Next check:** compare timestamps across shards on a recurrence; ask Kylas for gateway logs for 2026-11-18 18:36-18:37Z and 2026-11-19 05:26, 05:32-05:33, 05:40-05:41Z.
-
-### KI-70 — Quick-task "Assigned To" menu closes at once: it opens on hover and the click steals its focus (2026-11-18)
-- **Status:** root cause found in the app bundle 2026-11-19; fixed, verify in sandbox · **Since:** 2026-11-17
-- **What:** CO10, COR9, sandbox 44258530411 (deals.rbac:574), 44361216176 (companies.rbac:330, contacts.rbac:174). Both 44361216176 errors: focusin INPUT +165/+181 ms, menu ADDED, focusout INPUT -> `BUTTON.assign-to` 4 ms later, menu REMOVED 6 ms after, lookup fired after the removal, the second click adds no event.
-- **Cause (bundle `index.d0a7f5a2…`, quick-task form):** `button.assign-to` has `onClick: preventDefault` and opens on `onMouseEnter`; the Field renders with `autoFocus` and `input.onBlur` closes it. Playwright's click moves the pointer (mouseenter: menu renders, input focused) then mousedown: the browser focuses the button, the input blurs, the menu closes. It passes if mousedown lands before the autofocus. A second click cannot reopen it (pointer already over the button: no new mouseenter). Due date and Priority also open on mouseenter (no blur handler). The Tasks Add dropdown (tasks.rbac:273) is a Bootstrap click toggle, cause unconfirmed.
-- **Fix (2026-11-19):** `openMenuAndWaitForItem(..., {openBy:'hover'})` for Assigned To and due date (pointer parked, `hover()`, one retry); 20/20 opens passed. Close after a clean sandbox run. Tasks Add dropdown: Bootstrap click, unchanged.
+### KI-71 — Staging-wide API stalls (2026-11-18/19): open, environment; moved verbatim to [known-issues/watch-items.md](./known-issues/watch-items.md) (2026-12-07)
 
 ### KI-69 — Restricted owner's lead menu without "Delete" (2026-11-16)
 - **Status:** open, cause found, fix awaiting verification · **Since:** staging `leads.rbac.spec.ts:762` (12/12 fail), 698
 - **What:** own lead's ellipsis menu had only "Clone" and "Trigger Sequence" although the API said `recordActions.delete: true`. Cause: `restricted.json` (re-auth of a signed-out page, 17:04Z) lacked `userId/tenantId/userName/slingApp`; rebuilt: both pass 2/2. Fix: state guard + globalSetup key check (ADR 0017); close after the next full runs.
 
-### KI-68 — App shell stuck on "Loading" after a direct-URL navigation (2026-11-16)
-- **Status:** open, intermittent, backend/network side proven by the network log · **Since:** staging `leads.rbac.spec.ts:744` x24 (2 of 24)
-- **What:** after `goto /sales/leads/details/<id>` the page stayed on the splash: `GET /v1/entities/label` and `/v1/tenants` were never answered (HAR -1), so no lead GET followed; `waitForLeadDetailsPage()` failed by name.
+### KI-63, KI-64, KI-67 and KI-68: open, moved verbatim to [watch-items.md](./known-issues/watch-items.md) on 2026-12-09 to keep this file inside 30k.
 
-### KI-67 — Clone lead form: Last Name sometimes loses the " Copy" pre-fill (2026-11-16)
-- **Status:** open, tracked; tests do not fail on it (owner 2026-11-17: not an app bug) · **Since:** sandbox 38855451748 (2026-10-16); staging 2/24, 3/24 at 4 workers
-- **What:** probe (store hook, traced, restricted): passing opens (38/38): FORM_SUCCESS(44) -> INITIALIZE(42) 3-21 ms later -> `CHANGE lastName "X Copy"` after the fields register. The failing open (1 of 39): CHANGE +484 ms (no field registered), then INITIALIZE(42) +508 (47 ms after FORM_SUCCESS(44)): Copy gone.
-- **Test:** `cloneLead(original)` must pass: "Clone Lead" form open, original first name in it, save gives a NEW id. A missing " Copy" only adds a `known-issue` annotation + warning.
+### KI-66: open, moved verbatim to [products-and-services.md](./known-issues/products-and-services.md) on 2026-12-08 to keep this file inside 30k.
 
-### KI-66 — Deal edit: Actual Total not recalculated after a product attach; 3 tests re-enabled with a runtime verdict (2026-11-18)
-- **Status:** open; PS14, PS11 and D51 re-enabled 2026-11-19 (`test.fixme` removed; stuck attach = expected failure with the KI-66 annotation, anything else red); app edit-form race, not reported to Kylas for now · **Since:** 2026-10-09 (QA), 2026-11-16, 2026-11-18
-- **Tests:** P&S PS14 / PS11 (`:161`) and D51 (`deals.spec.ts`, 11 installments): pick the admin-owned product on a deal during edit, Distribute Equally -> "Yes, Proceed" -> Save. Kept: `DealsPage.updateDealAttachingProduct` (runtime known-bug verdict) and the `updateDeal` guard.
-- **Issue:** when the edit form's cached layout and the deal GET land together, `formFieldIndex` is never built, so `isActualValueFieldPresent` is false: Estimated updates, Actual Total and the banner do not, Save -> 400 `01001091`. Probe: 4/4 stuck runs never saw `layoutLoading=true`. Not tied to installment count; not reproduced manually.
-- **At risk, same race:** `deals.spec.ts` "admin should distribute unallocated amount equally after adding a product…": apply the same `updateDealAttachingProduct` verdict if it fails with the KI-66 message.
-
-### KI-65 — `productFixtureNeed` skips product fixtures when a file filter carries a `:line` suffix (2026-11-16)
-- **Status:** open, not fixed (workaround below) · **Since:** found 2026-11-16 reproducing sandbox run 42064754304
-- **What:** `npx playwright test tests/ui/productsAndServices/productsAndServices.spec.ts:264 ...` logs `Product fixtures: SKIPPED — file filters [...:264 ...] match none of 16 fixture-needing specs`, then the tests fail `getProductFixture: no fixture file found for ENV=staging`: `extractFileFilters` keeps the `:264` suffix, so the filter never matches a spec path (the unsafe "wrong skip" direction).
-- **Next check:** strip a trailing `:\d+` (and `:\d+:\d+`) from each filter in `extractFileFilters`; add a case to its unit check. Workaround: file path + `--grep`.
-
-### KI-64 — `assertNoFormErrors` 1.5 s grace sleep and per-module sleeps remain (2026-11-05)
-- **Status:** open, deliberate leftover (ADR 0016, B3; sleeps go to B6) · **Since:** 2026-11-04 plan RC4
-- **What:** `BasePage.assertNoFormErrors(context, confirmedSave?)` skips the 1.5 s pause only when the caller passes its confirmed save response (Tasks edit, due-date; Contacts edit; Meetings create; Call Logs edit). Others keep the pause. Other `waitForTimeout` left: ADR 0014 backoffs (`BasePage` ~1041, `authManager` ~167).
-- **Next check:** migrate the other callers to pass their `saveAndAwait` response; never raise the 1.5 s.
-
-### KI-63 — `BasePage.click()` legs stack to ~150 s worst case (2026-11-05)
-- **Status:** open, deliberate leftover (ADR 0016, B2) · **Since:** 2026-11-04 plan RC1
-- **What:** render wait (60 s) + click (15 s) + recovery render wait (60 s) + click (15 s) can exceed the 120 s CI test budget; the test then fails as "Test timeout" without the named step. Not merged into one deadline because that would cut a slow-but-healthy recovery.
-- **Mitigation:** the sign-out racer starts recovery within seconds, so the second leg normally has its full budget; CI `actionTimeout` is now 60 s (was 90 s).
-- **Next check:** after the sandbox 10-worker run, grep for "Test timeout of 120000ms" whose last step is a `click`.
+### KI-65: open, moved verbatim to [products-and-services.md](./known-issues/products-and-services.md) on 2026-12-08 to keep this file inside 30k.
 
 ### KI-62 — App crash `QuotationApprovalStateFieldValue` on a freshly loaded company page with quotations (2026-11-05)
 - **Status:** open, app (not reported, owner decision plan section 8); test avoids the trigger · **Since:** 2026-11-04
-- **What:** loading `/sales/companies/details/{id}` by URL after a quotation exists throws `TypeError: Cannot read properties of undefined (reading 'find')`; the Quotations card never renders (staging companies.spec:248 failed 3 of 5 with the old reload step, QA 3 of 8). CO12 now verifies in place and fails 2 s after an uncaught page error (ADR 0016).
-- **Next check:** reload a company with a quotation 10x; if it persists, give Kylas the stack.
+- **What:** loading `/sales/companies/details/{id}` by URL after a quotation exists throws `TypeError: Cannot read properties of undefined (reading 'find')`; the Quotations card never renders. CO12 verifies in place and fails 2 s after an uncaught page error (ADR 0016). **Next:** reload a company with a quotation 10x; if it persists, give Kylas the stack.
 
 ### KI-61 — QA deal search stopped indexing new deals (2026-11-04): "Related Deals (0)", deal tests fail
 - **Status:** open, environment (QA backend) · **Since:** 2026-11-04
-- **What:** deals created after 11:25 UTC (ids 437935-437952, all returned by `GET /v1/deals/{id}`) were still absent from `POST /v1/search/deal` 3.5 h later; company/contact/lead search were current. The company page's Related Deals card therefore showed 0 after every create.
-- **Tests:** `companies.spec.ts:331`, `:387`, `contacts.spec.ts:318` failed 2/2; `companies.spec.ts:248` and `contacts.spec.ts:244` pass about half the time (not attributed). No wait can pass while the index is stalled.
+- **What:** deals created after 11:25 UTC (all returned by `GET /v1/deals/{id}`) were absent from `POST /v1/search/deal` 3.5 h later, so the company page's Related Deals card showed 0. `companies.spec.ts:331`, `:387`, `contacts.spec.ts:318` failed 2/2; `companies.spec.ts:248` and `contacts.spec.ts:244` about half the time. No wait passes a stalled index.
 - **Next check:** repeat the search by ids when QA's indexer is restored; if the lag is seconds again, add a bounded re-issue of the app's own search (plan batch B3). [rate-limits-and-error-pages.md](./known-issues/rate-limits-and-error-pages.md).
 
 ### KI-52 — A lead shared READ-ONLY still lets the restricted user delete the admin's note and add tasks via the API
@@ -134,38 +129,45 @@
 
 ### KI-57 — `assertNoFormErrors()` reads ANY error toast, including ones from unrelated requests
 - **Status:** open (fixed only for company clone) · **Since:** 2026-10-30
-- **What:** the company clone saved ("Company cloned (Company ID: 272255)") while the Related Deals widget toasted an error (`POST /v4/reports/deals` 400 000000); the test failed with "Validation errors found in company clone form"; reproduced by forcing it to fail. Fixed for `cloneCompany()`; `failedWriteTracker` skips POSTed reads (`/reports/`, `/search` 2026-12-04); ~90 other callers keep the shape.
+- **What:** the company clone saved while the Related Deals widget toasted an error (`POST /v4/reports/deals` 400 000000) and the test failed with "Validation errors found in company clone form". Fixed for `cloneCompany()`; `failedWriteTracker` skips POSTed reads (`/reports/`, `/search`); ~90 other callers keep the shape.
 
-### KI-58 — Staging: lead and contact creates with an e-mail or phone return 400 000000
+### KI-58 — Staging: lead and contact creates return 400 000000
 - **Status:** open, root cause not confirmed (backend/config suspected) · **Since:** 2026-10-30 (uniqueness set to EMAIL_PHONE)
-- **What:** 2026-10-31 live: `POST /v1/leads` with unique e-mail and phone (`has-duplicates` false): name only 200; e-mail only, phone only, both 400 `{"code":"000000","errorDetails":[]}`. UI lead/contact creates fail alike; company create and QA pass. Needs the Kylas backend log / staging config; a 400 is no longer retried (ADR 0014).
-- **2026-11-25 (sandbox #240, `leads.spec:141`):** `POST /v1/leads/` 400 `000000` "Unexpected error occurred!!", no field errors; passed on retry. Same signature, Kylas side.
+- **What:** staging `POST /v1/leads/` answers 400 `{"code":"000000","message":"Unexpected error occurred!!"}` for a valid payload. 2026-10-30: every create with an e-mail or phone (`leads.spec:141`, sandbox #240). 2026-12-09 06:27Z: once (L10 set-up), 6 x 200 for the same payload a minute later: intermittent, class b. Needs the backend log; not retried (ADR 0014).
 
 ### KI-59 — Unverified siblings of the 2026-11-02 sandbox fixes
 - **Status:** open, watch · **Since:** 2026-11-02
-- **What:** Notes-panel clicks in Contacts/Companies/Deals do not wait for the entity header; other modules keep their own react-select pickers. **2026-11-16 (staging, 4 workers):** lead page size/sort/view are shared per-user state: L68 switched admin to Kanban while L65 (`leads.spec.ts:1409`) was sorting; no `.rt-tr` rows for 60 s. Mitigated 2026-11-18 inside `leads.spec.ts` only (`leadListPreferences.ts` lock, verified live); other lead specs on other shards are not covered. Own-smart-list isolation is impossible (`mark-as-preferred` makes it the user's only preferred list). Detail: [locators-and-timing.md](./known-issues/locators-and-timing.md).
+- **What:** Notes-panel clicks in Contacts/Companies/Deals do not wait for the entity header; other modules keep their own react-select pickers. Lead page size/sort/view are shared per-user state (staging 2026-11-16: L68 switched admin to Kanban while L65 sorted); mitigated 2026-11-18 inside `leads.spec.ts` only (`leadListPreferences.ts` lock); other lead specs on other shards are not covered; own-smart-list isolation is impossible (`mark-as-preferred`). Detail: [locators-and-timing.md](./known-issues/locators-and-timing.md).
 
 ### KI-60 — Staging report-save 500 `01403004` (Lead reports too) and quotation-save timing (2026-11-03)
 - **Status:** open · **Since:** 2026-11-03 (sandbox, staging)
-- **2026-11-19:** sandbox 44361216176 shard 1 logged 9 such 500s in 18 min; reports.spec:866 Save As failed on the attempt and the retry. Save As now has the same one retry on exactly 500 + `01403004`, after a name check (ADR 0017); an unavailable check fails by name.
-- **What:** `POST /v3/reports` 500 `01403004` hit Save As and a Lead report ("Meeting-only" is stale); both now fail at once with status/code (the one existing create retry stays). Product control stays disabled if `GET /v1/deals/{id}` fails (now a labelled fast failure). 400 "Connection prematurely closed BEFORE response" on a quotation save is KI-49, not retried. `quotations.rbac` edit-shared "Save toast not visible": hardened, cause unconfirmed, needs a trace.
-- **2026-11-25 (sandbox #240):** `POST /v3/reports` 500 seen again in the run's background errors; Kylas side, no code change.
+- **What:** `POST /v3/reports` 500 `01403004` hits Save As and Lead reports (seen again 2026-11-19: 9 in 18 min; 2026-11-25); Save As has one retry on exactly 500 + `01403004`, after a name check (ADR 0017); an unavailable check fails by name. Product control stays disabled if `GET /v1/deals/{id}` fails (labelled fast failure). 400 "Connection prematurely closed BEFORE response" on a quotation save is KI-49, not retried. `quotations.rbac` edit-shared "Save toast not visible": hardened, cause unconfirmed, needs a trace.
 
 ---
 
 ## B. Infrastructure and CI
 
+### KI-95 — `polish()` heading rule in EmailTemplate never matches (2026-12-09)
+- **Status:** left unfixed by the owner · [detail](./known-issues/reporting-and-notifications.md#email-navigation-findings-2026-12-09)
+
+### KI-96 — No hook or workflow runs the email `check:` scripts (2026-12-09)
+- **Status:** proposal only · [detail](./known-issues/reporting-and-notifications.md#email-navigation-findings-2026-12-09)
+
+### KI-94 — An `upload-artifact` network timeout (ETIMEDOUT) failed a job after its tests passed; the merge said INCOMPLETE (2026-12-08)
+- **Status:** hardened in qa, stage, main, sandbox; **not yet seen in a run**; cause (runner to artifact service) is not ours · **Evidence:** reported by the owner: the formFields (task) job went red after its tests passed and `merge-and-report` reported the run INCOMPLETE (run 48048885037, job playwright-formFields (task), job id 147483390452: the `upload-artifact` step failed with ETIMEDOUT after its tests passed).
+- **Fix:** every upload has an `id`, `continue-on-error: true` and `overwrite: true`; the merge inputs (`blob-report`, `misc-errors`, `rerun-blob`, `rerun-manifest`) get an identical retry step that fails the job if it fails too. `npm run check:ci-uploads`. Sandbox downloads `rerun-misc-errors-sandbox` by `pattern`. See [CI_PIPELINES.md](CI_PIPELINES.md) §4.5.
+- **Unproven:** the retry path has not run; whether a timed-out first upload leaves a same-name artifact behind is not documented (`overwrite: true` covers both); zero-match `pattern` is read from the action's source, not seen. **Next check:** a run with an upload failure shows the first step red, "Retry upload of ..." green.
+
+### KI-89: open, moved verbatim to [watch-items.md](./known-issues/watch-items.md) (2026-12-10, to keep this file under its budget).
+### KI-88: open, moved verbatim to [watch-items.md](./known-issues/watch-items.md) (2026-12-10, to keep this file under its budget).
+### KI-87: open, moved verbatim to [watch-items.md](./known-issues/watch-items.md) (2026-12-10, to keep this file under its budget).
 ### KI-81 — CI started on a short inherited session; the 001002 recovery unlinked a fresh state (qa 47025408944, stage 47025905352, 2026-12-03)
 - **Status:** fixed in code ([ADR 0022](./adr/0022-ci-session-window-renew-guard-and-state-replace.md)), **not yet run in CI** (state replace: hardened, unproven) · **Since:** 2026-12-03
-- **What:** a login in a live session returns the same token: both runs adopted one a local run left 11 h earlier (72-82 min left). The app's refresh answered `001002` ~12 min before its end; the recovery unlinked a state saved 1.7 s earlier by another worker, then `Session for re-auth <role> is not whole`. Back-to-back runs do the same. Detail: [session-expiry-and-auth.md](./known-issues/session-expiry-and-auth.md).
-- **Fix:** `renew-session` in qa and stage, 480 min (sandbox too); opt-in `SESSION_ENFORCE_WINDOW=1` on qa/stage/sandbox shard and formFields steps; a rejected state is replaced by a login, never unlinked.
-- **Deliberate gaps:** `main.yml`, `prod.yml`, Jenkins: no renewal (production-account logout: different risk; none on record; Jenkins owns them). `dev.yml` runs on QA with no group: a qa start logs the account out (its `renew-session` job, at the start), so a dev smoke running then (~15 min) can fail with `001002`. **Rule:** re-run it (a laptop or Jenkins run too).
-- **Next check:** first qa/stage runs: `renew-session` "OK"/"renewed", shards "ends at ... (>= 4 h)", no lone "Storage state cleared", any "replaced-same-token". Unverified: restricted logout.
+- **What:** a login in a live session returns the same token: both runs adopted one a local run left 11 h earlier (72-82 min left); the app's refresh answered `001002` ~12 min before its end and the recovery unlinked a state saved 1.7 s earlier by another worker. Detail: [session-expiry-and-auth.md](./known-issues/session-expiry-and-auth.md).
+- **Fix:** `renew-session` in qa and stage (sandbox too); opt-in `SESSION_ENFORCE_WINDOW=1`; a rejected state is replaced by a login, never unlinked. **Gaps:** `main.yml`, `prod.yml`, Jenkins have no renewal; a `dev.yml` smoke running while a qa start logs the account out can fail with `001002` (re-run it).
+- **Next check:** first qa/stage runs: `renew-session` "OK"/"renewed", no lone "Storage state cleared", any "replaced-same-token".
 
-### KI-79 — Sandbox selective targets assumed one shard (run 45942780971, 2026-11-27)
-- **Status:** open (fix applied, one real sandbox run still to confirm) · **Since:** 2026-11-27
-- **What:** detect-tests.sh picked 16 specs (~450 tests, tag edits, no core file) and `sandbox.yml` ran them as ONE shard (`--shard=1/1`, only the literal `--grep @regression` goes through `plan-shards.ts`); the job hit the 3 h limit and the rerun, formFields and merge jobs were lost. Now a selective target above `SELECTIVE_ESCALATION_THRESHOLD` (150, `.github/scripts/escalate-selective-target.sh`) escalates to `--grep @regression` with every formFields entity; `check:selective-escalation` covers 450/151 (escalate) and 150/30/smoke/regression (unchanged).
-- **Next check:** the first real sandbox run with a >150-test selection (expect the log line "selective target of N tests exceeds 150: escalated ..."). Known side effects: the count includes formFields tests, and the escalated run is `@regression` only, so it can be fewer tests than selected and also covers untouched modules. Selective targets of 150 or fewer still run as one shard.
+### KI-79, KI-86 and KI-93: watch items in [watch-items.md](./known-issues/watch-items.md) (moved there verbatim on 2026-12-08 to keep this file inside 30k).
 
 ### KI-40 / KI-41 / KI-42 and the Call Logs re-open note: watch items in [reports-module.md](./known-issues/reports-module.md), [products-and-services.md](./known-issues/products-and-services.md) and [locators-and-timing.md](./known-issues/locators-and-timing.md).
 
@@ -173,32 +175,7 @@
 
 ## D. Accepted behavior / decisions needed
 
-- **KI-79 — formFields tests tagged `@smoke @prodSafe` but not `@regression`** (18 tests: FF…1 to 3 for company, contact, deal, lead, productsAndServices, task). Status: decision needed · Since: 2026-11-26. A `--grep @regression` run skips them (found via Billing in build #242; the 14 other offenders were tagged). Tagging them changes the formFields matrix in regression selections, so it is decided separately. `check:conventions` rule `missing-regression-tag` allows these 6 files through `MISSING_REGRESSION_ALLOWLIST`; remove the entries when decided.
-- **KI-78 — the parser keeps a second leading tag in `TestResult.title`** (`@prodSafe admin: ...`, 41 tests; build #242 showed it in the slowest-tests list). Status: accepted · Since: 2026-11-26. `ReportParser` strips only the first tag because run history keys on the title (see `normalizeTestTitle`); changing it would reset recurring-flaky history for those 41 tests once. The email strips every leading tag for display only. Next: strip in the parser with a one-time history migration, if ever worth it.
-- **KI-11, KI-16, KI-21, KI-23, KI-24, KI-25, KI-26, KI-35, KI-44, KI-50, KI-53/54/55** (framework hygiene and one-off watch items) moved verbatim to [known-issues/watch-items.md](./known-issues/watch-items.md) (2026-11-26).
-- **KI-30 / KI-31 / KI-32 / KI-33** (accepted behavior and decisions needed: display names, Lead edit fields, Company Website negative test, Quotation report entity on QA only) moved verbatim to [known-issues/watch-items.md](./known-issues/watch-items.md) (2026-11-18), text unchanged, IDs stable.
-- **KI-80** (Keyboard shortcuts: six Kylas quirks the tests avoid, B3 B4 B6 B7 B8 B10; open, low) moved verbatim to [known-issues/keyboard-shortcuts.md](./known-issues/keyboard-shortcuts.md) (2026-12-02), text unchanged, ID stable.
-
-## Watch items moved to [known-issues/watch-items.md](./known-issues/watch-items.md) (2026-11-04)
-
-Still open, text unchanged, IDs stable; moved only to keep this file's size under its budget.
-
-| ID | Item | Status |
-|---|---|---|
-| KI-01 | FFPS5: stable across re-testing, root cause unconfirmed | inconclusive (currently stable; original symptom never repro |
-| KI-02 | FFRPS8 is a load-dependent flake with no prior record | inconclusive |
-| KI-06 | Part of the first sharded qa run's elevated flaky count is not root-caused | unverified |
-| KI-07 | `browser.newContext()` CDP Protocol error: one occurrence, cause unconfirmed | inconclusive |
-| KI-34 | Field-config reset job and concurrency groups: never run, GitHub behaviours unconfirmed | unverified (implemented 2026-10-06; only |
-| KI-36 | Sandbox formFields split never exercised in a real CI run | unverified (implemented 2026-10-07) |
-| KI-38 | Sandbox formFields entity selection: never exercised on GitHub | unverified (implemented 2026-10-08) |
-| KI-37 | Install-step bound and incomplete-run handling: unproven by a real run's logs | partly confirmed (implemented 2026-10-08 |
-| KI-12 | Sequenced formFields-after-core is not yet proven by a real run | unverified |
-| KI-13 | `globalSetup` product-reference-data HTTP 400 on staging | unverified |
-| KI-14 | Jenkins changes not confirmed by a real execution | unverified |
-| KI-45 | Host suspend stretches Jenkins timeouts (main #13 sat 3,773 min on a 24 h limit) | fix applied 2026-10-28 (sleep masked by  |
-| KI-46 | GitHub cannot see Jenkins runs | open (procedural only) |
-| KI-47 | Sharded Jenkins: two core lanes at once still unproven | partly confirmed (live 2026-10-28) |
-| KI-15 | Real GitHub Jobs API response shape for the "CI Job Stats" card | unverified |
-| KI-18 | Unmeasured reporting pipeline gaps | open |
-| KI-19 | The escalated sandbox run's formFields track ignores `--grep @regression` | open |
+- **KI-79 — formFields tests tagged `@smoke @prodSafe` but not `@regression`** (18 tests: FF…1 to 3 for company, contact, deal, lead, productsAndServices, task). Status: decision needed · Since: 2026-11-26. A `--grep @regression` run skips them; tagging them changes the formFields matrix in regression selections. `check:conventions` rule `missing-regression-tag` allows these 6 files through `MISSING_REGRESSION_ALLOWLIST`; remove the entries when decided.
+- **KI-78 — the parser keeps a second leading tag in `TestResult.title`** (`@prodSafe admin: ...`, 41 tests). Status: accepted · Since: 2026-11-26. `ReportParser` strips only the first tag because run history keys on the title (`normalizeTestTitle`); changing it would reset recurring-flaky history for those 41 tests once. The email strips every leading tag for display only.
+- **Moved verbatim to [known-issues/watch-items.md](./known-issues/watch-items.md), still open, IDs stable:** KI-11, 16, 21, 23-26, 35, 44, 50, 53/54/55 (2026-11-26); KI-30 to KI-33 (2026-11-18). **KI-80** (six Kylas shortcut quirks the tests avoid) moved verbatim to [known-issues/keyboard-shortcuts.md](./known-issues/keyboard-shortcuts.md) (2026-12-02).
+- **Watch items moved to watch-items.md (2026-11-04), still open, IDs stable:** KI-01, 02, 06, 07, 12, 13, 14, 15, 18, 19, 34, 36, 37, 38, 45, 46, 47 (status and next check live in [watch-items-2026-11.md](./known-issues/watch-items-2026-11.md), rotated there 2026-12-09).

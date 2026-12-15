@@ -21,6 +21,7 @@ import { RenewalFailure } from '../../src/auth/renewalFailure';
 import { RunHistoryRecord, computeHistoryDeltaOutput, parseHistory } from '../../src/notifications/RunHistory';
 import { buildCurrentRecord } from '../../src/notifications/scripts/syncHistory';
 import { locateKnownIssues } from '../../src/notifications/KnownIssuesIndex';
+import { listSpecModules } from '../../src/notifications/SpecModules';
 
 export const FIXTURE_DIR = path.resolve(__dirname, '../fixtures/build-235');
 const REPO_ROOT = path.resolve(__dirname, '../..');
@@ -112,6 +113,27 @@ export function loadFixture(dir: string = FIXTURE_DIR): Build235Fixture {
       'rerun-summary.original.json': fs.existsSync(path.join(dir, 'rerun-summary.original.json')) ? read('rerun-summary.original.json') : read('rerun-summary.real.json'),
     },
   };
+}
+
+// ── today's full suite in build #235's shape (2026-12-08) ──────────────────────────────────
+/**
+ * Build #235's own tests (including its failures, flaky tests and background errors) plus one passed-test module for every (module, side) the spec files on
+ * the disk have and #235 did not (Billing, Shortcuts, Notes: the modules added since). The sides, their files and their test counts are read from the disk
+ * and from config/expected-test-counts.json, never listed here. It answers: how big is a run like #235 on today's suite (39 rows instead of 34)?
+ */
+export function buildFullSuiteFixture(): Build235Fixture {
+  const fx = loadFixture();
+  const counts = (JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../config/expected-test-counts.json'), 'utf8')) as { perFile: Record<string, number> }).perFile;
+  const have = new Set(fx.modules.map((m) => `${m.type}:${m.name}`));
+  const extra: FixtureModule[] = [];
+  for (const mod of listSpecModules()) {
+    for (const side of mod.sides) {
+      if (have.has(`${side}:${mod.name}`)) continue;
+      const files = mod.files.filter((f) => (f.startsWith('rbac/') ? 'RBAC' : 'UI') === side);
+      extra.push({ name: mod.name, type: side, file: files[0], total: files.reduce((n, f) => n + (counts[f] ?? 1), 0) });
+    }
+  }
+  return { ...fx, modules: [...fx.modules, ...extra] };
 }
 
 // ── worst case, for the email size check ───────────────────────────────────────────────────────────────────────
@@ -274,7 +296,7 @@ export function buildRerunReport(fx: Build235Fixture): JsonReport {
 export function buildJobs235(): GitHubJobEntry[] {
   const d = '2026-11-23';
   const job = (name: string, from: string, to?: string): GitHubJobEntry =>
-    ({ name, startedAt: `${d}T${from}Z`, ...(to ? { completedAt: `${d}T${to}Z` } : {}) }) as GitHubJobEntry;
+    ({ name, url: fixtureJobUrl(name, 'https://github.com/akashrn1801/kylas-playwright-framework/actions/runs/45122485029'), startedAt: `${d}T${from}Z`, ...(to ? { completedAt: `${d}T${to}Z` } : {}) }) as GitHubJobEntry;
   return [
     job('detect target + shard plan', '06:11:20', '06:12:30'),
     job('renew session if under the run window', '06:12:35', '06:13:20'),
@@ -297,6 +319,9 @@ export function buildJobs235(): GitHubJobEntry[] {
 }
 
 // ── the replay ─────────────────────────────────────────────────────────────────────────────────────────────────
+/** A stable GitHub job page for a fixture job, under the run's own URL (the id comes from its name): the CI Job Stats and Load Signals rows link to it. */
+export const fixtureJobUrl = (name: string, runUrl: string): string => `${runUrl}/job/${[...name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7)}`;
+
 export interface Replay {
   dir: string;
   first: JsonReport;

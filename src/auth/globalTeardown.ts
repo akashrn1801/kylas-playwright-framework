@@ -1,8 +1,8 @@
 import * as path from 'path';
 import { config } from '../../config/config';
-import { BillingApi } from '../modules/billing/BillingApi';
-import { POST_RUN_SNAPSHOT_FILE, capacityDir, evaluateCapacity, selectionIsReadOnly, writeSnapshot } from '../modules/billing/capacity';
-import { readLiveCounts } from '../modules/billing/liveCounts';
+import { BillingApi } from '../modules/setup/billing/BillingApi';
+import { POST_RUN_SNAPSHOT_FILE, capacityDir, evaluateCapacity, selectionIsReadOnly, writeSnapshot } from '../modules/setup/billing/capacity';
+import { readLiveCounts } from '../modules/setup/billing/liveCounts';
 import { redactTokens } from '../utils/apiClient';
 import { readAccessTokenFromStateFile } from './sessionCheck';
 

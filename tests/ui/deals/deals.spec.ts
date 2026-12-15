@@ -1,6 +1,6 @@
 import { test, expect } from '../../../src/fixtures/index';
 import { safeWaitForURL } from '../../../src/utils/navigation';
-import { DealsPage } from '../../../src/modules/deals/DealsPage';
+import { DealsPage, DEAL_ROW_MENU, DEAL_BULK_BAR } from '../../../src/modules/deals/DealsPage';
 import {
   generateDealData,
   generateAdminDealData,
@@ -653,11 +653,10 @@ test.describe('Deals', () => {
     await dealsPage.addProductRow();
 
     const rows = adminPage.locator('.products-input__row');
+    await expect
+      .poll(() => rows.count(), { message: 'Should have at least 2 product rows before removal' })
+      .toBeGreaterThanOrEqual(2);
     const countBefore = await rows.count();
-    expect(
-      countBefore,
-      'Should have at least 2 product rows before removal'
-    ).toBeGreaterThanOrEqual(2);
     const removedRowName = await rows
       .last()
       .locator('.is-invalid__single-value')
@@ -684,17 +683,13 @@ test.describe('Deals', () => {
 
     await dealsPage.removeProductRow(rows.last());
 
-    const countAfter = await rows.count();
-    expect(countAfter, 'Row count should decrease by exactly 1').toBe(countBefore - 1);
+    await expect(rows, 'Row count should decrease by exactly 1').toHaveCount(countBefore - 1);
     if (removedRowName) {
       const escaped = removedRowName.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const countMatchingAfter = await rows
-        .locator('.is-invalid__single-value', { hasText: new RegExp(`^${escaped}$`) })
-        .count();
-      expect(
-        countMatchingAfter,
+      await expect(
+        rows.locator('.is-invalid__single-value', { hasText: new RegExp(`^${escaped}$`) }),
         `Occurrences of the removed product name should decrease by exactly 1 (was ${countMatchingBefore} before removal — may legitimately be duplicated across rows)`
-      ).toBe(countMatchingBefore - 1);
+      ).toHaveCount(countMatchingBefore - 1);
     }
 
     const dealId = await dealsPage.saveDeal();
@@ -863,5 +858,19 @@ test.describe('Deals', () => {
     if (!dealId) throw new Error('Deal ID not captured after create');
     await dealsPage.updateDealAttachingProduct(data, data.name, dealId, fixture.name);
     logger.success('D51 passed');
+  });
+
+  // Live findings 2026-12-08: the owner's row menu and bulk bar of a deal
+  test('@regression admin should see the row menu and bulk bar of an own deal', async ({ adminPage }) => {
+    test.setTimeout(480000);
+    const dealsPage = new DealsPage(adminPage);
+    const data = generateAdminDealData();
+    await dealsPage.goToDealsList();
+    const dealId = await dealsPage.createDeal(data);
+    expect(dealId, 'The created deal id').not.toBeNull();
+
+    await dealsPage.assertRowMenuAndBulkBar(data.name, dealId!, DEAL_ROW_MENU.adminOwn, DEAL_BULK_BAR.own);
+
+    logger.success('D52 passed');
   });
 });

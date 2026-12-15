@@ -8,7 +8,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { buildWorstCaseFixture, loadFixture, replayBuild235 } from './lib/build235Fixture';
+import { buildFullSuiteFixture, buildWorstCaseFixture, loadFixture, replayBuild235 } from './lib/build235Fixture';
 import { branchAdvice as branchAdviceFor } from '../src/notifications/AutomationHealth';
 import { buildKnownIssuesIndex, locateKnownIssues } from '../src/notifications/KnownIssuesIndex';
 import { EmailTemplate } from '../src/notifications/EmailTemplate';
@@ -34,6 +34,13 @@ for (const [name, r] of [['build #235', real], ['build #235 blocked by renew-ses
   const bytes = Buffer.byteLength(r.sent);
   check(bytes < LIMIT, `size: ${name} is under 100 KiB (${kib(bytes)})`, `${kib(bytes)} (${bytes} B) is over ${kib(LIMIT)}`);
 }
+// build #235's own failures and flaky tests on today's whole suite (a row per module and side, read from the spec files): the hard limit is Gmail's clip (100 KiB);
+// 95 KiB is a WARNING level only (owner decision 2026-12-09: our recipients use Outlook, so the limit is a precaution, and no feature is dropped to stay under 95)
+const full = replayBuild235({ withSkipReason: true, fixture: buildFullSuiteFixture() });
+const FULL_WARN = 95 * 1024;
+const fullBytes = Buffer.byteLength(full.sent);
+check(fullBytes <= LIMIT, `size: build #235's shape on today's full suite (${full.report.modules.length} rows, ${full.report.total} tests) is at most 100 KiB (${kib(fullBytes)})`, `${kib(fullBytes)} is over ${kib(LIMIT)}`);
+if (fullBytes > FULL_WARN) process.stdout.write(`WARN  the full-suite email is ${kib(fullBytes)}, above the 95 KiB warning level (the hard limit is 100 KiB)\n`);
 const worstBytes = Buffer.byteLength(worst.sent);
 process.stdout.write(`INFO  worst case (60 failed, 80 flaky, 790 background errors) is ${kib(worstBytes)} as sent (${kib(Buffer.byteLength(worst.html))} readable); not a failure\n`);
 const CLIP = 102 * 1024;
@@ -41,9 +48,9 @@ for (const [name, r] of [['build #235', real], ['worst case', worst]] as const) 
   const sent = r.sent;
   const at = (needle: string): number => Buffer.byteLength(sent.slice(0, Math.max(0, sent.indexOf(needle))));
   // three tiers (2026-11-26): 1 verdict, tiles, How the run ended, Action Required; 2 Module Analytics, Account capacity, (Rerun, Trend, cards); 3 ONE "Technical details" block at the bottom
-  const essentialsEnd = at('Account capacity</div>') > 0 ? at('Account capacity</div>') : at('Module Analytics</div>');
+  const essentialsEnd = at('>Account capacity') > 0 ? at('>Account capacity') : at('>Module Analytics');
   check(sent.includes('Technical details') && essentialsEnd < CLIP, `size: ${name}: verdict, tiles, How the run ended, Action Required, Module Analytics and Account capacity all end before the clip (${kib(essentialsEnd)})`, `${kib(essentialsEnd)}`);
-  const order = ['>Result<', 'How the run ended', 'Action Required (Automation Health', 'Module Analytics</div>', 'Technical details</div>'].map((n) => sent.indexOf(n));
+  const order = ['>Result<', 'How the run ended', 'Action Required (Automation Health', '>Module Analytics', 'Technical details</div>'].map((n) => sent.indexOf(n));
   check(order.every((o, k) => o >= 0 && (k === 0 || o > order[k - 1])), `size: ${name}: the tiers come in order (Result, How the run ended, Action Required, Module Analytics, Technical details)`, order.join(','));
   const cap = sent.indexOf('id="section-account-capacity"');
   check(cap < 0 || (cap > order[3] && cap < order[4]), `size: ${name}: Account capacity is in tier 2 (after Module Analytics, before Technical details)`, `${cap}`);
@@ -92,6 +99,16 @@ check(!/Job Time Overlaps<\/div>/.test(real.html) ? /Job time overlaps:<\/strong
 // item 10: slowest by module limited
 const modBlocks = (real.html.match(/Slowest Tests by Module \(every module, top 3 each\)/g) ?? []).length;
 check(modBlocks === 1, 'item 10: "Slowest Tests by Module" lists every module, top 3 each (main lists them all; the 5-module cap is gone)');
+{
+  // one block per module name (UI and RBAC together), at most 3 tests each, every test labelled with its side (2026-12-08)
+  const at = full.html.indexOf('Slowest Tests by Module (every module, top 3 each)');
+  const block = full.html.slice(at, full.html.indexOf('</table>', at));
+  const headers = [...block.matchAll(/font-size:\d+px;font-weight:700;color:#1B1F24;">([^<]+)<\/span>/g)].map((m) => m[1].replace(/&amp;/g, '&'));
+  const wanted = [...new Set(full.report.modules.filter((m) => m.slowestTests.length > 0).map((m) => m.name))];
+  const rows = block.split('padding:3px 0 3px 12px;">').slice(1);
+  check(headers.length === new Set(headers).size && [...headers].sort().join('|') === [...wanted].sort().join('|'), `item 10: one block per module name (${wanted.length} modules, UI and RBAC together)`, `${headers.length} headers vs ${wanted.length} modules`);
+  check(rows.length > 0 && rows.every((r) => /^(UI|RBAC): /.test(r)) && rows.length <= 3 * wanted.length, 'item 10: every listed test carries its side ("UI: ..." / "RBAC: ...") and a module has at most 3', `${rows.filter((r) => !/^(UI|RBAC): /.test(r)).length} unlabelled of ${rows.length}`);
+}
 
 // item 14: three lines on top
 const top = /Result<\/strong>[^<]*<\/div> <div[^>]*><strong[^>]*>Action<\/strong>[^<]*<\/div> <div[^>]*><strong[^>]*>Run<\/strong>/.test(real.html.replace(/\s+/g, ' '));

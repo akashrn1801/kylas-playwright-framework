@@ -32,6 +32,14 @@ class TransientLeadSaveError extends Error {
   }
 }
 
+// What a read-only share of a lead offers a restricted user (live on staging, 2026-12-08): the detail menu, the list row's menu and the
+// bulk bar. Trigger Sequence is offered even though Convert, Share, Reassign and Delete are not.
+export const LEAD_READ_ONLY_SHARE = {
+  detailMenu: ['Clone', 'Trigger Sequence'],
+  rowMenu: ['Open in new tab', 'Clone', 'Trigger Sequence', 'Send WA Message'],
+  bulkBar: ['Email', 'Whatsapp', 'Run Campaign', 'Export'],
+};
+
 export class LeadsPage extends BasePage {
   // ──────────────────────────────────────────────────────────
   // Retry Config
@@ -96,20 +104,13 @@ export class LeadsPage extends BasePage {
       .filter({ hasText: new RegExp(`^\\s*${this.escapeRegExp(label)}\\s*$`) })
       .first();
 
+  private readonly bulkActionBar = (): Locator => this.page.locator('.bulk-actions').first();
+
   // The lead's name in the detail header: empty until the lead has loaded (confirmed live, QA)
   private readonly leadHeaderName = (): Locator => this.page.locator('.d-flex.min-width-0 > .text-truncate').first();
 
   private readonly selectedLeadsBanner = (count: number): Locator =>
     this.page.getByText(`${count} Lead${count === 1 ? '' : 's'} selected`, { exact: true });
-
-  // ── Notes card (right panel) ──
-  private readonly notesCard = (): Locator =>
-    this.page
-      .locator('.card')
-      .filter({ has: this.page.locator('h2').filter({ hasText: /^\s*Notes\s*$/ }) })
-      .first();
-
-  private readonly noteItems = (): Locator => this.notesCard().locator('.note.card');
 
   // ── Convert confirmation (shown only when nothing is ticked) ──
   private readonly convertConfirmModal = (): Locator => this.page.locator('#confirmModal');
@@ -501,6 +502,9 @@ export class LeadsPage extends BasePage {
   // here instead of a module-local copy. See that method's own comment for
   // the full history/evidence.
   private async waitForListReady(): Promise<void> {
+    // Every reader that opens the Leads list goes through here: a board (Kanban) view cached from another test's view change is cleared and the page
+    // reloaded before the table wait (BasePage.recoverFromCachedBoardView; sandbox #271/#272, no write to the account)
+    await this.recoverFromCachedBoardView({ description: 'Leads', table: this.leadTable(), board: this.page.locator('.kanban-board') });
     await this.waitForEntityListPage(
       (res) =>
         res.url().includes('/v1/leads') && res.request().method() === 'GET' && res.status() === 200,
@@ -1293,28 +1297,15 @@ export class LeadsPage extends BasePage {
   // the real error on final exhaustion — never silently swallowed.
   async clickAddLead(): Promise<void> {
     logger.info('Clicking Add Lead');
-    const maxAttempts = 3;
-
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      await this.click(this.addButton(), 'add lead button');
-
-      try {
-        await this.withSessionExpiryRecovery(() =>
-          expect(this.firstNameInput()).toBeVisible({
-            timeout: 10000,
-          })
-        );
-        logger.success('Lead form opened');
-        return;
-      } catch (error) {
-        if (attempt === maxAttempts) throw error;
-        logger.warn(
-          `Add Lead modal did not finish rendering within 10s (attempt ${attempt}/${maxAttempts}) — ` +
-            'closing and retrying'
-        );
-        await this.closeModalIfOpen();
-      }
-    }
+    // Bounded close-and-reopen and the 429 ladder: BasePage.openFormWithRecovery (the same loop as Contacts, run #272).
+    await this.openFormWithRecovery({
+      description: 'Add Lead',
+      firstInput: this.firstNameInput(),
+      isShellOpen: () => this.editModal().isVisible(),
+      clickOpen: () => this.click(this.addButton(), 'add lead button'),
+      closeShell: () => this.closeModalIfOpen(),
+      waitMs: 10000,
+    });
   }
 
   // ──────────────────────────────────────────────────────────
@@ -1793,7 +1784,11 @@ export class LeadsPage extends BasePage {
   // Search & Open
   // ──────────────────────────────────────────────────────────
 
-  async searchAndOpenLead(firstName: string, leadId?: number): Promise<void> {
+  // `options.skipDriftReload` (shortcuts j/k, hardening; mechanism inferred, late-arm timing not captured): the caller has armed the lead's own
+  // GET BEFORE the row click and awaits it, so the details wait here only needs the URL and the DOM. The default wait
+  // (`waitForLeadDetailsPage`) arms its GET wait after the URL match and reloads the page when it sees no response; a reloaded details
+  // page loses the list context `j` and `k` need (live QA 2026-12-07: `j` unchanged 4 of 4 after a reload, moved 2 of 2 without).
+  async searchAndOpenLead(firstName: string, leadId?: number, options: { skipDriftReload?: boolean } = {}): Promise<void> {
     logger.info(`Opening lead: ${firstName}`);
 
     if (leadId) {
@@ -1812,7 +1807,12 @@ export class LeadsPage extends BasePage {
 
     await this.leadRowNameCell(firstName).click();
 
-    await this.waitForLeadDetailsPage();
+    if (options.skipDriftReload) {
+      await this.waitForUrl(/sales\/leads\/details\//, 20000);
+      await this.page.waitForLoadState('domcontentloaded');
+    } else {
+      await this.waitForLeadDetailsPage();
+    }
 
     logger.success(`Lead opened: ${firstName}`);
   }
@@ -3384,6 +3384,22 @@ export class LeadsPage extends BasePage {
     logger.success(`E-mail #${index + 1} filled`);
   }
 
+  // Staging 2026-12-08: a too short number (e.g. "123") is reported as "Enter valid phone number" under the number, inside its own
+  // `.phone-number-container` (there is no `.form-group` around a phone row, and `fill()` of text does not trigger it: type the digits).
+  async addPhoneAndAssertInlineError(value: string, expectedMessage: string): Promise<void> {
+    logger.info(`Adding phone "${value}" to check its inline error`);
+    await this.click(this.addPhoneButton(), 'add phone button');
+    await this.withSessionExpiryRecovery(() => expect(this.phoneInput()).toBeVisible({ timeout: config.timeouts.expect }));
+    await this.click(this.phoneInput(), 'phone input');
+    await this.typeIntoFocusedField(value, 'phone number');
+    await this.phoneInput().blur();
+    const error = this.page.locator('.phone-number-container').filter({ has: this.phoneInput() }).locator('.invalid-feedback').filter({ hasText: expectedMessage });
+    await this.withSessionExpiryRecovery(() =>
+      expect(error.first(), `Expected inline error "${expectedMessage}" for the phone number`).toBeVisible({ timeout: config.timeouts.expect })
+    );
+    logger.success(`Inline error for the phone number: "${expectedMessage}"`);
+  }
+
   // WHY scoped to the field's own form-group: the form keeps every field's error on screen at
   // once, so a page-wide text match would be satisfied by an error belonging to another field.
   async assertFieldInlineError(fieldName: string, expectedMessage: string): Promise<void> {
@@ -3537,14 +3553,21 @@ export class LeadsPage extends BasePage {
     );
   }
 
-  async assertBulkActionsVisible(labels: string[]): Promise<void> {
-    for (const label of labels) {
-      await this.withSessionExpiryRecovery(() =>
-        expect(this.bulkActionButton(label), `Bulk action "${label}"`).toBeVisible({
-          timeout: config.timeouts.expect,
-        })
-      );
+  // WHY exact, in the bar's own order (QA 2026-12-08, admin and restricted user both): the bulk bar lists Email, Update, Whatsapp, Run Campaign,
+  // Export, Delete. The old presence-only check passed without "Run Campaign" in its list, so a new or removed action went unnoticed;
+  // this fails on any difference, like the row menu check.
+  async assertBulkActions(expected: string[]): Promise<void> {
+    await this.assertBulkBarExact(this.bulkActionBar(), expected, 'Bulk action bar buttons');
+  }
+
+  // WHY (sandbox 6f13e59): the bar was once read on a page that was not the Leads list. Read right before the bar assertion, a wrong page names
+  // itself ("on /sales/deals/list, not Leads") instead of showing up as a missing "Run Campaign". Reads only: no wait, no retry, no recovery.
+  async assertBarIsReadOnLeadsList(): Promise<void> {
+    const { path, heading } = await this.describeCurrentPage();
+    if (!path.startsWith('/sales/leads/list')) {
+      throw new Error(`The bulk bar is about to be read on ${path} (heading "${heading}"), not on the Leads list`);
     }
+    logger.info(`The bulk bar is read on ${path} (heading "${heading}")`);
   }
 
   async assertBulkBarHidden(): Promise<void> {
@@ -3564,7 +3587,7 @@ export class LeadsPage extends BasePage {
       timeout: config.timeouts.expect,
     });
     await this.click(dialog.getByText('Choose', { exact: true }), 'bulk field chooser');
-    await this.page.keyboard.type(fieldLabel);
+    await this.typeIntoFocusedField(fieldLabel, 'bulk field chooser');
     await this.click(this.reactSelectOpenOptions().filter({ hasText: new RegExp(`^\\s*${this.escapeRegExp(fieldLabel)}\\s*$`) }).first(), 'bulk field option');
     await this.fill(dialog.locator(`input[name="${fieldInternalName}"]`), value, fieldLabel);
     await this.click(dialog.locator('label').filter({ hasText: 'I understand' }).first(), 'bulk acknowledgement');
@@ -3645,18 +3668,23 @@ export class LeadsPage extends BasePage {
     );
   }
 
+  /**
+   * Finds the lead in the list (fresh list + search, retried while the search index catches up), then checks its row menu and, with the
+   * row ticked, the bulk bar. Both must hold exactly the given buttons, in order.
+   */
+  async assertRowMenuAndBulkBar(firstName: string, leadId: number, rowMenu: string[], bulkBar: string[]): Promise<void> {
+    await this.retryFindLead(firstName);
+    const row = this.listDataRows().filter({ has: this.page.locator(`#check_${leadId}`) });
+    await this.withSessionExpiryRecovery(() => expect(row, `The list row of lead #${leadId}`).toBeVisible({ timeout: config.timeouts.expect }));
+    await this.assertRowMenuExact(row, row.locator('.text-format-dd button.dropdown-toggle'), rowMenu, `Lead #${leadId} row`);
+    await this.selectLeadRow(leadId);
+    await this.assertBulkActions(bulkBar);
+    await this.deselectLeadRow(leadId);
+  }
+
   async getRowMenuOptions(leadId: number): Promise<string[]> {
     const row = this.listDataRows().filter({ has: this.page.locator(`#check_${leadId}`) });
-    await this.withSessionExpiryRecovery(() =>
-      expect(row).toBeVisible({ timeout: config.timeouts.navigation })
-    );
-    await row.hover();
-    await this.click(row.locator('.text-format-dd button.dropdown-toggle'), 'row menu toggle');
-    const items = this.page.locator('.dropdown-menu.show .dropdown-item');
-    await expect(items.first()).toBeVisible({ timeout: config.timeouts.expect });
-    const options = (await items.allTextContents()).map((text) => text.trim()).filter(Boolean);
-    await this.page.keyboard.press('Escape');
-    return options;
+    return this.readRowMenuItems(row, row.locator('.text-format-dd button.dropdown-toggle'), 'Lead row');
   }
 
   async openListViewMode(mode: 'List View' | 'Kanban View'): Promise<void> {
@@ -3716,29 +3744,18 @@ export class LeadsPage extends BasePage {
       .toBe(true);
   }
 
+  // QA 2026-12-07 (the notes redesign): the Notes card is a tab group over `article.note-item`; the lead's own notes are the first tab, "Leads".
+  // Both methods use the shared BasePage helper (own tab selected, tabs enabled, no skeleton) instead of this page's own `.note.card` count.
   async getNoteCount(): Promise<number> {
-    await this.withSessionExpiryRecovery(() =>
-      expect(this.notesCard().locator('.react-loading-skeleton')).toHaveCount(0, { timeout: 15000 })
-    );
-    return this.noteItems().count();
+    const { rows, waitForSettled } = this.notesPanel('Leads');
+    await waitForSettled();
+    return rows.count();
   }
 
-  // WHY counts inside the Notes card: a generic row selector also matched unrelated elements, so the
-  // note is proven saved by the card holding exactly one more note than before (skeleton rows that
-  // share the note wrapper are waited out first).
+  // WHY counts inside the Notes card on the lead's own tab: the note is proven saved by that list holding exactly one more note than before.
   async addNote(text: string): Promise<void> {
     logger.info('Adding a note from the lead detail panel');
-    const baseline = await this.getNoteCount();
-    await this.click(this.notesCard().locator('textarea.notes-textarea'), 'notes textarea');
-    const editor = this.notesCard().getByRole('textbox', { name: 'Rich Text Editor, main' });
-    await editor.waitFor({ state: 'visible', timeout: config.timeouts.expect });
-    await editor.fill(text, { timeout: config.timeouts.expect });
-    await this.click(this.notesCard().getByText('Add', { exact: true }), 'add note');
-    await this.withSessionExpiryRecovery(() =>
-      expect(this.noteItems(), 'Note count after adding').toHaveCount(baseline + 1, {
-        timeout: config.timeouts.navigation,
-      })
-    );
+    await this.addNoteInOpenPanel(text, 'Leads');
     const leadId = this.page.url().match(/\/leads\/details\/(\d+)/)?.[1];
     // a note has no id of its own here: report it against the lead it sits on
     reportCreatedRecord('note', leadId ? `on lead ${leadId}` : null, leadId ? `${config.appUrl}/sales/leads/details/${leadId}` : undefined);
@@ -3781,23 +3798,31 @@ export class LeadsPage extends BasePage {
 
   // Opens the "View Lead" link and returns the ids of the leads that list shows (empty while the
   // search index has not caught up). The new tab is closed again.
+  //
+  // WHY the list's own search answer is awaited, not `#totalRecords` (staging 2026-12-09, leads.spec.ts:905 failed 6 of 6 on dev and on the
+  // resilience branch): the tab shows `#totalRecords` with the placeholder "0 items" first and the rows 124-209 ms later, when its
+  // `POST /v1/search/lead` answers (5 of 5 measurements). Reading the rows the moment the total appeared returned [] on every poll, which looked
+  // like index lag; the API search had found the lead after 0 s and the real index delay is 0.6-1.1 s. Now: the answer decides. HTTP not OK = a named
+  // failure; `totalElements` 0 = the index really has not caught up ([] and the caller polls on); otherwise the rows are waited for, then read.
   async getLeadIdsListedByViewLeadLink(): Promise<number[]> {
     const [listTab] = await Promise.all([
       this.page.context().waitForEvent('page', { timeout: config.timeouts.expect }),
       this.viewLeadLink().click(),
     ]);
     try {
-      // Evidence for the next failure: which request fills this list and what it answered (the e-mail filter may differ from the API search)
-      listTab.on('response', (res) => {
-        if (/\/v1\/search\/lead/.test(res.url()) && res.request().method() === 'POST') {
-          logger.info(`View Lead list request: POST ${res.url()} -> HTTP ${res.status()} body ${(res.request().postData() ?? '').slice(0, 300)}`);
-        }
+      // armed at once: the tab's search goes out about a second after it opens
+      const searchAnswered = listTab.waitForResponse((res) => res.request().method() === 'POST' && /\/v1\/search\/lead/.test(res.url()), {
+        timeout: config.timeouts.navigation,
       });
-      await listTab.waitForLoadState('domcontentloaded');
-      await expect(listTab.locator('#totalRecords').first()).toBeVisible({ timeout: config.timeouts.navigation });
-      const checkboxIds = await listTab
-        .locator('.rt-tr[role="row"] input[id^="check_"]:not(#check_all)')
-        .evaluateAll((inputs) => inputs.map((input) => input.id));
+      searchAnswered.catch(() => undefined);
+      const answer = await searchAnswered;
+      logger.info(`View Lead list request: POST ${new URL(answer.url()).pathname} -> HTTP ${answer.status()} body ${(answer.request().postData() ?? '').slice(0, 300)}`);
+      if (!answer.ok()) throw new Error(`The View Lead list's search answered HTTP ${answer.status()}`);
+      const { totalElements } = (await answer.json()) as { totalElements?: number };
+      if (!totalElements) return [];
+      const rows = listTab.locator('.rt-tr[role="row"] input[id^="check_"]:not(#check_all)');
+      await expect(rows.first(), 'The View Lead list has rows once its search found leads').toBeAttached({ timeout: config.timeouts.expect });
+      const checkboxIds = await rows.evaluateAll((inputs) => inputs.map((input) => input.id));
       return checkboxIds.map((id) => Number(id.replace('check_', '')));
     } finally {
       await listTab.close();

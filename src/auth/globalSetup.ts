@@ -13,19 +13,22 @@ import { selectionNeedsProductFixtures } from './productFixtureNeed';
 import { ciShortSessionVerdict, effectiveRunWindow } from './runWindow';
 import { acquireLoginSlot, clearLoginSlots } from './loginGate';
 import { isLoginDatabaseError, isRetryableHttpStatus } from '../utils/retryableStatus';
+import { observePressure, retryTransient } from '../utils/pressure';
+import { backoffMs, CallKind, parseRetryAfterMs } from '../utils/transientPolicy';
 import {
   describeSessionEnd,
   readStoredTokenFromStateFile,
   storedSessionNeedsRefresh,
 } from './sessionLifetime';
 import { recordSessionInfo } from './sessionInfo';
-import { BillingApi } from '../modules/billing/BillingApi';
-import { capacityDir, runCapacityGate, selectionIsReadOnly } from '../modules/billing/capacity';
-import { readLiveCounts } from '../modules/billing/liveCounts';
+import { BillingApi } from '../modules/setup/billing/BillingApi';
+import { capacityDir, runCapacityGate, selectionIsReadOnly } from '../modules/setup/billing/capacity';
+import { readLiveCounts } from '../modules/setup/billing/liveCounts';
 import { redactTokens } from '../utils/apiClient';
 import { missingKeysInStateFile, saveGuardedStorageStateOrThrow } from './stateGuard';
 import { ensureIntroSeen } from '../utils/announcementPopup';
 import { readAccessTokenFromStateFile, tokenAcceptedByApi } from './sessionCheck';
+import { displayNameFromMe, resolveUserDisplayName } from './userDisplayName';
 import {
   generateProductFixtureDefinitions,
   ProductFixtureKey,
@@ -47,7 +50,7 @@ const GLOBAL_SETUP_TRACE_DIR = path.join(
   'global-setup-traces'
 );
 
-// Pre-run capacity snapshot (src/modules/billing/capacity.ts): same output-dir convention as the traces above, so the
+// Pre-run capacity snapshot (src/modules/setup/billing/capacity.ts): same output-dir convention as the traces above, so the
 // email step finds it next to the run's other artifacts.
 const CAPACITY_DIR = capacityDir(config.env);
 
@@ -112,7 +115,7 @@ async function globalSetup(_playwrightConfig: FullConfig): Promise<void> {
     );
     if (need.needed) {
       console.log(`[globalSetup] Product fixtures: creating — ${need.reason}`);
-      await ensureProductFixtures();
+      await ensureProductFixtures(browser);
     } else {
       console.log(`[globalSetup] Product fixtures: SKIPPED — ${need.reason}`);
       // WHY remove any stale file: a fixture file left by an EARLIER run on a
@@ -133,7 +136,7 @@ async function globalSetup(_playwrightConfig: FullConfig): Promise<void> {
 // ──────────────────────────────────────────────────────────────────────────
 // Capacity gate (2026-11-26)
 // ──────────────────────────────────────────────────────────────────────────
-// WHY (see src/modules/billing/capacity.ts): at its record limit Kylas answers every create with the "Upgrade your plan"
+// WHY (see src/modules/setup/billing/capacity.ts): at its record limit Kylas answers every create with the "Upgrade your plan"
 // modal, which once made 57 tests fail far from the cause. ONE read-only GET /v1/tenants/usage as admin, before any test:
 // 0 records left stops the run, under the threshold or an unexpected plan only warns, and a snapshot is saved for the
 // email's "added by this run". WHY a failing call stops the run too (no "continue and hope"): without the reading the
@@ -355,42 +358,103 @@ async function getAccessTokenForRole(role: 'admin' | 'restricted'): Promise<stri
 // createCompany/createLead/createContact's transient-vs-real-400
 // classification in docs/known-issues/rbac-and-test-isolation.md's "RBAC test-isolation and app-bug
 // investigations" entry).
-const TRANSIENT_HTTP_ERROR_PATTERN = /\bHTTP (429|5\d\d)\b/;
-
-function isTransientHttpError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return TRANSIENT_HTTP_ERROR_PATTERN.test(message);
+// ADR 0030: this helper now runs on the shared policy (transientPolicy.ts): backoff with jitter, budgets, counted as layer "setup"
+// (the old fixed 5 s / 10 s waits are gone). The HTTP status is read from the error text (callers throw "HTTP <status>"). A
+// product-fixture POST passes `kind: 'create'` and a `notWritten` check (ADR 0017): it is repeated on 429, and on a 5xx or a reset only
+// when the lookup by the fixture's unique name shows nothing was written (before, a 5xx create was repeated with no check).
+async function withTransientRetry<T>(
+  description: string,
+  fn: () => Promise<T>,
+  options: { kind?: CallKind; notWritten?: () => Promise<boolean | null> } = {}
+): Promise<T> {
+  type Attempt = { ok: true; value: T } | { ok: false; error: unknown };
+  const result = await retryTransient<Attempt>(
+    'setup',
+    description,
+    options.kind ?? 'read',
+    async () => {
+      try {
+        return { value: { ok: true, value: await fn() }, outcome: { status: 200 } };
+      } catch (error) {
+        const match = /\bHTTP (\d{3})\b/.exec(error instanceof Error ? error.message : String(error));
+        // status 0 = "not an HTTP answer we know": definitive, never repeated (only a parsed 429/5xx is transient)
+        const status = match ? Number(match[1]) : 0;
+        return { value: { ok: false, error }, outcome: { status } };
+      }
+    },
+    { notWritten: options.notWritten }
+  );
+  if (!result.value.ok) throw result.value.error;
+  return result.value.value;
 }
 
-async function withTransientRetry<T>(description: string, fn: () => Promise<T>): Promise<T> {
-  const maxAttempts = 3;
-  const backoffMs = [5000, 10000];
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      return await fn();
-    } catch (error) {
-      const retryable = isTransientHttpError(error) && attempt < maxAttempts;
-      if (!retryable) throw error;
-      const delay = backoffMs[attempt - 1] ?? backoffMs[backoffMs.length - 1];
-      // WHY record here only (2026-10-06, load measurement): a pure side
-      // observation placed before the existing warn/sleep — the retry count,
-      // backoff and throw conditions above and below are untouched, and
-      // recordRecoveryEvent() can never throw.
-      ErrorCollector.recordRecoveryEvent({
-        kind: 'globalsetup-transient-retry',
-        outcome: 'retrying',
-        detail: `${description}, attempt ${attempt}/${maxAttempts}`,
-      });
-      console.warn(
-        `[globalSetup] ${description} failed (attempt ${attempt}/${maxAttempts}, transient — ` +
-          `${String(error)}) — retrying in ${delay / 1000}s...`
+// KI-92 (sandbox run 48043499497, shard 4; hardened, root cause not confirmed): the fixture POST answered
+// `400 {"code":"001002","message":"Uhoh! We are not able to recognize you..."}` once, while the same admin token was accepted
+// 0.3 s before (capacity gate, reference-data reads) and 0.3 s after (teardown); no other shard logged a 001002. The refusal
+// happens at authentication, before the create, so one repeat is allowed, but only after a CHECK (ADR 0017): the fixture's
+// unique name must not exist yet, and the owner's token is tested (rejected = fresh login, accepted = a 1 s pause).
+// Two attempts in all; a second 001002, an unprovable "not written", or any other answer fails by name at once.
+const FIXTURE_TOKEN_REFUSAL_PATTERN = /could not be created: HTTP 400 — .*"code"\s*:\s*"001002"/s;
+
+export function isFixtureTokenRefusal(error: unknown): boolean {
+  return FIXTURE_TOKEN_REFUSAL_PATTERN.test(error instanceof Error ? error.message : String(error));
+}
+
+export interface FixtureRecoveryDeps {
+  /** One POST attempt (the 429/5xx retry of withTransientRetry lives inside it). */
+  create: () => Promise<ProductFixtureRecord>;
+  /** Whether a product with the fixture's unique name exists now; null = the lookup could not be made. */
+  nameExists: () => Promise<boolean | null>;
+  tokenAccepted: () => Promise<boolean>;
+  relogin: () => Promise<void>;
+  pause: (ms: number) => Promise<void>;
+  onRecovery: (detail: string) => void;
+}
+
+export async function createFixtureRecovering(key: ProductFixtureKey, deps: FixtureRecoveryDeps): Promise<ProductFixtureRecord> {
+  try {
+    return await deps.create();
+  } catch (first) {
+    if (!isFixtureTokenRefusal(first)) throw first;
+    const firstMessage = first instanceof Error ? first.message : String(first);
+    const exists = await deps.nameExists().catch(() => null);
+    if (exists !== false) {
+      throw new Error(
+        `[globalSetup] Fixture "${key}": the create answered 001002 and it cannot be shown that nothing was written ` +
+          `(lookup by name: ${exists === true ? 'the product exists' : 'unavailable'}) — not repeating it. First answer: ${firstMessage}`
       );
-      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+    let accepted: boolean;
+    try {
+      accepted = await deps.tokenAccepted();
+    } catch (checkError) {
+      throw new Error(`[globalSetup] Fixture "${key}": the create answered 001002 and the token check failed (${String(checkError)}) — not repeating it. First answer: ${firstMessage}`);
+    }
+    deps.onRecovery(
+      `fixture ${key}: create answered 001002, nothing written; token ${accepted ? 'still accepted, pausing 1 s' : 'rejected, logging in again'} — attempt 1/2`
+    );
+    if (accepted) await deps.pause(1000);
+    else await deps.relogin();
+    try {
+      return await deps.create();
+    } catch (second) {
+      throw new Error(`${second instanceof Error ? second.message : String(second)} (attempt 2/2, after one recovery from 001002; first answer: ${firstMessage})`);
     }
   }
-  // Unreachable — the loop above always either returns or throws, kept only
-  // to satisfy TypeScript's control-flow analysis.
-  throw new Error(`[globalSetup] ${description}: exhausted retries with no error captured`);
+}
+
+// Read-only: GET /v1/products/lookup?q=name:<name> (the lookup the app's own product fields use, network-captured 2026-08-10;
+// see BasePage.selectLookupOptionByName's comment). The index and the lookup may miss an inactive or just-written product, so a
+// "no" is best effort. null = no usable answer.
+async function productNameExists(apiContext: APIRequestContext, token: string, name: string): Promise<boolean | null> {
+  const response = await apiContext.get(buildApiUrl(`/products/lookup?q=${encodeURIComponent(`name:${name}`)}`), {
+    headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+  });
+  if (!response.ok()) return null;
+  const body = (await response.json().catch(() => null)) as unknown;
+  const rows = Array.isArray(body) ? body : (body as { content?: unknown } | null)?.content;
+  if (!Array.isArray(rows)) return null;
+  return rows.some((row) => (row as { name?: unknown } | null)?.name === name);
 }
 
 // WHY failure here is the SAME severity as a login failure (hard stop, not a
@@ -398,7 +462,7 @@ async function withTransientRetry<T>(description: string, fn: () => Promise<T>):
 // missing/wrong fixture would otherwise surface many specs later as a
 // confusing "product not found" error with no obvious connection to its real
 // cause.
-async function ensureProductFixtures(): Promise<void> {
+async function ensureProductFixtures(browser: PwBrowser): Promise<void> {
   fs.mkdirSync(PRODUCT_FIXTURES_DIR, { recursive: true });
 
   const adminToken = await getAccessTokenForRole('admin');
@@ -419,10 +483,29 @@ async function ensureProductFixtures(): Promise<void> {
       console.log(
         `[globalSetup] Creating fresh product fixture: ${fixture.key} ("${fixture.data.name}")`
       );
-      records[fixture.key] = await withTransientRetry(
-        `createOneProductFixture(${fixture.key})`,
-        () => createOneProductFixture(apiContext, adminToken, fixture, referenceData)
-      );
+      // The token is read per attempt: a recovery from 001002 may have replaced the saved state (KI-92).
+      records[fixture.key] = await createFixtureRecovering(fixture.key, {
+        create: () =>
+          withTransientRetry(
+            `createOneProductFixture(${fixture.key})`,
+            async () => createOneProductFixture(apiContext, await getAccessTokenForRole('admin'), fixture, referenceData),
+            {
+              kind: 'create',
+              notWritten: async () => {
+                const exists = await productNameExists(apiContext, await getAccessTokenForRole(fixture.owner), fixture.data.name);
+                return exists === null ? null : !exists;
+              },
+            }
+          ),
+        nameExists: async () => productNameExists(apiContext, await getAccessTokenForRole(fixture.owner), fixture.data.name),
+        tokenAccepted: async () => tokenAcceptedByApi(fixture.owner, await getAccessTokenForRole(fixture.owner)),
+        relogin: () => establishRole(fixture.owner, browser, true),
+        pause: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        onRecovery: (detail) => {
+          ErrorCollector.recordRecoveryEvent({ kind: 'globalsetup-transient-retry', outcome: 'retrying', detail });
+          console.warn(`[globalSetup] ${detail}`);
+        },
+      });
     }
 
     fs.writeFileSync(PRODUCT_FIXTURES_FILE, JSON.stringify(records, null, 2));
@@ -669,7 +752,7 @@ async function establishRole(role: Role, browser: PwBrowser, forceLogin: boolean
     // allowed. 429/5xx or no answer: retry as before; the exact login 400 000004 "Database error" is
     // retried too (ADR 0017, login is idempotent); any other 4xx is definitive and fails naming
     // status, code and message.
-    let loginRejection: { status: number; body: string } | null = null;
+    let loginRejection: { status: number; body: string; retryAfter?: string } | null = null;
     // WHY: retain-on-failure, same convention as playwright.config.ts's own
     // test-level tracing — start unconditionally (cheap), only save the
     // trace to disk if this attempt actually fails, so a green CI run never
@@ -684,6 +767,7 @@ async function establishRole(role: Role, browser: PwBrowser, forceLogin: boolean
         loginRejection = {
           status: r.status(),
           body: (await r.text().catch(() => '')).slice(0, 300),
+          retryAfter: r.headers()['retry-after'],
         };
       }
     });
@@ -692,7 +776,7 @@ async function establishRole(role: Role, browser: PwBrowser, forceLogin: boolean
     page.on('response', async (r) => {
       if (r.url().includes('/v1/users/me') && r.status() === 200) {
         const body = await r.json().catch(() => null);
-        const n = body?.name || body?.fullName || body?.firstName || '';
+        const n = displayNameFromMe(body);
         if (n) capturedUserName = n;
       }
     });
@@ -806,7 +890,13 @@ async function establishRole(role: Role, browser: PwBrowser, forceLogin: boolean
         fs.writeFileSync(namesFile, JSON.stringify(existing, null, 2));
         console.log(`[globalSetup] Display name saved for ${role}: ${capturedUserName.trim()}`);
       } else {
-        console.warn(`[globalSetup] Could not capture display name for ${role}`);
+        // qa run 47276248898 shard 2: the listener caught nothing for restricted. Ask the API with this role's token instead (one call).
+        try {
+          const name = await resolveUserDisplayName(role, { refresh: true });
+          console.log(`[globalSetup] Display name for ${role} read from GET /v1/users/me: ${name}`);
+        } catch (error) {
+          console.warn(`[globalSetup] Could not capture display name for ${role}: ${String(error)}`);
+        }
       }
 
       succeeded = true;
@@ -816,7 +906,7 @@ async function establishRole(role: Role, browser: PwBrowser, forceLogin: boolean
       console.warn(
         `[globalSetup] Login attempt ${attempt}/${maxAttempts} failed for ${role}: ${String(error)}`
       );
-      const rejection = loginRejection as { status: number; body: string } | null;
+      const rejection = loginRejection as { status: number; body: string; retryAfter?: string } | null;
       const databaseError =
         rejection !== null && isLoginDatabaseError(rejection.status, rejection.body);
       if (
@@ -830,8 +920,12 @@ async function establishRole(role: Role, browser: PwBrowser, forceLogin: boolean
         );
       }
       if (attempt < maxAttempts) {
-        console.log('[globalSetup] Retrying in 5 seconds...');
-        await new Promise((resolve) => setTimeout(resolve, 5000));
+        // ADR 0030: the wait follows the shared policy (the answer's Retry-After, else backoff with jitter), never under the old 5 s
+        // (this is the run's one, most consequential login) and counted as layer "login".
+        const waitMs = Math.max(5000, backoffMs(attempt, parseRetryAfterMs(rejection?.retryAfter, Date.now()), Math.random));
+        observePressure({ type: 'transient', layer: 'login', label: `browser login ${role}`, status: rejection?.status ?? null, attempt, waitMs });
+        console.log(`[globalSetup] Retrying in ${(waitMs / 1000).toFixed(1)} seconds...`);
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
       }
     } finally {
       if (succeeded) {

@@ -134,6 +134,57 @@ export interface RunCountVerificationResult {
   destinationListCount: number;
 }
 
+// the list's tabs: the creatable entity types plus Email (a tab and a form option, but out of scope for report creation, see reportFactory.ts)
+export type ReportListTab = ReportEntityType | 'Email';
+
+/** The report's time picker has no seconds: its window starts at HH:MM:00 of the minute it was given. Returns a copy of `date` with seconds and milliseconds zeroed. */
+export function floorToReportMinute(date: Date): Date {
+  const floored = new Date(date);
+  floored.setSeconds(0, 0);
+  return floored;
+}
+
+/** One back-to-back reading: the API count just before the report run, the report's total, the API count just after. */
+export interface StableReading {
+  before: number;
+  report: number;
+  after: number;
+}
+
+/** "#1 API 5 -> report 7 -> API 4; #2 ..." for the failure message of a baseline that never settled. */
+export function describeStableReadings(readings: StableReading[]): string {
+  return readings.map((r, i) => `#${i + 1} API ${r.before} -> report ${r.report} -> API ${r.after}`).join('; ');
+}
+
+/**
+ * WHY (sandbox run #272, reports.spec.ts:1000, R65): the baseline compared the report with two API reads taken 47 s apart (the report
+ * creation, three re-checks and the drill-through sat between them) while 24 workers create and delete leads in the unfiltered +-5 min
+ * window: API 5, report 7, API 4. The comparison is now strict and tight. Each try reads the API count, the report total and the API count
+ * again back to back (a few seconds); only a try whose two API reads are EQUAL (the window did not move around the report run) is
+ * decisive, and the report must then equal that count exactly. A try that moved, or that disagrees with a stable count (report lag), is
+ * read again, at most `maxTries` times. Never settled: `ok` is false and every reading is returned for the failure message. A mismatch is
+ * never accepted. Pure (the reads are passed in) so the fake-app proof in scripts/check-ui-resilience.ts runs this very code.
+ */
+export async function readReportAgainstStableApi(
+  readApi: () => Promise<number>,
+  readReport: () => Promise<number>,
+  maxTries = 5
+): Promise<{ ok: true; report: number; api: number; readings: StableReading[] } | { ok: false; readings: StableReading[] }> {
+  const readings: StableReading[] = [];
+  for (let attempt = 1; attempt <= maxTries; attempt++) {
+    const before = await readApi();
+    const report = await readReport();
+    const after = await readApi();
+    readings.push({ before, report, after });
+    if (before === after && report === before) return { ok: true, report, api: before, readings };
+    logger.info(
+      `readReportAgainstStableApi: try ${attempt}/${maxTries}: API ${before} -> ${after} around a report of ${report} ` +
+        `(${before !== after ? 'the window moved while the report ran' : 'a stable count the report does not match'}) — reading again`
+    );
+  }
+  return { ok: false, readings };
+}
+
 export class ReportsPage extends BasePage {
   // ──────────────────────────────────────────────────────────
   // 1. Retry Config
@@ -203,6 +254,8 @@ export class ReportsPage extends BasePage {
     this.page
       .locator('[id="report_31_input_reportType"]')
       .locator('xpath=ancestor::div[contains(@class,"is-invalid__control")]');
+  // the Entity Type control's value (the create form preselects the entity of the tab it was opened from)
+  private readonly entityTypeValue = (): Locator => this.entityTypeControl().locator('.is-invalid__single-value');
   private readonly chartTypeControl = (): Locator =>
     this.page
       .locator('[id="report_32_input_chartType"]')
@@ -877,9 +930,25 @@ export class ReportsPage extends BasePage {
   // 5. Navigation
   // ──────────────────────────────────────────────────────────
 
-  async goToReportsList(): Promise<void> {
-    logger.info('Navigating to Reports list');
-    await this.navigateTo(`${config.appUrl}/sales/reports/list`);
+  // QA 2026-12-07: the Reports list is scoped to ONE entity type by tabs (Lead is the default, `/sales/reports/leads/list`, the search is
+  // filtered by `reportType = lead`); a report of another type is only listed under its own tab. Verified live: Lead -> /leads/,
+  // Deal -> /deals/, ... (every tab was walked live on 2026-12-07; the list URL slug and the `reportType` the list searches with are below).
+  private static readonly LIST_TAB_SLUG: Record<ReportListTab, string> = {
+    Lead: 'leads',
+    Deal: 'deals',
+    Contact: 'contacts',
+    Company: 'companies',
+    Task: 'tasks',
+    Meeting: 'meetings',
+    Quotation: 'quotations',
+    'Call log': 'calls',
+    Email: 'emails',
+  };
+
+  async goToReportsList(reportType?: ReportListTab): Promise<void> {
+    logger.info(`Navigating to Reports list${reportType ? ` (${reportType} tab)` : ''}`);
+    const slug = reportType ? ReportsPage.LIST_TAB_SLUG[reportType] : undefined;
+    await this.navigateTo(`${config.appUrl}/sales/reports/${slug ? `${slug}/` : ''}list`);
     await this.waitForReportListPage();
     logger.success('On Reports list page');
   }
@@ -890,15 +959,25 @@ export class ReportsPage extends BasePage {
   // completely blank page (no React mount) twice in one investigation
   // session, with no session-expiry cause; both times, reaching the same
   // page via the list page's own "Create New Report" button worked cleanly.
-  async goToCreateReport(): Promise<void> {
-    logger.info('Opening Create Report form');
-    await this.goToReportsList();
+  // The create form takes its Entity Type from the list tab it is opened from (QA, seen live 2026-12-07 on all nine tabs: the control
+  // already shows that tab's entity; the control stays changeable; opened from the default list or by the /sales/reports/create URL it
+  // shows Lead). So an entity is chosen by opening ITS tab, not by selecting it in the form.
+  async goToCreateReport(entityType?: ReportListTab): Promise<void> {
+    logger.info(`Opening Create Report form${entityType ? ` from the ${entityType} tab` : ''}`);
+    await this.goToReportsList(entityType);
     await this.click(this.createReportButton(), 'Create New Report button');
     // WHY waitForRendered (2026-11-04, reports.spec.ts:594, 2026-11-03 sandbox run): `GET /v1/reports/config/leads`
     // answered HTTP 400 after 27 s and the app replaced the form with its "Something is broken" screen; the plain
     // waitFor then sat 120 s on a control that could not appear.
     await this.waitForRendered(this.categoryControl(), 'Create Report form (Category)');
+    if (entityType) await this.assertEntityTypePreselected(entityType);
     logger.success('Create Report form opened');
+  }
+
+  async assertEntityTypePreselected(entityType: ReportListTab): Promise<void> {
+    await this.withSessionExpiryRecovery(() =>
+      expect(this.entityTypeValue(), `The create form should open with "${entityType}" preselected`).toHaveText(entityType, { timeout: config.timeouts.expect })
+    );
   }
 
   async goToReportDetails(reportId: string): Promise<void> {
@@ -1290,7 +1369,8 @@ export class ReportsPage extends BasePage {
     // unnecessary interaction (and the destructive dimension-clear it would
     // trigger) when the caller's data already matches the default — every
     // create form loads with reportType='Lead'/category='One Dimensional'.
-    if (data.reportType !== 'Lead') {
+    // Also skipped when the form already shows the entity (opened from that entity's tab): re-selecting is not needed.
+    if ((await this.entityTypeValue().innerText()).trim() !== data.reportType) {
       await this.selectEntityType(data.reportType);
     }
     if (data.category !== 'One Dimensional') {
@@ -1358,11 +1438,63 @@ export class ReportsPage extends BasePage {
     });
   }
 
-  async openReportFromList(name: string): Promise<void> {
+  // ── Reports list entity tabs (QA 2026-12-07, verified live) ──
+  // `div.nav.nav-tabs.header-tabs[role="tablist"]` holding `a.nav-link[role="tab"]` (href "#", no ids, no test ids, no aria-selected: the
+  // selected tab carries the class `active`). Order: Lead, Deal, Contact, Company, Task, Meeting, Call log, Email, Quotation; Lead is the
+  // default. Each tab has its own URL, its own heading ("<Name> Reports") and its own search (`reportType` = lead, deal, contact, company,
+  // task, meeting, call, email, quotation). A search that matches nothing shows `.no-data-component` "No results found!".
+  private readonly listTabs = (): Locator => this.page.getByRole('tablist').getByRole('tab');
+  private readonly listTab = (name: string): Locator => this.page.getByRole('tablist').getByRole('tab', { name, exact: true });
+
+  async expectListTabs(names: string[]): Promise<void> {
+    await this.withSessionExpiryRecovery(() =>
+      expect(this.listTabs(), `The Reports list tabs should be exactly: ${names.join(', ')}`).toHaveText(names, { timeout: config.timeouts.expect })
+    );
+  }
+
+  /** `selected` is the only tab with the class `active`. */
+  async expectOnlyListTabActive(selected: string, names: string[]): Promise<void> {
+    for (const name of names) {
+      await this.withSessionExpiryRecovery(() =>
+        name === selected
+          ? expect(this.listTab(name), `The "${name}" tab should be the active one`).toHaveClass(/\bactive\b/, { timeout: config.timeouts.expect })
+          : expect(this.listTab(name), `The "${name}" tab should not be active`).not.toHaveClass(/\bactive\b/, { timeout: config.timeouts.expect })
+      );
+    }
+  }
+
+  /** Clicks a tab; the list's own search for that entity is armed before the click. Returns the `reportType` that search used. */
+  async selectListTab(name: string): Promise<string> {
+    logger.info(`Selecting the Reports list tab "${name}"`);
+    const response = await this.saveAndAwait(() => this.listTab(name).click(), {
+      method: 'POST',
+      urlRe: /^\/v3\/reports\/search\/?$/,
+      description: `Reports list search after selecting the "${name}" tab (POST /v3/reports/search)`,
+    });
+    const rules = ((response.request().postDataJSON() as { jsonRules?: Array<{ field?: string; value?: unknown }> } | null)?.jsonRules ?? []);
+    return String(rules.find((rule) => rule.field === 'reportType')?.value ?? '');
+  }
+
+  async expectListUrlAndHeading(slug: string, heading: string): Promise<void> {
+    await this.withSessionExpiryRecovery(async () => {
+      await expect(this.page, `The "${heading}" list has its own URL`).toHaveURL(new RegExp(`/sales/reports/${slug}/list`), { timeout: config.timeouts.expect });
+      await expect(this.page.getByRole('heading', { name: heading, exact: true }), `The list heading should read "${heading}"`).toBeVisible({
+        timeout: config.timeouts.expect,
+      });
+    });
+  }
+
+  async expectNoSearchResults(): Promise<void> {
+    await this.withSessionExpiryRecovery(() =>
+      expect(this.page.getByText('No rows found', { exact: true }), 'A search that matches nothing should say "No rows found"').toBeVisible({ timeout: config.timeouts.expect })
+    );
+  }
+
+  async openReportFromList(name: string, reportType: ReportEntityType): Promise<void> {
     // WHY navigated first, never assumed: same real hang this file's
     // assertReportVisibleInList() fix documents — searchReportsList() itself
     // requires already being on the list page.
-    await this.goToReportsList();
+    await this.goToReportsList(reportType);
     await this.searchReportsList(name);
     const row = this.reportRowByName(name).first();
     await row.waitFor({ state: 'visible', timeout: config.timeouts.expect });
@@ -1578,32 +1710,37 @@ export class ReportsPage extends BasePage {
   // real, client-side substring check against each row's own rendered text
   // — a fundamentally different, precise mechanism from the backend's fuzzy
   // search, and immune to this false-positive class.
-  private async searchReportsListUntilFound(name: string): Promise<boolean> {
+  private async searchReportsListUntilFound(name: string, reportType?: ReportEntityType): Promise<boolean> {
     const { retries } = this.retryConfig;
     let found = false;
     for (let attempt = 1; attempt <= retries && !found; attempt++) {
-      await this.goToReportsList();
+      await this.goToReportsList(reportType);
       await this.searchReportsList(name);
       found = (await this.reportRowByName(name).count()) > 0;
     }
     return found;
   }
 
-  async assertReportVisibleInList(name: string): Promise<void> {
-    const found = await this.searchReportsListUntilFound(name);
+  /** `reportType`: the report's entity type, for a report that is not a Lead report (the list shows one entity type per tab). */
+  async assertReportVisibleInList(name: string, reportType?: ReportEntityType): Promise<void> {
+    const found = await this.searchReportsListUntilFound(name, reportType);
     const { retries } = this.retryConfig;
     expect(found, `Expected "${name}" to appear in the Reports list after ${retries} attempt(s)`).toBe(true);
   }
 
-  async assertReportNotVisibleInList(name: string): Promise<void> {
-    await this.goToReportsList();
+  // WHY `reportType` is required (2026-12-08): the list shows ONE entity type per tab, so searching the default Lead tab for a Deal
+  // report finds nothing whether or not the report exists, and the "not visible" check would pass without proving anything. Omitting
+  // the type is a compile error, not a silent Lead search.
+  async assertReportNotVisibleInList(name: string, reportType: ReportEntityType): Promise<void> {
+    await this.goToReportsList(reportType);
     await this.searchReportsList(name);
     // Same reportRowByName() precision as assertReportVisibleInList() above
     // — the fuzzy backend search can return unrelated rows for a name that
     // was genuinely never created, which a bare "row count is 0" check
     // would wrongly fail on.
-    const count = await this.reportRowByName(name).count();
-    expect(count, `Expected "${name}" to NOT appear in the Reports list, but found ${count} matching row(s)`).toBe(0);
+    await this.withSessionExpiryRecovery(() =>
+      expect(this.reportRowByName(name), `Expected "${name}" to NOT appear in the Reports list`).toHaveCount(0)
+    );
   }
 
   // WHY a direct API call to confirm the real 404, not just the frontend's
@@ -1833,6 +1970,39 @@ export class ReportsPage extends BasePage {
     }
   }
 
+  /**
+   * The narrow-window report's total, proven against the live API count of the same window with back-to-back reads and a strict comparison:
+   * see readReportAgainstStableApi(). Fails by name with every reading when no try settles; never accepts a mismatch.
+   */
+  async readReportTotalAgainstStableApi(
+    reportId: string,
+    entityType: ReportEntityType,
+    windowStart: Date,
+    windowEnd: Date,
+    maxTries = 5
+  ): Promise<{ reportTotal: number; apiCount: number; readings: StableReading[] }> {
+    const result = await readReportAgainstStableApi(
+      () => this.getNarrowWindowApiCount(entityType, windowStart, windowEnd),
+      async () => {
+        const dataPromise = this.armReportDataResponseCapture(entityType);
+        await this.goToReportDetails(reportId);
+        return dataPromise;
+      },
+      maxTries
+    );
+    if (!result.ok) {
+      const list = describeStableReadings(result.readings);
+      throw new Error(
+        `readReportTotalAgainstStableApi(${entityType}): no try settled in ${maxTries} back-to-back reads — the report must equal the API count of the same ` +
+          `+-${this.NARROW_WINDOW_PADDING_MINUTES} min window [${windowStart.toISOString()}, ${windowEnd.toISOString()}] when that count did not move around the report run. Readings: ${list}`
+      );
+    }
+    logger.success(
+      `readReportTotalAgainstStableApi(${entityType}): report=${result.report} equals the stable API count on try ${result.readings.length}`
+    );
+    return { reportTotal: result.report, apiCount: result.api, readings: result.readings };
+  }
+
   // The live API count of the same +-5 minute window the narrow-window report uses (verifyRunCountForEntity() compares
   // the report with the UNPADDED window, so on its own it never checks the padded one).
   async getNarrowWindowApiCount(entityType: ReportEntityType, windowStart: Date, windowEnd: Date): Promise<number> {
@@ -1840,7 +2010,12 @@ export class ReportsPage extends BasePage {
     const paddedEnd = new Date(windowEnd);
     paddedStart.setMinutes(paddedStart.getMinutes() - this.NARROW_WINDOW_PADDING_MINUTES);
     paddedEnd.setMinutes(paddedEnd.getMinutes() + this.NARROW_WINDOW_PADDING_MINUTES);
-    return this.getApiCountForWindow(entityType, paddedStart, paddedEnd);
+    // WHY the start is floored to the minute (staging proof of round 3, 2026-12-10, R65 attempt 1: report 3, API 2 in 5 stable back-to-back pairs on an idle
+    // environment): the report's time picker takes hours and minutes only, so the report's window starts at HH:MM:00 of the padded start, while this query kept
+    // its seconds. Lead 182322 (created 07:10:21.393) lay 28 s before the API window (07:10:49.068) and inside the report's (07:10:00): API 2, report 3; with the
+    // start floored the same API returns 3 (checked live, read-only). The end is left as it is: it lies minutes in the future of every read, so no lead can sit in its
+    // partial minute. The comparison stays strict: this aligns the ground truth with the window the report was built with, it does not loosen it.
+    return this.getApiCountForWindow(entityType, floorToReportMinute(paddedStart), paddedEnd);
   }
 
   async assertMetricTotal(expectedTotal: number): Promise<void> {
@@ -1898,9 +2073,22 @@ export class ReportsPage extends BasePage {
     const popupPromise = this.page.context().waitForEvent('page', { timeout: config.timeouts.expect });
     await link.click();
     const popup = await popupPromise;
+    // armed at once, before anything else: the destination list's own search goes out about a second after the tab opens (see
+    // getDestinationListTotalCount, which waits for its answer)
+    const searchAnswered = popup.waitForResponse(
+      (res) => res.request().method() === 'POST' && res.ok() && ReportsPage.LIST_SEARCH_PATH.test(new URL(res.url()).pathname),
+      { timeout: config.timeouts.navigation }
+    );
+    searchAnswered.catch(() => undefined);
+    this.destinationSearchAnswers.set(popup, searchAnswered);
     await popup.waitForLoadState('domcontentloaded');
     return popup;
   }
+
+  // A list page's search is `POST /v1/search/<entity>` (leads, deals, contacts, companies) or `POST /v1/<entity>/search` (tasks, meetings,
+  // call logs, quotations). The app's own `POST /v1/ai-agent/search` also fits the path but answers 404 on staging, so only an OK answer counts.
+  private static readonly LIST_SEARCH_PATH = /^\/v\d+\/(?:search\/[\w-]+|[\w-]+\/search)\/?$/;
+  private readonly destinationSearchAnswers = new WeakMap<Page, Promise<Response>>();
 
   // WHY `span.update`, not `#totalRecords` (changed 2026-08-21, found via a
   // real live failure): confirmed live across all 8 entity types'
@@ -1917,16 +2105,38 @@ export class ReportsPage extends BasePage {
   // wording `#totalRecords` already had to tolerate (Call log says "call
   // logs", not "items"), handled by the same digit-stripping parse below,
   // no new logic needed for that part.
+  //
+  // WHY the list's own search answer is awaited first (staging 2026-12-09, measured on a report's destination page, 4 of 4 fresh loads): the
+  // count shows the placeholder "0 items" at about 1.1 s, then goes blank, then shows the real count (e.g. "415 items") at 1.7-1.9 s, together
+  // with the rows. The digit wait below accepts "0 items", and a destination count of 0 is read by verifyRunCountForEntity() as "bucket above
+  // list: benign noise", so the check could pass without comparing anything. The answer's `totalElements` is the real count: the displayed
+  // number is waited for until it equals it, then read as before. Every expected value is unchanged.
   async getDestinationListTotalCount(destinationPage: Page): Promise<number> {
+    const searchAnswered = this.destinationSearchAnswers.get(destinationPage);
+    if (!searchAnswered) {
+      throw new Error('getDestinationListTotalCount: the page was not opened through clickDrillThroughForDimensionValue(), so its search answer was not awaited');
+    }
+    let answer: Response;
+    try {
+      answer = await searchAnswered;
+    } catch (error) {
+      throw new Error(`getDestinationListTotalCount: the destination list's search was not answered OK (${String(error).split('\n')[0]})`);
+    }
+    const body = (await answer.json().catch(() => ({}))) as { totalElements?: unknown };
     const totalRecords = destinationPage.locator('span.update').first();
     await totalRecords.waitFor({ state: 'visible', timeout: config.timeouts.navigation });
-    // WHY waiting for actual digit content, not just element visibility:
-    // confirmed live (2026-08-21) — a real failure caught this element
-    // rendering with placeholder text (" items", no number at all) before
-    // its real count populated asynchronously. Visibility alone doesn't
-    // guarantee the number has arrived; polling for a digit to appear is
-    // the real readiness signal.
-    await expect(totalRecords).toHaveText(/\d/, { timeout: config.timeouts.navigation });
+    if (typeof body.totalElements === 'number') {
+      // WHY waiting for the displayed number to equal the answer's total: the element is visible with "0 items" before the answer is drawn
+      await expect
+        .poll(async () => ((await totalRecords.textContent()) ?? '').replace(/[^\d]/g, ''), {
+          timeout: config.timeouts.navigation,
+          message: `the destination list's displayed count should become the search answer's total (${body.totalElements})`,
+        })
+        .toBe(String(body.totalElements));
+    } else {
+      // an answer without a numeric total (not seen on staging): after the answer, the displayed number is waited for as before
+      await expect(totalRecords).toHaveText(/\d/, { timeout: config.timeouts.navigation });
+    }
     const text = await totalRecords.textContent();
     const count = text ? parseInt(text.replace(/[^\d]/g, ''), 10) : NaN;
     if (Number.isNaN(count)) {
@@ -2004,6 +2214,18 @@ export class ReportsPage extends BasePage {
     await this.assertVisible(this.backendRangeRejectionMessage(), 'Backend range-rejection message');
   }
 
+  // WHY (QA + staging 2026-12-07, probes at 25 ms): the carousel's counter changes first and ~130 ms later the app moves focus from the
+  // "next" button to the field the message names; for Dimensions that opens the field's invalid menu together with a fixed full-viewport
+  // overlay (`css-1dsbpcp`) that swallows the next click. A check for an open menu made right after the count change runs before any of
+  // it exists (reports.spec:556 failed 2 of 3 on staging with it). The button losing focus is the app's own hand-off signal; it is
+  // awaited, then `ensureNoOpenMenu()` closes whatever the hand-off opened. Not thrown on timeout: a message whose field the app does
+  // not focus leaves the button focused, and the click below then behaves as before (logged).
+  private async waitForCarouselFocusHandOff(): Promise<void> {
+    await expect(this.validationCarouselNextButton(), 'The carousel hands focus to the field its message names').not.toBeFocused({ timeout: config.timeouts.expect }).catch((error: unknown) => {
+      logger.warn(`Validation carousel: the app did not move focus off "next" within ${config.timeouts.expect} ms (${String(error).split('\n')[0]})`);
+    });
+  }
+
   // WHY reads every carousel message by clicking "next" until the message
   // count stops changing, never a blind wait between clicks: the message
   // count (`.msg-count.error`) updating is the real, observable signal that
@@ -2021,12 +2243,16 @@ export class ReportsPage extends BasePage {
       const msg = (await this.validationCarouselMessage().textContent())?.trim();
       if (msg) messages.push(msg);
       if (i < total) {
+        // QA + staging 2026-12-07 (2/2 and 1/1): stepping to the Dimensions/Metrics message opens that field's invalid menu, whose fixed
+        // full-viewport overlay (`css-1dsbpcp`) intercepts the next click for its whole 15 s timeout. A user closes it first.
+        await this.ensureNoOpenMenu();
         await this.click(this.validationCarouselNextButton(), 'validation carousel next');
         await this.withSessionExpiryRecovery(() =>
           expect(this.validationCarouselCount()).not.toHaveText(currentCountText ?? '', {
             timeout: config.timeouts.expect,
           })
         );
+        await this.waitForCarouselFocusHandOff();
       }
     }
     for (const expected of expectedSubstrings) {
@@ -2037,19 +2263,15 @@ export class ReportsPage extends BasePage {
     }
   }
 
-  // WHY a disabled-button assertion, not a click-then-look-for-an-inline-error
-  // check: confirmed live (2026-08-21) — the Create form's Save button is
-  // genuinely HTML-`disabled` while Report Name is empty (Kylas gates Save
-  // on Name having a value at minimum), and there is no inline "required"
-  // error text rendered on blur either — Playwright correctly refuses to
-  // click a disabled element, so the only real, observable signal that
-  // Name is required is the button's own disabled state, never a click
-  // outcome.
-  async assertSaveButtonDisabled(): Promise<void> {
+  // QA 2026-12-07: the Create form's Save button is ENABLED while Report Name is empty when the form is opened from the list's "Create New
+  // Report" button (it was HTML-disabled on 2026-08-21, and still is on a direct /sales/reports/create load). Clicking Save on the empty form
+  // sends NOTHING (no POST was attempted) and shows client-side validation: the carousel counter reads "/3" and its first message is
+  // "Report  Name is a required field" (Report Name, Dimensions and Metrics each also show "This is a required field" inline).
+  async assertSaveRejectedWhileFormIsEmpty(): Promise<void> {
+    await this.clickSaveButton();
+    await this.assertValidationCarouselContains(['Name is a required field']);
     await this.withSessionExpiryRecovery(() =>
-      expect(this.saveButton(), 'Save button should be disabled while Report Name is empty').toBeDisabled({
-        timeout: config.timeouts.expect,
-      })
+      expect(this.validationCarouselTotal(), 'Name, Dimensions and Metrics are each reported').toHaveText('/3', { timeout: config.timeouts.expect })
     );
   }
 
@@ -2136,8 +2358,9 @@ export class ReportsPage extends BasePage {
   }
 
   async assertTableModeDrillThroughLinksPresent(): Promise<void> {
-    const count = await this.tableModeDrillThroughLinks().count();
-    expect(count, 'Expected at least one Table-mode drill-through link').toBeGreaterThan(0);
+    await this.withSessionExpiryRecovery(() =>
+      expect(this.tableModeDrillThroughLinks(), 'Expected at least one Table-mode drill-through link').not.toHaveCount(0)
+    );
   }
 
   async assertNoTableModeDrillThroughLinks(): Promise<void> {
@@ -2391,7 +2614,7 @@ export class ReportsPage extends BasePage {
 
   async createReport(data: ReportData): Promise<{ id: string; name: string }> {
     logger.info(`Creating report: ${data.name}`);
-    await this.goToCreateReport();
+    await this.goToCreateReport(data.reportType);
     await this.fillReportForm(data);
     await this.clickSaveButtonForCreateWithBackendRetry();
     await this.waitForReportDetailPage();

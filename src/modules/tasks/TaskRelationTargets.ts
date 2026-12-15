@@ -1,4 +1,6 @@
-import { Page } from '@playwright/test';
+import { Browser, Page } from '@playwright/test';
+import { config } from '../../../config/config';
+import { AuthManager, inheritRecoveryRegistration, registerPageForRecovery } from '../../auth/authManager';
 import { LeadApi } from '../../utils/leadApi';
 import { logger } from '../../utils/logger';
 import { ContactsPage } from '../contacts/ContactsPage';
@@ -26,12 +28,56 @@ export interface TaskRelationTargets {
   company: string;
 }
 
+/**
+ * The time budget of the fixture that builds a role's set before a test starts (src/fixtures/index.ts, `relationTargetsReady`): its own
+ * timeout, not the test's. The set takes 75-160 s of UI work (sandbox run #273: 118 s and 113 s of deals.rbac:1107's 480 s on a fresh
+ * worker, which a timed-out attempt then paid again).
+ */
+export const RELATION_TARGETS_FIXTURE_TIMEOUT_MS = 900000;
+
 const targetsByUser = new Map<number, Promise<TaskRelationTargets>>();
+// roles whose set this process has already built through ensureTaskRelationTargetsForRole (a role is one user)
+const readyRoles = new Set<string>();
+
+/**
+ * Builds (once per worker) the relation targets of the user behind `role` BEFORE a test starts, on a context of its own that is closed afterwards.
+ * The same cache as getTaskRelationTargets(): a later call from inside a page object finds the set already there. A failed build is not cached.
+ */
+export async function ensureTaskRelationTargetsForRole(browser: Browser, role: 'admin' | 'restricted', introPopupGuard = true): Promise<void> {
+  if (readyRoles.has(role)) return;
+  const authManager = new AuthManager(browser);
+  const context = await authManager.getContextForRole(role, { introPopupGuard });
+  try {
+    const page = await context.newPage();
+    registerPageForRecovery(page, role, authManager);
+    await page.goto(`${config.appUrl.replace(/\/+$/, '')}/sales/home`, { waitUntil: 'domcontentloaded' });
+    await getTaskRelationTargets(page, { fromFixture: true });
+    readyRoles.add(role);
+  } finally {
+    await context.close();
+  }
+}
 // users whose set this process is building right now: a call for one of them is a call from inside the creation
 // (the creation's own pages use DealsPage/MeetingsPage), which would wait on itself forever
 const building = new Set<number>();
 
-export async function getTaskRelationTargets(page: Page): Promise<TaskRelationTargets> {
+/**
+ * The line logged when a set is about to be built: a WARN only when it is built from inside a test (a page object asked for it: the 75-160 s are then
+ * inside that test's time budget); an INFO when the fixture builds it before the test clock starts (the fixture path was warning too, sandbox proof of
+ * 2026-12-10, which made the warning say the opposite of what was happening).
+ */
+export function relationTargetsBuildNotice(userId: number, fromFixture: boolean): { level: 'warn' | 'info'; text: string } {
+  return fromFixture
+    ? { level: 'info', text: `Building the task relation targets for user ${userId} in the fixture, before the test clock starts (75-160 s)` }
+    : {
+        level: 'warn',
+        text:
+          `Task relation targets for user ${userId} are being built INSIDE this test's time budget (75-160 s): a spec that needs them should declare ` +
+          "test.use({ relationTargetRoles: ['admin', 'restricted'] }) so a fixture builds them before the test clock starts",
+      };
+}
+
+export async function getTaskRelationTargets(page: Page, opts: { fromFixture?: boolean } = {}): Promise<TaskRelationTargets> {
   const api = await LeadApi.forPage(page);
   try {
     const userId = await api.getMyUserId();
@@ -42,6 +88,9 @@ export async function getTaskRelationTargets(page: Page): Promise<TaskRelationTa
     }
     let pending = targetsByUser.get(userId);
     if (!pending) {
+      const notice = relationTargetsBuildNotice(userId, opts.fromFixture === true);
+      if (notice.level === 'warn') logger.warn(notice.text);
+      else logger.info(notice.text);
       pending = createTargets(page, api, userId);
       targetsByUser.set(userId, pending);
       pending.catch(() => targetsByUser.delete(userId));
@@ -68,6 +117,8 @@ async function buildTargets(page: Page, api: LeadApi, userId: number): Promise<T
   // the UI create flows already know every environment-specific value (pipeline, currency, picklists), on their own
   // page so the test's page is never touched
   const helper = await page.context().newPage();
+  // the build is long: a sign-out inside it must be recovered like on the test's own page (run #273, deals.rbac:212)
+  inheritRecoveryRegistration(page, helper);
   try {
     const contactData = generateMinimalContactData({ firstName: stamp, lastName: 'Contact' });
     const contacts = new ContactsPage(helper);

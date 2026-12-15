@@ -1,9 +1,9 @@
-import { test, expect } from '../../../src/fixtures/index';
-import { BillingApi, Quota, activePlan, recordsRemaining, Usage } from '../../../src/modules/billing/BillingApi';
-import { bracketViolations } from '../../../src/modules/billing/bracket';
-import { BillingPage } from '../../../src/modules/billing/BillingPage';
-import { config } from '../../../config/config';
-import { logger } from '../../../src/utils/logger';
+import { test, expect } from '../../../../src/fixtures/index';
+import { BillingApi, Quota, activePlan, recordsRemaining, Usage } from '../../../../src/modules/setup/billing/BillingApi';
+import { bracketViolations } from '../../../../src/modules/setup/billing/bracket';
+import { BillingPage } from '../../../../src/modules/setup/billing/BillingPage';
+import { config } from '../../../../config/config';
+import { logger } from '../../../../src/utils/logger';
 
 // Billing — admin, READ ONLY (Setup → Billing → Usage Statistics / Subscription Details).
 // Every test only reads; nothing here clicks Manage Subscription, an upgrade, a purchase or a payment control,
@@ -72,7 +72,7 @@ test.describe('Billing (admin, read-only)', () => {
   // WHY: the page and the API come from one backend value, but a rendering or units bug would show a wrong capacity.
   // HOW (bracketed): the account is shared and other shards create records while this runs, so a count read at two instants can differ. The API
   //   is read BEFORE and AFTER the page: Total (the limit) must equal exactly across all three, the page's Used must lie between the two API
-  //   values (inclusive) and Remaining must equal Total minus the page's own Used (src/modules/billing/bracket.ts).
+  //   values (inclusive) and Remaining must equal Total minus the page's own Used (src/modules/setup/billing/bracket.ts).
   test('@regression @prodSafe admin: usage statistics page numbers match the API (bracketed)', async ({ adminPage }) => {
     const api = await BillingApi.forPage(adminPage);
     const billing = new BillingPage(adminPage);

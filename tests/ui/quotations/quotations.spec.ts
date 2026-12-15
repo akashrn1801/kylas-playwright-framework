@@ -1,5 +1,5 @@
 import { test, expect } from '../../../src/fixtures/index';
-import { QuotationsPage } from '../../../src/modules/quotations/QuotationsPage';
+import { QuotationsPage, QUOTATION_ROW_MENU } from '../../../src/modules/quotations/QuotationsPage';
 import { DealsPage } from '../../../src/modules/deals/DealsPage';
 import { ContactsPage } from '../../../src/modules/contacts/ContactsPage';
 import { CompaniesPage } from '../../../src/modules/companies/CompaniesPage';
@@ -79,8 +79,7 @@ test.describe('Quotations — UI', () => {
     // on this CRM version). Instead confirm identity via the original quotation number and
     // that the status transition was persisted.
     logger.warn('Summary update skipped — field is disabled in edit mode on this CRM version');
-    const bodyText = await adminPage.locator('body').innerText();
-    expect(bodyText).toContain(data.quotationNumber);
+    await expect(adminPage.locator('body')).toContainText(data.quotationNumber);
     await quotationsPage.assertStatusOnDetailPage(QuotationStatus.Negotiation);
 
     logger.success('Q3 passed');
@@ -153,9 +152,8 @@ test.describe('Quotations — UI', () => {
 
     await quotationsPage.assertDetailPageFields(data);
 
-    const bodyText = await adminPage.locator('body').innerText();
-    expect(bodyText).toContain(data.quotationNumber);
-    expect(bodyText.toLowerCase()).toContain(data.summary.toLowerCase());
+    await expect(adminPage.locator('body')).toContainText(data.quotationNumber);
+    await expect(adminPage.locator('body')).toContainText(data.summary, { ignoreCase: true });
 
     // Deal was selected randomly — assert any entity chip exists
     const chips = adminPage.locator('.related-entity-container');
@@ -191,8 +189,7 @@ test.describe('Quotations — UI', () => {
     // version so fillEditForm skips it silently. Assert the original quotation number to
     // confirm we are on the correct record, then assert the status transition was persisted.
     logger.warn('Summary update skipped — field is disabled in edit mode on this CRM version');
-    const bodyText = await adminPage.locator('body').innerText();
-    expect(bodyText).toContain(data.quotationNumber);
+    await expect(adminPage.locator('body')).toContainText(data.quotationNumber);
     await quotationsPage.assertStatusOnDetailPage(QuotationStatus.Delivered);
 
     logger.success('Q13 passed');
@@ -362,10 +359,7 @@ test.describe('Quotations — UI', () => {
     await quotationsPage.fillQuotationForm(data);
 
     // Toggle should be on by default
-    const toggleChecked = await adminPage
-      .locator('[id="2_41_input_isBillingAndShippingAddressSame"]')
-      .isChecked();
-    expect(toggleChecked).toBe(true);
+    await expect(adminPage.locator('[id="2_41_input_isBillingAndShippingAddressSame"]')).toBeChecked();
 
     const _id = await quotationsPage.saveQuotation();
     await quotationsPage.assertSuccessToast();
@@ -687,5 +681,44 @@ test.describe('Quotations — UI', () => {
     await expect(adminPage.getByText(newTextField)).toBeVisible({ timeout: 10000 });
 
     logger.success('Q37 passed');
+  });
+
+  // Live findings 2026-12-08: row menu, detail menu, delete confirmation and the request behind it
+  test('@regression admin should see the row and detail menus of an own quotation and delete it', async ({ adminPage }) => {
+    test.setTimeout(480000);
+    const quotationsPage = new QuotationsPage(adminPage);
+    const data = generateQuotationData();
+    const { id } = await quotationsPage.createQuotation(data);
+    expect(id, 'The created quotation id').not.toBeNull();
+
+    await quotationsPage.goToQuotationsList();
+    await quotationsPage.searchQuotation(data.summary);
+    await quotationsPage.assertQuotationInList(data.summary);
+    await quotationsPage.assertRowMenu(id!, QUOTATION_ROW_MENU.own);
+
+    await quotationsPage.goToQuotationDetail(id!);
+    await quotationsPage.assertDetailMenu(['Send for Approval', 'Delete', 'Download', 'Send Over Email']);
+    await quotationsPage.deleteQuotation(id!);
+    await quotationsPage.assertQuotationGone(id!);
+    await quotationsPage.assertQuotationNotInList(data.summary);
+
+    logger.success('Q38 passed');
+  });
+
+  test('@regression admin should see Approval State, Sent At, Closed At and the product tax details on a new quotation', async ({
+    adminPage,
+  }) => {
+    test.setTimeout(480000);
+    const quotationsPage = new QuotationsPage(adminPage);
+    const data = generateQuotationData({ status: QuotationStatus.Draft });
+    const { id } = await quotationsPage.createQuotation(data);
+    expect(id, 'The created quotation id').not.toBeNull();
+
+    await quotationsPage.goToQuotationDetail(id!);
+    await quotationsPage.assertDraftApprovalFields();
+    const tax = await quotationsPage.assertProductRowTaxDetails();
+    logger.info(`Product row tax details: HSN "${tax.hsnSacCode}", country "${tax.countryOfOrigin}"`);
+
+    logger.success('Q39 passed');
   });
 });
