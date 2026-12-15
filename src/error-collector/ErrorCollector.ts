@@ -53,7 +53,10 @@ export type RecoveryEventKind =
   // ('retrying'), that then succeeded ('recovered') or that ended transient ('failed'). `layer`, `status`, `waitMs` say which and how long.
   | 'api-retry'
   // ADR 0030: a call (any layer) that took SLOW_CALL_MS or longer; `layer`, `durationMs`.
-  | 'slow-call';
+  | 'slow-call'
+  // A list page the app rendered NOTHING on (no list response, no table, no skeleton, nothing pending, no 429 / Forbidden / sign-in page)
+  // for a full wait: an application or environment breakage, counted by the pressure figures (run #274: 372 s per test, 3 x 120 s).
+  | 'blank-app-page';
 
 export interface RecoveryEvent {
   kind: RecoveryEventKind;

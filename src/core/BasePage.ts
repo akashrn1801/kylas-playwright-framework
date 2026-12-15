@@ -74,6 +74,9 @@ function trackRecentResponses(page: Page): void {
   });
 }
 
+// Share of config.timeouts.navigation the list race must have really waited before a blank page counts (a race cut short by the test's own budget does not).
+const BLANK_PAGE_MIN_WAIT_FRACTION = 0.95;
+
 export class BasePage {
   protected page: Page;
 
@@ -1997,7 +2000,7 @@ export class BasePage {
     // current and future caller of this shared method (Deals/Companies/
     // Contacts/Leads/Tasks/Quotations/Products & Services) that might have
     // the same gap without anyone having hit it yet.
-    const testInfo = test.info();
+    const testTimeoutMs = BasePage.currentTestTimeoutMs();
     // WHY 0.85, the same fraction fixtures/index.ts's own deadline-aware fix
     // uses (SETUP_DEADLINE_FRACTION) — leaves real headroom for whatever the
     // calling test does AFTER this method returns, not 100% of the test's
@@ -2026,7 +2029,7 @@ export class BasePage {
     // deliberately opts into no timeout (`test.setTimeout(0)`) must get this
     // method's original, un-capped behavior, not an artificial 0ms deadline
     // that would make every wait below fail instantly.
-    const deadline = testInfo.timeout > 0 ? Date.now() + testInfo.timeout * DEADLINE_FRACTION : Infinity;
+    const deadline = testTimeoutMs > 0 ? Date.now() + testTimeoutMs * DEADLINE_FRACTION : Infinity;
     // WHY Math.max(..., a real floor), mirroring fixtures/index.ts's
     // identical guard: Playwright's own `timeout` option treats `0` as
     // "wait forever," the opposite of what a near-zero remaining budget
@@ -2104,6 +2107,12 @@ export class BasePage {
       );
       await this.recoverRateLimitPageBounded();
     }
+    // Run #274: a list page the app never rendered anything on (no list response, no table, nothing pending) used to be waited on
+    // three times in a row (this race, the table assertion, the reload retry: 3 x 120 s = 372 s per test), so two shards hit the
+    // 3 h limit. After one FULL wait on exactly that signature the test fails by name; every other state keeps the recovery below.
+    if (winner.timedOut && firstSignal === 'settled' && Date.now() - raceStartedAt >= config.timeouts.navigation * BLANK_PAGE_MIN_WAIT_FRACTION) {
+      await this.failIfAppRenderedNothing(description, tableLocator, Date.now() - raceStartedAt);
+    }
 
     // WHY also wrapped in withRateLimitRecovery() (2026-09-29 — real CI
     // evidence, sandbox run 36573185433: FFRPS5's own "Products & Services
@@ -2158,6 +2167,60 @@ export class BasePage {
         throw new Error(`${String(retryError)}\nAfter the reload: ${await this.describePageStall()}`);
       }
     }
+  }
+
+  /** The running test's own timeout; 0 (= no deadline constraint, as Playwright reads 0) when no test is running (offline proofs). */
+  private static currentTestTimeoutMs(): number {
+    try {
+      return test.info().timeout;
+    } catch {
+      return 0;
+    }
+  }
+
+  /**
+   * True only for the "app rendered nothing" signature (run #274): the page finished loading, shows no list table, no skeleton and no
+   * "Loading" splash, nothing on /v1/ is unanswered, no /v1/ call was answered 429 or 5xx, no /v1/ call failed except by being aborted
+   * (our own navigation), and the page is not the sign-in page, the Forbidden page, the 429 page or the error-boundary page. Anything
+   * else (a slow answer still coming, a transport failure a reload may fix, any page that has its own recovery) is NOT this signature.
+   * Read-only; any read that fails answers false, so an unreadable page keeps the existing recovery.
+   */
+  protected async readAppRenderedNothing(tableLocator: Locator): Promise<{ blank: boolean; why: string }> {
+    const not = (why: string): { blank: boolean; why: string } => ({ blank: false, why });
+    try {
+      if (isSignInUrl(this.page.url())) return not('sign-in page');
+      if (await isSessionExpiryPage(this.page)) return not('Forbidden page');
+      if (await isRateLimitedPage(this.page)) return not('429 page');
+      if (await isAppErrorBoundaryPage(this.page)) return not('error-boundary page');
+      const state = await this.page.evaluate(() => ({
+        ready: document.readyState,
+        skeletons: document.querySelectorAll('.react-loading-skeleton').length,
+        splash: /^\s*Loading/i.test(document.body?.innerText ?? ''),
+      }));
+      if (state.ready !== 'complete') return not(`readyState ${state.ready}`);
+      if (state.skeletons > 0 || state.splash) return not('still shows a loading state');
+      if ((await tableLocator.count()) > 0) return not('the table is there');
+      const api = (await this.page.requests()).filter((r) => /^\/v1\//.test(new URL(r.url()).pathname));
+      if (api.some((r) => r.existingResponse() === null && r.failure() === null)) return not('a /v1/ call is still unanswered');
+      if (api.some((r) => r.failure() !== null && !/ERR_ABORTED/.test(r.failure()?.errorText ?? ''))) return not('a /v1/ call failed at transport level');
+      if (api.some((r) => (r.existingResponse()?.status() ?? 0) === 429 || (r.existingResponse()?.status() ?? 0) >= 500)) return not('a /v1/ call was answered 429 or 5xx');
+      return { blank: true, why: 'blank' };
+    } catch (error) {
+      return not(`page not readable (${String(error).slice(0, 80)})`);
+    }
+  }
+
+  // Throws (never returns normally) when the page matches the signature; returns for every other state. It never skips, never passes and
+  // never changes what an assertion expects: the failure is the test's own, named, with the page state. Counted as an environment event.
+  private async failIfAppRenderedNothing(description: string, tableLocator: Locator, waitedMs: number): Promise<void> {
+    const verdict = await this.readAppRenderedNothing(tableLocator);
+    if (!verdict.blank) return;
+    const stall = await this.describePageStall();
+    ErrorCollector.recordRecoveryEvent({ kind: 'blank-app-page', outcome: 'failed', layer: 'page', detail: `${description} list: ${new URL(this.page.url()).pathname}` });
+    throw new Error(
+      `${description} list: the app rendered nothing for ${waitedMs}ms — no list response, no table, no loading state, nothing pending, and no 429, Forbidden or sign-in page. ` +
+        `This is the signature of an application or environment breakage (run #274), not a slow page, so the table wait and the reload retry were not repeated. ${stall}`
+    );
   }
 
   // ─── Notes Panel Helpers (generic — the Notes card is a shared component) ──

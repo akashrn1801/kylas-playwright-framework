@@ -8,6 +8,7 @@
 //   slow       calls that took SLOW_CALL_MS or longer (kind slow-call), any layer
 //   retried    repeats the policy made;  recovered = calls that succeeded after repeats;  exhausted = calls that ended transient
 //   pages429   times the app showed its own "Too many requests at once" page (kind rate-limit-page)
+//   blankPages times a list page stayed blank for a whole wait (kind blank-app-page: an app or environment breakage, the test failed by name at once)
 import { isThirdPartyUrl } from '../error-collector/errorFilters';
 
 export interface PressureEventLike {
@@ -27,6 +28,7 @@ export interface PressureCounts {
   recovered: number;
   exhausted: number;
   pages429: number;
+  blankPages: number;
 }
 
 export const LAYERS = ['api', 'login', 'setup', 'page'] as const;
@@ -42,12 +44,12 @@ export interface PressureSummary {
   headline: string;
 }
 
-export const emptyCounts = (): PressureCounts => ({ answers429: 0, answers5xx: 0, slow: 0, retried: 0, recovered: 0, exhausted: 0, pages429: 0 });
+export const emptyCounts = (): PressureCounts => ({ answers429: 0, answers5xx: 0, slow: 0, retried: 0, recovered: 0, exhausted: 0, pages429: 0, blankPages: 0 });
 
-export const sumCounts = (c: PressureCounts): number => c.answers429 + c.answers5xx + c.slow + c.retried + c.recovered + c.exhausted + c.pages429;
+export const sumCounts = (c: PressureCounts): number => c.answers429 + c.answers5xx + c.slow + c.retried + c.recovered + c.exhausted + c.pages429 + c.blankPages;
 
 function layerOf(e: PressureEventLike): PressureLayer | null {
-  if (e.kind === 'api-429' || e.kind === 'api-5xx' || e.kind === 'rate-limit-page') return 'page';
+  if (e.kind === 'api-429' || e.kind === 'api-5xx' || e.kind === 'rate-limit-page' || e.kind === 'blank-app-page') return 'page';
   const layer = e.layer;
   return (LAYERS as readonly string[]).includes(layer ?? '') ? (layer as PressureLayer) : null;
 }
@@ -57,6 +59,7 @@ function add(counts: PressureCounts, e: PressureEventLike): void {
   if (e.kind === 'api-429') counts.answers429 += 1;
   else if (e.kind === 'api-5xx') counts.answers5xx += 1;
   else if (e.kind === 'rate-limit-page') counts.pages429 += 1;
+  else if (e.kind === 'blank-app-page') counts.blankPages += 1;
   else if (e.kind === 'slow-call') counts.slow += 1;
   else if (e.kind === 'api-retry') {
     if (e.outcome === 'retrying') counts.retried += 1;
@@ -70,7 +73,7 @@ function add(counts: PressureCounts, e: PressureEventLike): void {
   }
 }
 
-const PRESSURE_KINDS = new Set(['api-429', 'api-5xx', 'rate-limit-page', 'slow-call', 'api-retry']);
+const PRESSURE_KINDS = new Set(['api-429', 'api-5xx', 'rate-limit-page', 'blank-app-page', 'slow-call', 'api-retry']);
 
 export function summarizePressure(shards: Array<{ shard: string; events: PressureEventLike[] }> | undefined): PressureSummary {
   const total = emptyCounts();
@@ -109,5 +112,6 @@ function headline(t: PressureCounts): string {
       ? 'the framework repeated nothing'
       : `the framework repeated ${t.retried} time${t.retried === 1 ? '' : 's'}, ${t.recovered} call${t.recovered === 1 ? '' : 's'} recovered, ${t.exhausted} ended transient and failed`;
   const pages = t.pages429 > 0 ? `; the app showed its 429 page ${t.pages429} time${t.pages429 === 1 ? '' : 's'}` : '';
-  return `${parts.join(', ')}; ${framework}${pages}.`;
+  const blank = t.blankPages > 0 ? `; a list page stayed blank for a whole wait ${t.blankPages} time${t.blankPages === 1 ? '' : 's'} (the app or the environment, not a slow page)` : '';
+  return `${parts.join(', ')}; ${framework}${pages}${blank}.`;
 }

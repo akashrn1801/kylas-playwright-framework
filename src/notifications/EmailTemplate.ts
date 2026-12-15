@@ -2023,8 +2023,8 @@ ${aired}
     const th = (text: string, align = 'right'): string => `<th align="${align}" style="padding:4px 4px;font-size:10px;color:${MUTED};">${text}</th>`;
     const cell = (n: number, bad = true): string => `<td style="padding:5px 4px;text-align:right;font-size:11.5px;color:${n > 0 && bad ? FAIL : SLATE};">${n}</td>`;
     const row = (label: string, c: PressureCounts): string => `
-      <tr style="border-bottom:1px solid ${CANVAS_TINT};"><td style="padding:5px 0;font-size:11.5px;color:${INK};">${this.esc(label)}</td>${cell(c.answers429)}${cell(c.answers5xx)}${cell(c.slow)}${cell(c.retried, false)}${cell(c.recovered, false)}${cell(c.exhausted)}</tr>`;
-    const head = `<tr style="border-bottom:1px solid ${BORDER};">${th('', 'left')}${th('429')}${th('5xx')}${th('Slow')}${th('Retried')}${th('Recovered')}${th('Gave up')}</tr>`;
+      <tr style="border-bottom:1px solid ${CANVAS_TINT};"><td style="padding:5px 0;font-size:11.5px;color:${INK};">${this.esc(label)}</td>${cell(c.answers429)}${cell(c.answers5xx)}${cell(c.slow)}${cell(c.retried, false)}${cell(c.recovered, false)}${cell(c.exhausted)}${cell(c.blankPages)}</tr>`;
+    const head = `<tr style="border-bottom:1px solid ${BORDER};">${th('', 'left')}${th('429')}${th('5xx')}${th('Slow')}${th('Retried')}${th('Recovered')}${th('Gave up')}${th('Blank')}</tr>`;
     const hotShards = summary.byShard.filter((s) => sumCounts(s.counts) > 0).slice(0, 8);
     const body = quiet
       ? ''
