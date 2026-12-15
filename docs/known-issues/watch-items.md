@@ -3,7 +3,7 @@
 > **Purpose:** Open or unverified items whose evidence is a one-time observation or a never-run CI/Jenkins path, moved from `docs/KNOWN_ISSUES_ACTIVE.md` to keep that file under its budget. IDs are unchanged; each is still tracked and listed in the pointer lines of the active file (some entries were shortened to conclusion + next check on 2026-12-07).
 > **Read when:** you touch the code, workflow or Jenkinsfile an entry names, or a CI/report failure looks like one of them.
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-12-10 @ b59b763
+> **Last verified:** 2026-12-15 @ 6d6cda9 (the commit sandbox #275 ran on; the later f454be1 only adds workflow files)
 
 Older entries (KI-34 to KI-07, 2026-10 and 2026-11): [watch-items-2026-11.md](./watch-items-2026-11.md).
 
@@ -99,9 +99,10 @@ Verified live on all nine tabs (Lead, Deal, Contact, Company, Task, Meeting, Cal
 - **Next check:** the first real sandbox run with a >150-test selection (log line "selective target of N tests exceeds 150: escalated ..."). The escalated run is `@regression` only, so it can be fewer tests than selected.
 
 ### KI-93 — Shard count above 8 (about 1000 core tests): the sandbox login stagger wraps, the other workflows have none
-- **Status:** stagger fixed 2026-12-09 (ADR 0030: non-wrapping, 20 s x (id-1), max 180 s, all four workflows; not yet seen in a run); the concurrency cap is per worker only · **Since:** 2026-12-08
+- **Status:** stagger fixed 2026-12-09 (ADR 0030: non-wrapping, 20 s x (id-1), max 180 s, all four workflows; seen in sandbox #275: 0 login 429 on all 5 core shards; `qa.yml` and `main.yml` got it at f454be1, not yet run); the concurrency cap is per worker only · **Since:** 2026-12-08
 - **What:** above 8 shards the sandbox login stagger wraps (`sandbox.yml:567`, `SHARD_ID % 8`: shards 9-12 start with shards 1-4, shard 8 at 0 s) and `qa.yml`, `stage.yml` and `main.yml` have no stagger at all; ADR 0017 records `000004` "Database error" at 10 simultaneous logins (run 42034935606; also seen at 4). Everything else follows the planner's count (matrix, completeness check, rerun pattern, merge; Jenkins runs `CORE_LANES` 1-4 at once).
 - **Next check:** before core tests approach 1000 (`npm run check:shard-plan` prints the count), add a non-wrapping stagger (min(id-1, cap) x 20 s) to all four workflows and consider a concurrency cap (a `max-parallel` was evaluated and not added, [sharding-and-locks.md](./sharding-and-locks.md)).
+- **Shard balance (sandbox #275, 5 shards):** 1h03m-1h51m (43% spread), run 2h54m. Follow-up: regenerate the planner weights from this green run (`npm run generate:file-durations`). 4 tests were 1.4-2.1 min slower than in #274/#273 (probably load; not investigated).
 
 ## Moved from KNOWN_ISSUES_ACTIVE.md on 2026-12-09 (verbatim, to keep that file inside 30k)
 
