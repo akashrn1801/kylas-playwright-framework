@@ -3,12 +3,13 @@
 > **Purpose:** Newest-first, one line per significant change to the framework, CI and docs.
 > **Read when:** You need to know when something changed, or you finished work (Definition of Done step 2: add one line).
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-12-15 @ 6d6cda9 (the commit sandbox #275 ran on; the later f454be1 only adds workflow files)
+> **Last verified:** 2026-12-15 @ 117fc23
 
 Format: `- YYYY-MM-DD — <type>: <what> (<hash>)`. Detail lives in git history and in `docs/known-issues/`, `docs/adr/`. Older months are compressed to one line per theme; entries rotated out of Unreleased are in [docs/CHANGELOG_ARCHIVE.md](docs/CHANGELOG_ARCHIVE.md) and [docs/CHANGELOG_ARCHIVE_2.md](docs/CHANGELOG_ARCHIVE_2.md), [docs/CHANGELOG_ARCHIVE_3.md](docs/CHANGELOG_ARCHIVE_3.md), [docs/CHANGELOG_ARCHIVE_4.md](docs/CHANGELOG_ARCHIVE_4.md), [docs/CHANGELOG_ARCHIVE_5.md](docs/CHANGELOG_ARCHIVE_5.md), [docs/CHANGELOG_ARCHIVE_6.md](docs/CHANGELOG_ARCHIVE_6.md) (2026-11-26 to 2026-12-01: billing, email run times, Ctrl K pop-up, shortcuts piece 1).
 
 ## Unreleased
 
+- 2026-12-15 — test(call-logs): CL24 (invalid call log custom field values show the form's validation errors: 256-char Text, 2,551-char Paragraph, malformed URL) is re-enabled; its skip said the backend did not validate Call Log custom fields, but the test only checks the form's messages (it never saves), and it passed 3/3 on staging (12.0, 11.5, 13.1 s, no 429/5xx). No expected value or assertion changed; no known-issue entry existed for the skip.
 - 2026-12-15 — ci: login stagger (20 s x (shard id - 1), max 180 s) added to `qa.yml` and `main.yml` (f454be1, ADR 0030, KI-93); `sandbox.yml` already had it.
 - 2026-12-15 — proof(sandbox #275, 6d6cda9): fully green, 1055 passed (1 flaky FFRPS24, KI-102), 0 failed, 1 skipped, 99.8% first time, 2h54m (shards 1h03m-1h51m); the 429 ladders ran on a real window (12 Kylas 429s in the formFields contact job: retried 4, recovered 3, gave up 0), 0 login 429 on all 5 core shards with the stagger, 0 blank-page events (the guard was not needed), the seven #272 flaky tests and the #273 KS11a/NT3 fixes clean.
 - 2026-12-15 — fix(resilience, #274): a list page the app never rendered anything on (no list response, no table, no skeleton, nothing unanswered, no 429/Forbidden/sign-in/error page, no 429/5xx or transport failure on /v1/) now fails by name after the FIRST full wait in `waitForEntityListPage` (it took 3 x 120 s = 372 s per test: two shards hit the 3 h limit); counted as `blank-app-page` in the pressure figures (new `blankPages`, email column Blank); never a pass or skip, no assertion changed; proofs B1-B10 (old code: 3 waits + reload) in `check:ui-resilience`, P18-P20 in `check:pressure`.
