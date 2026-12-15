@@ -1,7 +1,7 @@
 import * as path from 'path';
-import { test, expect } from '../../../src/fixtures/index';
+import { test, expect } from '../leads/leadListPreferences';
 import { safeWaitForURL } from '../../../src/utils/navigation';
-import { CallLogsPage } from '../../../src/modules/call-logs/CallLogsPage';
+import { CallLogsPage, CALL_LOG_ROW_MENU } from '../../../src/modules/call-logs/CallLogsPage';
 import { LeadsPage } from '../../../src/modules/leads/LeadsPage';
 import { ContactsPage } from '../../../src/modules/contacts/ContactsPage';
 import { generateLeadData } from '../../../src/data/factories/leadFactory';
@@ -589,20 +589,9 @@ test.describe('Call Logs', () => {
   });
 
   // ── CL24 ──────────────────────────────────────────────────
-  // SKIPPED: Call Log custom fields do not yet enforce character-limit/format
-  // validation on the backend (unlike Meeting/Quotation/Task which do enforce it).
-  // This test will be re-enabled once backend validation is introduced for Call Log
-  // custom fields. See docs/known-issues/README.md for details. (2026-08-03)
-  test.skip(
-    '@regression admin should see validation errors for invalid call log custom field values and not save the call log',
-    {
-      annotation: {
-        type: 'skip-reason',
-        description:
-          'Call Log custom fields are not validated by the backend yet (Meeting, Quotation and Task are); re-enable once backend validation exists (docs/known-issues/README.md, 2026-08-03)',
-      },
-    },
-    async ({ adminPage }) => {
+  test('@regression admin should see validation errors for invalid call log custom field values and not save the call log', async ({
+    adminPage,
+  }) => {
     test.setTimeout(480000);
     const callLogsPage = new CallLogsPage(adminPage);
 
@@ -786,6 +775,26 @@ test.describe('Call Logs', () => {
     await callLogsPage.assertTabHiddenWhenFullyEmpty('Sentiment Information');
 
     logger.success('CL43 passed');
+  });
+
+  // ── CL48 ──────────────────────────────────────────────────────────────────
+  // WHAT: a Lead call log's row menu is View Details, Edit, Delete; deleting it from the detail panel asks for confirmation,
+  //   answers DELETE /v1/call-logs/<id> 200 and the call log is gone.
+  // HOW: its own fresh call log; "gone" = its `?id=` URL shows no detail panel once the page has its data (assertCallLogNotInList).
+  test('@regression admin should see the row menu of a call log and delete it from the detail panel', async ({ adminPage }) => {
+    test.setTimeout(480000);
+    const callLogsPage = new CallLogsPage(adminPage);
+    const data = generateCallLogData({ entityType: 'Lead', outcome: 'No Answer' });
+    await callLogsPage.goToCallLogsList();
+    const { callLogId } = await callLogsPage.createCallLog(data);
+    expect(callLogId, 'The new call log id must be captured').not.toBeNull();
+
+    await callLogsPage.goToCallLogById(callLogId!);
+    await callLogsPage.assertRowMenu(callLogId!, CALL_LOG_ROW_MENU);
+
+    await callLogsPage.deleteCallLog(callLogId!);
+    await callLogsPage.assertCallLogNotInList(callLogId!);
+    logger.success('CL48 passed');
   });
 
 });

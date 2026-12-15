@@ -32,6 +32,19 @@ class TransientCompanySaveError extends Error {
   }
 }
 
+// Menus as seen live on staging (2026-12-08). A company the user owns: admin's row menu adds Reassign, the restricted user's does not.
+// A read-only share offers only Open in new tab and Clone in the row, and (detail menu) Add Contact, Add Deal and Clone.
+export const COMPANY_ROW_MENU = {
+  adminOwn: ['Open in new tab', 'Edit', 'Reassign', 'Clone', 'Delete'],
+  restrictedOwn: ['Open in new tab', 'Edit', 'Clone', 'Delete'],
+  readOnlyShare: ['Open in new tab', 'Clone'],
+};
+export const COMPANY_BULK_BAR = {
+  own: ['Update', 'Export', 'Delete'],
+  readOnlyShare: ['Export'],
+};
+export const COMPANY_READ_ONLY_DETAIL_MENU = ['Add Contact', 'Add Deal', 'Clone'];
+
 export class CompaniesPage extends BasePage {
   // ──────────────────────────────────────────────────────────
   // 1. Retry Config
@@ -507,29 +520,14 @@ export class CompaniesPage extends BasePage {
     // RBAC suites), the loop exits after one attempt with identical behavior.
     // The modal-open guard ensures a re-attempt can never click the list's Add
     // button through an already-open modal's backdrop.
-    const maxAttempts = 3;
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      if (!(await this.editModal().isVisible().catch(() => false))) {
-        await this.click(this.addButton(), 'add company button');
-      }
-      const opened = await this.nameInput()
-        .waitFor({ state: 'visible', timeout: config.timeouts.expect })
-        .then(() => true)
-        .catch(() => false);
-      if (opened) {
-        logger.success('Company form opened');
-        return;
-      }
-      logger.info(
-        `"Add Company" modal did not open (attempt ${attempt}/${maxAttempts}) — re-clicking`
-      );
-    }
-
-    // Never opened after all attempts — surface the original loud, actionable failure.
-    await this.withSessionExpiryRecovery(() =>
-      expect(this.nameInput()).toBeVisible({ timeout: config.timeouts.expect })
-    );
-    logger.success('Company form opened');
+    // Bounded reopening and the 429 ladder: BasePage.openFormWithRecovery (the same loop as Contacts, run #272).
+    await this.openFormWithRecovery({
+      description: 'Add Company',
+      firstInput: this.nameInput(),
+      isShellOpen: () => this.editModal().isVisible(),
+      clickOpen: () => this.click(this.addButton(), 'add company button'),
+      closeShell: () => this.closeModalIfOpen(),
+    });
   }
 
   // ──────────────────────────────────────────────────────────
@@ -1129,6 +1127,33 @@ export class CompaniesPage extends BasePage {
     logger.success('Company deleted');
   }
 
+  /**
+   * Finds the company in the list (fresh list + search, retried while the search index catches up), then checks its row menu and, with the
+   * row ticked, the bulk bar. Both must hold exactly the given buttons, in order.
+   */
+  async assertRowMenuAndBulkBar(name: string, companyId: number | string, rowMenu: string[], bulkBar: string[]): Promise<void> {
+    await this.retryFindCompany(name);
+    await this.assertListRowMenuAndBulkBar(companyId, rowMenu, bulkBar, `Company #${companyId}`);
+  }
+
+  /** The detail page's menu must hold exactly these items, in this order; the menu is left closed. */
+  async assertDetailMenu(expected: string[]): Promise<void> {
+    await this.openEllipsisMenu();
+    const actual = (await this.page.locator('.dropdown-menu.show a.dropdown-item').allInnerTexts()).map((text) => text.trim());
+    await this.page.keyboard.press('Escape');
+    expect(actual, 'Company detail menu items').toEqual(expected);
+  }
+
+  // Staging 2026-12-08: the Add Company form's Save stays disabled until the Name holds text.
+  async assertSaveDisabledUntilNameFilled(name: string): Promise<void> {
+    await this.goToCompaniesList();
+    await this.clickAddCompany();
+    await this.withSessionExpiryRecovery(() => expect(this.saveButton(), 'Save with an empty Name').toBeDisabled({ timeout: config.timeouts.expect }));
+    await this.fillCompanyName(name);
+    await this.withSessionExpiryRecovery(() => expect(this.saveButton(), 'Save once the Name is filled').toBeEnabled({ timeout: config.timeouts.expect }));
+    await this.closeModalIfOpen();
+  }
+
   async cloneCompany(originalName: string): Promise<{ companyId: number | null; clonedName: string }> {
     logger.info('Cloning company via ellipsis menu');
     await this.clickEllipsisOption('Clone');
@@ -1447,12 +1472,6 @@ export class CompaniesPage extends BasePage {
       'Newly created quotation should appear in the Quotations card',
       15000
     );
-  }
-
-  // Opens the Notes panel and adds the note with the shared BasePage flow (baseline + exactly one more note).
-  async addNoteFromPanel(noteText: string): Promise<void> {
-    await this.clickRightPanelIcon('Notes');
-    await this.addNoteInOpenPanel(noteText);
   }
 
   async addTaskFromPanel(taskName: string): Promise<void> {

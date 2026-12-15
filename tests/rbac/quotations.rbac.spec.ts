@@ -1,5 +1,5 @@
 import { test, expect } from '../../src/fixtures/index';
-import { QuotationsPage } from '../../src/modules/quotations/QuotationsPage';
+import { QuotationsPage, QUOTATION_ROW_MENU, QUOTATION_DETAIL_MENU } from '../../src/modules/quotations/QuotationsPage';
 import {
   generateAdminQuotationData,
   generateRestrictedQuotationData,
@@ -459,10 +459,13 @@ test.describe('Quotations — RBAC', () => {
       ).toBeVisible({ timeout: 5000 });
     }).toPass({ timeout: 5 * (5000 + 3000) });
     logger.info('Restricted user can see quotation set as owner by admin');
+    // Live 2026-12-08: a quotation the admin created is listed with Edit, Send for Approval and Download, but no Delete
+    await restrictedQP.assertRowMenu(id!, QUOTATION_ROW_MENU.createdByAnother);
 
     // Open the quotation detail page
     await restrictedQP.searchAndOpenQuotation(adminData.quotationNumber, id ?? undefined);
     await restrictedQP.assertOnDetailPage();
+    await restrictedQP.assertDetailMenu(QUOTATION_DETAIL_MENU.createdByAnother);
 
     // Open edit modal and wait for layout to load
     const updatedSummary = `Restricted edit ${Date.now()}`;
@@ -561,11 +564,13 @@ test.describe('Quotations — RBAC', () => {
     const data = generateRestrictedQuotationData();
 
     const { id } = await qp.createQuotation(data);
-    if (id) {
-      await qp.goToQuotationDetail(id);
-    } else {
-      await qp.searchAndOpenQuotation(data.quotationNumber);
-    }
+    expect(id, 'The created quotation id').toBeTruthy();
+    // Live 2026-12-08: the owner's own row menu holds all four items, Delete included
+    await qp.goToQuotationsList();
+    await qp.searchQuotation(data.summary);
+    await qp.assertQuotationInList(data.summary);
+    await qp.assertRowMenu(id!, QUOTATION_ROW_MENU.own);
+    await qp.goToQuotationDetail(id!);
 
     const { filename, size } = await qp.downloadQuotation();
     expect(filename).toContain('.pdf');
@@ -666,6 +671,7 @@ test.describe('Quotations — RBAC', () => {
     const bodyText = await restrictedPage.locator('body').innerText();
     expect(bodyText.trim().length).toBeGreaterThan(50);
     logger.info('Detail page rendered — no white screen');
+    await restrictedQP.assertDetailMenu(QUOTATION_DETAIL_MENU.createdByAnother);
 
     // Step 6 — open edit and verify fields are editable
     // WHY: Modal fetches /v1/quotations/layout/edit after opening — fields are

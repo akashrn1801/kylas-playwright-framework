@@ -33,6 +33,19 @@ interface DealFormTotals {
   actual: number;
 }
 
+// Menus as seen live on staging (2026-12-08). Admin's row menu adds Reassign; a read-only share keeps three items and can only Clone from
+// the detail menu.
+export const DEAL_ROW_MENU = {
+  adminOwn: ['Open in new tab', 'Edit', 'Reassign', 'Clone', 'Send WA Message', 'Delete'],
+  restrictedOwn: ['Open in new tab', 'Edit', 'Clone', 'Send WA Message', 'Delete'],
+  readOnlyShare: ['Open in new tab', 'Clone', 'Send WA Message'],
+};
+export const DEAL_BULK_BAR = {
+  own: ['Email', 'Update', 'Whatsapp', 'Export', 'Delete'],
+  readOnlyShare: ['Email', 'Whatsapp', 'Export'],
+};
+export const DEAL_READ_ONLY_DETAIL_MENU = ['Clone'];
+
 export class DealsPage extends BasePage {
   // ──────────────────────────────────────────────────────────
   // Retry Config
@@ -1231,8 +1244,7 @@ export class DealsPage extends BasePage {
     for (let i = 0; i < numberOfInstallments; i++) {
       const nameInput = this.partPaymentNameInput(i);
       await this.withSessionExpiryRecovery(() => expect(nameInput).toBeVisible({ timeout: 10000 }));
-      const defaultName = await nameInput.inputValue();
-      expect(defaultName).toBe(`Installment ${i + 1}`);
+      await this.withSessionExpiryRecovery(() => expect(nameInput).toHaveValue(`Installment ${i + 1}`));
       logger.success(`Installment ${i + 1} row present`);
     }
 
@@ -1412,9 +1424,8 @@ export class DealsPage extends BasePage {
       .first()
       .locator('.is-invalid__single-value');
     await firstPaymentStatusValue.waitFor({ state: 'visible', timeout: 10000 });
-    const statusText = await firstPaymentStatusValue.textContent();
-    expect(statusText?.trim()).toBe('Received');
-    logger.success(`First payment status verified: ${statusText}`);
+    await this.withSessionExpiryRecovery(() => expect(firstPaymentStatusValue).toHaveText('Received'));
+    logger.success('First payment status verified: Received');
   }
 
   // WHY: mirrors CompaniesPage.captureCompanyCreateOutcome()'s classification
@@ -1527,9 +1538,8 @@ export class DealsPage extends BasePage {
     // Assert first installment status is Received
     const firstPaymentStatus = this.page.locator('.part-payment-status').first();
     await firstPaymentStatus.waitFor({ state: 'visible', timeout: 10000 });
-    const statusText = (await firstPaymentStatus.textContent())?.trim() ?? '';
-    expect(statusText).toBe('Received');
-    logger.success(`First payment status: ${statusText}`);
+    await this.withSessionExpiryRecovery(() => expect(firstPaymentStatus).toHaveText('Received'));
+    logger.success('First payment status: Received');
 
     // Read all three summary values
     const actualTotalEl = this.page
@@ -2267,6 +2277,23 @@ export class DealsPage extends BasePage {
     }
   }
 
+  /**
+   * Finds the deal in the list (fresh list + search, retried while the search index catches up), then checks its row menu and, with the
+   * row ticked, the bulk bar. Both must hold exactly the given buttons, in order.
+   */
+  async assertRowMenuAndBulkBar(name: string, dealId: number | string, rowMenu: string[], bulkBar: string[]): Promise<void> {
+    await this.retryFindDeal(name);
+    await this.assertListRowMenuAndBulkBar(dealId, rowMenu, bulkBar, `Deal #${dealId}`);
+  }
+
+  /** The detail page's menu must hold exactly these items, in this order; the menu is left closed. */
+  async assertDetailMenu(expected: string[]): Promise<void> {
+    await this.openEllipsisMenu();
+    const actual = (await this.page.locator('.dropdown-menu.show a.dropdown-item').allInnerTexts()).map((text) => text.trim());
+    await this.page.keyboard.press('Escape');
+    expect(actual, 'Deal detail menu items').toEqual(expected);
+  }
+
   async cloneDeal(): Promise<number | null> {
     logger.info('Cloning deal via ellipsis menu');
     const cloneT0 = Date.now();
@@ -2873,12 +2900,6 @@ export class DealsPage extends BasePage {
       )
     );
     logger.success(`Right panel icon not visible: ${title}`);
-  }
-
-  // Opens the Notes panel and adds the note with the shared BasePage flow (baseline + exactly one more note).
-  async addNoteFromPanel(noteText: string): Promise<void> {
-    await this.clickRightPanelIcon('Notes');
-    await this.addNoteInOpenPanel(noteText);
   }
 
   async addTaskFromPanel(taskName: string): Promise<void> {

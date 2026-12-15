@@ -6,7 +6,8 @@ import { recordSessionInfo, SessionInfoEntry } from './sessionInfo';
 import { RenewalError, RenewalFailure, describeRenewalFailure, writeRenewalFailure } from './renewalFailure';
 import * as fs from 'fs';
 import { logger } from '../utils/logger';
-import { isLoginDatabaseError, isRetryableHttpStatus } from '../utils/retryableStatus';
+import { retryTransient } from '../utils/pressure';
+import { describeRepeats, looksLikeTransportError } from '../utils/transientPolicy';
 
 // ADR 0017 (amended 2026-11-20): the CI `renew-session` job renews each role's session ONCE, before every test job.
 // API only, no browser: `PUT /v1/users/login` returns {token: <JWT>} (the same call the app's login form makes) and
@@ -22,7 +23,6 @@ import { isLoginDatabaseError, isRetryableHttpStatus } from '../utils/retryableS
 // (never the token) plus what `GET /v1/users/me` says about the old access token after the logout, so the next run proves it.
 export const ROLES = ['admin', 'restricted'] as const;
 export type Role = (typeof ROLES)[number];
-const LOGIN_ATTEMPTS = 3;
 
 /** The three calls the renewal makes. The default talks to the real API; check-renew-session.ts supplies a fake. */
 export interface RenewalApi {
@@ -185,34 +185,32 @@ export async function loginViaApi(context: APIRequestContext, role: Role): Promi
       `[renew-session] Credentials missing for ${role} (ENV=${config.env}): check ${config.env.toUpperCase()}_${role.toUpperCase()}_EMAIL and _PASSWORD`
     );
   }
+  // ADR 0030: the shared policy paces the repeats (backoff with jitter, Retry-After, budgets, counted as layer "login"); transport
+  // errors, 429, 5xx and the login's 400 000004 "Database error" (ADR 0017) are repeated, any other answer is final.
   let last = '';
-  // ADR 0014 section 1: only a transport error, 429 or 5xx is retried; the login 400 000004 "Database error" is the
-  // one idempotent exception (ADR 0017). Any other answer is definitive.
-  for (let attempt = 1; attempt <= LOGIN_ATTEMPTS; attempt++) {
-    let status: number | null = null;
-    let body = '';
-    try {
-      const response = await context.put(buildApiUrl('/users/login'), {
-        data: { email: credentials.email, password: credentials.password, rememberMe: false },
-      });
-      status = response.status();
-      body = await response.text();
-      if (response.ok()) {
-        const token = (JSON.parse(body) as { token?: string }).token;
-        if (!token) throw new Error('the login answer has no token');
-        return token;
-      }
-    } catch (error) {
-      if (status !== null) throw new Error(`[renew-session] Login for ${role} failed: ${String(error)}`);
-      last = `no response (${String(error)})`;
-      logger.warn(`[renew-session] Login for ${role}: ${last}, attempt ${attempt}/${LOGIN_ATTEMPTS}`);
-      continue;
-    }
-    last = `HTTP ${status} ${body.slice(0, 200)}`;
-    const retryable = isRetryableHttpStatus(status) || isLoginDatabaseError(status, body);
-    if (!retryable) break;
-    logger.warn(`[renew-session] Login for ${role}: ${last}, attempt ${attempt}/${LOGIN_ATTEMPTS}`);
-    if (attempt < LOGIN_ATTEMPTS) await new Promise((resolve) => setTimeout(resolve, 5000 * attempt));
+  try {
+    const result = await retryTransient<string | undefined>(
+      'login',
+      `PUT /users/login (renew ${role})`,
+      'login',
+      async () => {
+        const response = await context.put(buildApiUrl('/users/login'), {
+          data: { email: credentials.email, password: credentials.password, rememberMe: false },
+        });
+        const status = response.status();
+        const body = await response.text();
+        last = `HTTP ${status} ${body.slice(0, 200)}`;
+        const token = response.ok() ? (JSON.parse(body) as { token?: string }).token : undefined;
+        if (response.ok() && !token) throw new Error('the login answer has no token');
+        return { value: token, outcome: { status, body, retryAfter: response.headers()['retry-after'] } };
+      },
+      { isTransportError: looksLikeTransportError }
+    );
+    if (result.value) return result.value;
+    last += describeRepeats(result.attempts, result.waitedMs, result.gaveUp);
+  } catch (error) {
+    if (!last) last = `no response (${String(error)})`;
+    else throw new Error(`[renew-session] Login for ${role} failed: ${String(error)}`);
   }
   throw new Error(`[renew-session] Login for ${role} (ENV=${config.env}) failed: ${last}`);
 }

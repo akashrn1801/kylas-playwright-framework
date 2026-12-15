@@ -6,10 +6,12 @@
 # for `npm run history:sync` and `npm run notify` (src/notifications/
 # ShardCompleteness.ts).
 #
-# Usage: bash .github/scripts/verify-shard-completeness.sh <env> <expected-core-shards> <formfields-shards>
+# Usage: bash .github/scripts/verify-shard-completeness.sh <env> <expected-core-shards> <formfields-shards> [<stage-shards>]
 #   env                    reports/<env>/ output dir (qa | staging | prod)
 #   expected-core-shards   planned core shard count ('' / non-numeric => no file written)
 #   formfields-shards      6 when the formFields track ran, else 0
+#   stage-shards           optional, default 0: reports of an extra stage that runs after the core shards (the shortcuts
+#                          stage, one job = 1). Added to the expected count; without it the script behaves exactly as before.
 #
 # Always exits 0, BY DESIGN: every later step (merge, history sync, notify,
 # reset, upload) must still run to report the partial result. Failing here
@@ -22,16 +24,24 @@ set -u
 ENV_NAME="${1:?env required}"
 CORE="${2:-}"
 FORMFIELDS="${3:-0}"
+STAGE="${4:-0}"
 BLOB_DIR="${BLOB_DIR:-all-blob-reports}"
 
 if ! [[ "$CORE" =~ ^[0-9]+$ ]] || ! [[ "$FORMFIELDS" =~ ^[0-9]+$ ]]; then
   echo "::warning::shard completeness not checked: expected core shards '$CORE' / formFields shards '$FORMFIELDS' are not numbers (a plan/detect output is missing) — not guessing"
   exit 0
 fi
+if ! [[ "$STAGE" =~ ^[0-9]+$ ]]; then
+  echo "::warning::shard completeness not checked: expected stage shards '$STAGE' is not a number (a plan/detect output is missing) — not guessing"
+  exit 0
+fi
 
-EXPECTED=$((CORE + FORMFIELDS))
+EXPECTED=$((CORE + FORMFIELDS + STAGE))
+# empty with 3 arguments (or a stage of 0), so the line below is byte-for-byte the old one then
+STAGE_NOTE=""
+if [ "$STAGE" -gt 0 ]; then STAGE_NOTE=" + $STAGE stage"; fi
 ACTUAL=$(find "$BLOB_DIR" -maxdepth 1 -name '*.zip' 2>/dev/null | wc -l | tr -d ' ')
-echo "Expected shard reports: $EXPECTED ($CORE rest-of-suite + $FORMFIELDS formFields) | Actually downloaded: $ACTUAL"
+echo "Expected shard reports: $EXPECTED ($CORE rest-of-suite + $FORMFIELDS formFields$STAGE_NOTE) | Actually downloaded: $ACTUAL"
 
 # WHY (2026-11-24, sandbox 45420781016): when the renew-session job fails every test job is SKIPPED, so no blob arrives and the
 # email used to say only "Incomplete run". The workflow passes that job's result; a result other than success on an incomplete

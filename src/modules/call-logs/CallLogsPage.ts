@@ -1,7 +1,7 @@
 import { Page, Response, expect } from '@playwright/test';
 import { BasePage } from '@core/BasePage';
 import { logger } from '@utils/logger';
-import { config } from '@config/config';
+import { config } from '../../../config/config';
 import { LeadsPage } from '@modules/leads/LeadsPage';
 import { generateLeadData } from '@data/factories/leadFactory';
 import { ContactsPage } from '@modules/contacts/ContactsPage';
@@ -21,6 +21,10 @@ import {
 // URL pattern:  /sales/calls/list
 //               /sales/calls/list?id=<callLogId>
 // ─────────────────────────────────────────────────────────────────────────────
+
+// The row menu of a listed call log (staging 2026-12-08, a Lead call log of the signed-in user; admin and restricted see the same
+// three items). A call log tied to a Deal can add "Associate With Deal". The UI and the RBAC specs both assert against this.
+export const CALL_LOG_ROW_MENU = ['View Details', 'Edit', 'Delete'];
 
 export class CallLogsPage extends BasePage {
   private lastSearchText = '';
@@ -50,6 +54,14 @@ export class CallLogsPage extends BasePage {
 
   private readonly callLogListItemById = (id: number) =>
     this.page.locator(`li.list-group-item input#check_${id}`).locator('xpath=ancestor::li');
+
+  private readonly callLogRowMenuToggle = (id: number) =>
+    this.callLogListItemById(id).locator('button.dropdown-toggle');
+
+  // the detail panel's "More" menu (staging 2026-12-08: only Delete) and the delete confirmation
+  private readonly detailMoreButton = () => this.page.locator('main [data-original-title="More"]').first();
+
+  private readonly deleteConfirmModal = () => this.page.locator('#confirmModal');
 
   private readonly searchInput = () =>
     this.page.locator('#fulltext-search');
@@ -427,6 +439,11 @@ export class CallLogsPage extends BasePage {
     // was an unbounded textContent()+click() on a random option, same bug class.
     return await this.selectRandomOptionWithRetry(options, `Selected random "${description}"`, {
       force: true,
+      // run #272 (call-logs.spec.ts:756): a re-render can shut the menu while an attempt waits; each attempt reopens it only when it is closed
+      reopen: {
+        isOpen: () => this.page.locator('.is-invalid__menu').first().isVisible(),
+        open: () => controlLocator.click({ force: true, timeout: 10000 }),
+      },
     });
   }
 
@@ -591,7 +608,7 @@ export class CallLogsPage extends BasePage {
               await this.page.keyboard.press('Control+A');
               await this.page.keyboard.press('Backspace');
             }
-            await this.page.keyboard.type(searchQuery, { delay: 50 });
+            await this.typeIntoFocusedField(searchQuery, 'entity search box', { delay: 50 });
             await matching.first().waitFor({ state: 'visible', timeout: 5000 });
           })
         );
@@ -1222,7 +1239,7 @@ export class CallLogsPage extends BasePage {
     await this.withSessionExpiryRecovery(() =>
       expect(ckEditable, 'Note editor should be focused before typing').toBeFocused({ timeout: config.timeouts.expect })
     );
-    await this.page.keyboard.type(noteText, { delay: 30 });
+    await this.typeIntoFocusedField(noteText, 'note editor', { delay: 30 });
     // WHY: Wait for Add button to become enabled after typing
     // Scope to modal [id="3"] section to avoid hitting wrong Add button
     await this.page.waitForFunction(() => {
@@ -1774,7 +1791,7 @@ export class CallLogsPage extends BasePage {
     await this.withSessionExpiryRecovery(() =>
       expect(ckEditable, 'Note editor should be focused before typing').toBeFocused({ timeout: config.timeouts.expect })
     );
-    await this.page.keyboard.type(noteText, { delay: 30 });
+    await this.typeIntoFocusedField(noteText, 'note editor', { delay: 30 });
     // WHY: Wait for Add button to become enabled
     await this.page.waitForFunction(() => {
       const btn = document.querySelector('.call-details button.btn.mr2.btn-primary.d-block.my-2');
@@ -1805,47 +1822,32 @@ export class CallLogsPage extends BasePage {
 
   async assertNoteVisible(expectedText: string): Promise<void> {
     logger.info(`Asserting note visible: "${expectedText}"`);
-    // B6: the "View Call Notes" row is what shows the detail panel has loaded its notes section
-    const notesCta = this.page.locator('.view-call-notes-cta');
-    await notesCta.first().waitFor({ state: 'visible', timeout: config.timeouts.navigation });
+    // QA 2026-12-07 (the notes redesign): the call log's notes are a collapsed accordion ("View Call Notes"): its toggle
+    // (`.notes-accordion__toggle`, `aria-expanded`) replaces the old `.view-call-notes-cta` row, the refresh control is
+    // `.notes-accordion__refresh` (shown once expanded). The list is unchanged: GET /v1/call-logs/{id}/notes, items in
+    // `.note-text-container iframe`.
+    // B6: the toggle is what shows the detail panel has loaded its notes section
+    const toggle = this.page.locator('.notes-accordion__toggle').first();
+    await toggle.waitFor({ state: 'visible', timeout: config.timeouts.navigation });
     const notesListUrl = (res: Response): boolean =>
       /^\/v1\/call-logs\/\d+\/notes\/?$/.test(new URL(res.url()).pathname) && res.request().method() === 'GET';
-    // WHY: Expand View Call Notes only if not already expanded
-    // If .note-list-scroll-container already visible, notes are already expanded
-    const noteListVisible = await this.page.locator('.note-list-scroll-container').isVisible().catch(() => false);
-    if (!noteListVisible) {
+    // WHY: Expand only if not already expanded (aria-expanded is the accordion's own state)
+    if ((await toggle.getAttribute('aria-expanded')) !== 'true') {
       // the expand loads the notes (GET /v1/call-logs/{id}/notes); armed before the click
       const expanded = this.armResponseWaitWithRecovery(notesListUrl, 'assertNoteVisible: notes GET after expand', 15000);
       expanded.catch(() => undefined);
-      await this.page.evaluate(() => {
-        const cta = document.querySelector('.view-call-notes-cta .cursor-pointer') as HTMLElement;
-        if (cta) {
-          cta.scrollIntoView({ block: 'center' });
-          cta.click();
-        }
-      });
+      await toggle.scrollIntoViewIfNeeded();
+      await toggle.click();
       await expanded;
     }
-    // WHY: Click refresh to load latest notes; each refresh answers with the same notes GET
-    const refreshed = this.armResponseWaitWithRecovery(notesListUrl, 'assertNoteVisible: notes GET after refresh', 15000);
-    refreshed.catch(() => undefined);
-    await this.page.evaluate(() => {
-      const refresh = document.querySelector('.view-call-notes-cta .fa-sync-alt') as HTMLElement;
-      if (refresh) refresh.click();
-    });
-    await refreshed;
-    // WHY: Click refresh to load latest notes
-    const refreshBtn = this.page.locator('.view-call-notes-cta .fa-sync-alt');
+    // WHY: Click refresh to load latest notes; the refresh answers with the same notes GET
+    const refreshBtn = this.page.locator('.notes-accordion__refresh');
     const refreshVisible = await refreshBtn.isVisible().catch(() => false);
     if (refreshVisible) {
-      const refreshedAgain = this.armResponseWaitWithRecovery(
-        notesListUrl,
-        'assertNoteVisible: notes GET after second refresh',
-        15000
-      );
-      refreshedAgain.catch(() => undefined);
+      const refreshed = this.armResponseWaitWithRecovery(notesListUrl, 'assertNoteVisible: notes GET after refresh', 15000);
+      refreshed.catch(() => undefined);
       await refreshBtn.click();
-      await refreshedAgain;
+      await refreshed;
     }
     // WHY: div.note-content is a real wrapper (confirmed live), but the actual
     // note body renders inside a CKEditor srcdoc <iframe> nested within it —
@@ -1909,6 +1911,33 @@ export class CallLogsPage extends BasePage {
     const found = await this.retryFindCallLog(callLogId);
     expect(found).toBeTruthy();
     logger.success(`Call log ID ${callLogId} confirmed in list`);
+  }
+
+  /** The row menu of one listed call log must hold exactly these items, in this order (shared helper in BasePage). */
+  async assertRowMenu(callLogId: number, expected: string[]): Promise<void> {
+    await this.assertRowMenuExact(this.callLogListItemById(callLogId), this.callLogRowMenuToggle(callLogId), expected, `Call log row #${callLogId}`);
+  }
+
+  // Staging 2026-12-08: the detail panel's More menu holds only Delete; it opens #confirmModal ("Delete Call / Are you sure you
+  // want to delete this call?", Cancel / Delete) and answers DELETE /v1/call-logs/<id> 200, with no toast.
+  async deleteCallLog(callLogId: number): Promise<void> {
+    logger.info(`Deleting call log ${callLogId} from its detail panel`);
+    await this.click(this.detailMoreButton(), 'detail More menu');
+    await this.click(this.page.locator('.dropdown-menu.show .dropdown-item', { hasText: 'Delete' }), 'Delete in the More menu');
+    await this.withSessionExpiryRecovery(() =>
+      expect(this.deleteConfirmModal(), 'The delete confirmation').toContainText('Are you sure you want to delete this call?', {
+        timeout: config.timeouts.expect,
+      })
+    );
+    await this.saveAndAwait(
+      () => this.click(this.deleteConfirmModal().locator('button').filter({ hasText: /^\s*Delete\s*$/ }), 'confirm call log delete'),
+      {
+        method: 'DELETE',
+        urlRe: new RegExp(`^/v1/call-logs/${callLogId}/?$`),
+        description: `Call log delete (DELETE /v1/call-logs/${callLogId})`,
+      }
+    );
+    logger.success(`Call log ${callLogId} deleted`);
   }
 
   async assertCallLogNotInList(callLogId: number): Promise<void> {

@@ -12,8 +12,8 @@
  * the created figure can include other activity, and the search index behind it can lag.
  * The plan price is not shown: it is not in the API.
  */
-import { CapacityColour, CapacityData, CapacitySnapshot, QuotaSnapshot, capacityColour } from '../modules/billing/capacity';
-import { LIVE_ENDPOINTS, createdPerEntity } from '../modules/billing/liveCounts';
+import { CapacityColour, CapacityData, CapacitySnapshot, QuotaSnapshot, capacityColour } from '../modules/setup/billing/capacity';
+import { LIVE_ENDPOINTS, createdPerEntity } from '../modules/setup/billing/liveCounts';
 
 export const RENEWAL_WARN_DAYS = 14;
 /** Storage turns yellow when less than this share of its total is left. */

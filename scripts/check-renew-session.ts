@@ -201,11 +201,17 @@ async function main(): Promise<void> {
       check(renew.includes(`SESSION_MIN_REMAINING_FOR_RUN_MS: '${WINDOW_MS}'`) && renew.includes(`ENV: ${env}`) && renew.includes('npx ts-node scripts/renew-session.ts'), `${file}: renew-session step sets ENV ${env} and the 480 min window`);
       check(!renew.includes('SESSION_ENFORCE_WINDOW'), `${file}: the renew-session job does not set SESSION_ENFORCE_WINDOW (it gives the session, it does not require one)`);
     }
+    {
+      const sc = jobBlock(wf('sandbox.yml'), 'run-shortcuts-tests');
+      check(/\n    needs: \[detect, renew-session, run-tests, rerun-failed\]\n/.test(sc) && sc.includes("needs.renew-session.result == 'success'") && sc.includes('!cancelled()'), 'sandbox.yml: the shortcuts stage needs a successful renewal, still !cancelled()');
+    }
     for (const [file, art, dir] of [['qa.yml', 'session-info-qa', 'qa'], ['stage.yml', 'session-info-stage', 'staging']] as const) {
       const text = wf(file);
       check(/\n    needs: \[plan, renew-session\]\n/.test(jobBlock(text, 'run-tests')), `${file}: run-tests needs renew-session (skipped when the renewal fails)`);
       const ff = jobBlock(text, 'run-formfields-tests');
-      check(/\n    needs: \[renew-session, run-tests\]\n/.test(ff) && ff.includes("if: ${{ !cancelled() && needs.renew-session.result == 'success' }}"), `${file}: formFields needs a successful renewal, still !cancelled()`);
+      check(/\n    needs: \[renew-session, run-tests, run-shortcuts-tests\]\n/.test(ff) && ff.includes("if: ${{ !cancelled() && needs.renew-session.result == 'success' }}"), `${file}: formFields needs a successful renewal, still !cancelled()`);
+      const sc = jobBlock(text, 'run-shortcuts-tests');
+      check(/\n    needs: \[renew-session, run-tests\]\n/.test(sc) && sc.includes("if: ${{ !cancelled() && needs.renew-session.result == 'success' }}"), `${file}: the shortcuts stage needs a successful renewal, still !cancelled()`);
       const merge = jobBlock(text, 'merge-and-report');
       check(/\n    needs: \[plan, renew-session, /.test(merge) && merge.includes('if: always()') && merge.includes('needs.renew-session.result') && merge.includes(`name: ${art}`) && merge.includes(`path: reports/${dir}`), `${file}: merge-and-report reads the renewal result and downloads ${art}`);
       const renew = jobBlock(text, 'renew-session');

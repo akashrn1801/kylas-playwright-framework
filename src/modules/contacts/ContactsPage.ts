@@ -23,6 +23,18 @@ class TransientContactSaveError extends Error {
   }
 }
 
+// Menus as seen live on staging (2026-12-08). Admin's row menu adds Reassign; a read-only share keeps only the three non-editing items.
+export const CONTACT_ROW_MENU = {
+  adminOwn: ['Open in new tab', 'Edit', 'Reassign', 'Clone', 'Send WA Message', 'Delete'],
+  restrictedOwn: ['Open in new tab', 'Edit', 'Clone', 'Send WA Message', 'Delete'],
+  readOnlyShare: ['Open in new tab', 'Clone', 'Send WA Message'],
+};
+export const CONTACT_BULK_BAR = {
+  own: ['Email', 'Update', 'Whatsapp', 'Run Campaign', 'Export', 'Delete'],
+  readOnlyShare: ['Email', 'Whatsapp', 'Run Campaign', 'Export'],
+};
+export const CONTACT_READ_ONLY_DETAIL_MENU = ['Add Deal', 'Clone'];
+
 export class ContactsPage extends BasePage {
   // ──────────────────────────────────────────────────────────
   // 1. Retry Config
@@ -615,25 +627,14 @@ export class ContactsPage extends BasePage {
     // nothing opens" React race already fixed in CompaniesPage.clickAddCompany() and LeadsPage.clickAddLead(). The Add button is clicked only while the
     // modal is not open (a re-click through an open modal's backdrop is impossible), each attempt waits for the form's own first field, and the last
     // failure is the original loud expect. A first-click open (the norm) exits after one attempt.
-    const maxAttempts = 3;
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      if (!(await this.editModal().isVisible().catch(() => false))) {
-        await this.click(this.addButton(), 'add contact button');
-      }
-      const opened = await this.firstNameInput()
-        .waitFor({ state: 'visible', timeout: config.timeouts.expect })
-        .then(() => true)
-        .catch(() => false);
-      if (opened) {
-        logger.success('Contact form opened');
-        return;
-      }
-      logger.info(`"Add Contact" form did not open (attempt ${attempt}/${maxAttempts}), re-clicking`);
-    }
-    await this.withSessionExpiryRecovery(() =>
-      expect(this.firstNameInput()).toBeVisible({ timeout: config.timeouts.expect })
-    );
-    logger.success('Contact form opened');
+    // The bounded reopening (and, after a 429 on the form's own reads, the 429 ladder) lives in BasePage.openFormWithRecovery (run #272, contacts.spec:244).
+    await this.openFormWithRecovery({
+      description: 'Add Contact',
+      firstInput: this.firstNameInput(),
+      isShellOpen: () => this.editModal().isVisible(),
+      clickOpen: () => this.click(this.addButton(), 'add contact button'),
+      closeShell: () => this.closeModalIfOpen(),
+    });
   }
 
   // ──────────────────────────────────────────────────────────
@@ -1075,6 +1076,23 @@ export class ContactsPage extends BasePage {
     logger.success('Contact deleted');
   }
 
+  /**
+   * Finds the contact in the list (fresh list + search, retried while the search index catches up), then checks its row menu and, with the
+   * row ticked, the bulk bar. Both must hold exactly the given buttons, in order.
+   */
+  async assertRowMenuAndBulkBar(firstName: string, contactId: number | string, rowMenu: string[], bulkBar: string[]): Promise<void> {
+    await this.retryFindContact(firstName);
+    await this.assertListRowMenuAndBulkBar(contactId, rowMenu, bulkBar, `Contact #${contactId}`);
+  }
+
+  /** The detail page's menu must hold exactly these items, in this order; the menu is left closed. */
+  async assertDetailMenu(expected: string[]): Promise<void> {
+    await this.openEllipsisMenu();
+    const actual = (await this.page.locator('.dropdown-menu.show a.dropdown-item').allInnerTexts()).map((text) => text.trim());
+    await this.page.keyboard.press('Escape');
+    expect(actual, 'Contact detail menu items').toEqual(expected);
+  }
+
   async cloneContact(): Promise<number | null> {
     logger.info('Cloning contact via ellipsis menu');
     await this.clickEllipsisOption('Clone');
@@ -1295,12 +1313,6 @@ export class ContactsPage extends BasePage {
       expect(this.editModal(), 'The Add Deal modal should close after Save').toBeHidden({ timeout: 15000 })
     );
     return body.id;
-  }
-
-  // Opens the Notes panel and adds the note with the shared BasePage flow (baseline + exactly one more note).
-  async addNoteFromPanel(noteText: string): Promise<void> {
-    await this.clickRightPanelIcon('Notes');
-    await this.addNoteInOpenPanel(noteText);
   }
 
   // WHY delegates to QuotationsPage.fillAndSaveQuotationFromPanel() (2026-07-29

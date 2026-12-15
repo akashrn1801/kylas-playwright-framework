@@ -1,5 +1,10 @@
 import { test, expect } from '../../src/fixtures/index';
-import { CompaniesPage } from '../../src/modules/companies/CompaniesPage';
+import {
+  CompaniesPage,
+  COMPANY_ROW_MENU,
+  COMPANY_BULK_BAR,
+  COMPANY_READ_ONLY_DETAIL_MENU,
+} from '../../src/modules/companies/CompaniesPage';
 import { DealsPage } from '../../src/modules/deals/DealsPage';
 import {
   generateCompanyData,
@@ -13,6 +18,7 @@ import { generateDealData } from '../../src/data/factories/dealFactory';
 import { TasksPage } from '../../src/modules/tasks/TasksPage';
 import { generateTaskData } from '../../src/data/factories/taskFactory';
 import { MeetingsPage } from '../../src/modules/meetings/MeetingsPage';
+import { NotesPage } from '../../src/modules/notes/NotesPage';
 import { logger } from '../../src/utils/logger';
 
 test.describe('Companies RBAC', () => {
@@ -42,6 +48,9 @@ test.describe('Companies RBAC', () => {
     const companyId = await companiesPage.createCompany(companyData);
 
     await companiesPage.assertCompanyCreated(companyData, companyId ?? undefined);
+    expect(companyId, 'The created company id').not.toBeNull();
+    // Live 2026-12-08: the owner's row menu has no Reassign for a restricted user; the bulk bar offers Update, Export and Delete
+    await companiesPage.assertRowMenuAndBulkBar(companyData.name, companyId!, COMPANY_ROW_MENU.restrictedOwn, COMPANY_BULK_BAR.own);
     logger.success('COR2 passed');
   });
 
@@ -176,8 +185,10 @@ test.describe('Companies RBAC', () => {
     const noteText = `Test note from restricted user ${Date.now()}`;
     // B6: the shared helper adds the note and waits for the count; the note TEXT is then asserted (the old
     // check only looked for the first note row, which any pre-existing note satisfies)
-    await restrictedCompaniesPage.addNoteFromPanel(noteText);
-    await restrictedCompaniesPage.assertNoteTextPresent(noteText);
+    await restrictedCompaniesPage.clickRightPanelIcon('Notes');
+    const notes = new NotesPage(restrictedPage);
+    await notes.addOwnNote(noteText, 'Companies');
+    await notes.expectNoteText(noteText);
     logger.success('COR8 passed');
   });
 
@@ -290,11 +301,12 @@ test.describe('Companies RBAC', () => {
   });
 
   // ── COR12 ─────────────────────────────────────────────────
-  // WHY: "Reassign"/"Clone"/"Delete" are NOT share permission toggles (they are standalone
-  // ellipsis actions). This test matches contacts CR5: read-only share shows Clone but NOT
-  // Delete/Share/Reassign in restricted user's ellipsis menu.
+  // WHY one test for the read-only share (merged with the old COR14, "no productivity icons"): both need the same shared company. The
+  // exact sets were read live on staging (2026-12-08): "Reassign"/"Delete"/"Share" are standalone menu actions, not share toggles, and
+  // a read-only share still offers Add Contact, Add Deal and Clone in the detail menu (expected app behaviour), Open in new tab and
+  // Clone in the list row, and only Export in the bulk bar; the right panel shows none of the productivity icons.
 
-  test('@regression admin shares company Read only restricted user sees only Clone in ellipsis not Delete Share Reassign', async ({
+  test('@regression admin shares company Read only restricted user sees no Edit, the exact read-only menus and no productivity icons', async ({
     adminPage,
     restrictedPage,
   }) => {
@@ -312,14 +324,13 @@ test.describe('Companies RBAC', () => {
     await restrictedCompaniesPage.goToCompanyDetailsById(companyId!);
     // WHY: Read only — no edit button visible
     await expect(restrictedPage.locator('#edit-action-btn')).toBeHidden({ timeout: 10000 });
-    // WHY: Read only — restricted should NOT see Delete, Share, Reassign in ellipsis
-    await restrictedCompaniesPage.openEllipsisMenu();
-    await restrictedCompaniesPage.assertEllipsisOptionNotVisible('Delete');
-    await restrictedCompaniesPage.assertEllipsisOptionNotVisible('Share');
-    await restrictedCompaniesPage.assertEllipsisOptionNotVisible('Reassign');
-    // WHY: Clone IS available even for read-only share (app behavior — matches contacts)
-    const cloneOption = restrictedPage.locator('.dropdown-menu.show a.dropdown-item').filter({ hasText: 'Clone' });
-    await expect(cloneOption).toBeVisible({ timeout: 5000 });
+    await restrictedCompaniesPage.assertDetailMenu(COMPANY_READ_ONLY_DETAIL_MENU);
+    // WHY: no permissions granted — all productivity icons hidden (matches contacts CR12)
+    await restrictedCompaniesPage.assertRightPanelIconNotVisible('Notes');
+    await restrictedCompaniesPage.assertRightPanelIconNotVisible('Tasks');
+    await restrictedCompaniesPage.assertRightPanelIconNotVisible('Meetings');
+    await restrictedCompaniesPage.assertRightPanelIconNotVisible('Quotations');
+    await restrictedCompaniesPage.assertRowMenuAndBulkBar(companyData.name, companyId!, COMPANY_ROW_MENU.readOnlyShare, COMPANY_BULK_BAR.readOnlyShare);
     logger.success('COR12 passed');
   });
 
@@ -361,8 +372,10 @@ test.describe('Companies RBAC', () => {
 
     // WHY: Verify Note — actually create one, not just check icon
     const noteText = `Note-${Date.now()}`;
-    await restrictedCompaniesPage.addNoteFromPanel(noteText);
-    await restrictedCompaniesPage.assertNoteTextPresent(noteText);
+    await restrictedCompaniesPage.clickRightPanelIcon('Notes');
+    const notes = new NotesPage(restrictedPage);
+    await notes.addOwnNote(noteText, 'Companies');
+    await notes.expectNoteText(noteText);
     logger.success('Note created via combined permissions');
 
     // WHY: Verify Task — actually create one
@@ -385,34 +398,6 @@ test.describe('Companies RBAC', () => {
     logger.success('Quotation created via combined permissions');
 
     logger.success('COR13 passed — all 4 productivity actions verified for restricted user');
-  });
-
-  // ── COR14 ─────────────────────────────────────────────────
-  // WHY: Verifies that read-only share hides ALL productivity icons.
-  // Matches contacts CR12 pattern.
-
-  test('@regression admin shares company read only restricted user sees no productivity icons', async ({
-    adminPage,
-    restrictedPage,
-  }) => {
-    test.setTimeout(480000);
-    const adminCompaniesPage = new CompaniesPage(adminPage);
-    const restrictedCompaniesPage = new CompaniesPage(restrictedPage);
-    const companyData = generateSharedCompanyData();
-    await adminCompaniesPage.goToCompaniesList();
-    const companyId = await adminCompaniesPage.createCompany(companyData);
-    expect(companyId).not.toBeNull();
-    await adminCompaniesPage.searchAndOpenCompany(companyData.name, companyId ?? undefined);
-    const restrictedUserName = await adminCompaniesPage.getLoggedInUserName('restricted');
-    // WHY: No permissions = read-only — no productivity icons should appear
-    await adminCompaniesPage.shareCompany(restrictedUserName, []);
-    await restrictedCompaniesPage.goToCompanyDetailsById(companyId!);
-    // WHY: All productivity icons hidden — no permissions granted
-    await restrictedCompaniesPage.assertRightPanelIconNotVisible('Notes');
-    await restrictedCompaniesPage.assertRightPanelIconNotVisible('Tasks');
-    await restrictedCompaniesPage.assertRightPanelIconNotVisible('Meetings');
-    await restrictedCompaniesPage.assertRightPanelIconNotVisible('Quotations');
-    logger.success('COR14 passed');
   });
 
   // ── COR15 ─────────────────────────────────────────────────
@@ -487,67 +472,19 @@ test.describe('Companies RBAC', () => {
     // click): same helpers COR8 uses on this exact panel.
     await restrictedCompaniesPage.assertRightPanelIconVisible('Notes');
     await restrictedCompaniesPage.clickRightPanelIcon('Notes');
-    // WHY the Notes card is scoped and its skeleton rows awaited before ANY count
-    // is read (2026-10-16, run 38855451748 shard 3/5: baseline read 3, final
-    // snapshot showed exactly 2 real notes — see BasePage.notesPanel()): the
-    // old page-wide `div.row.pt-2.pl-2.pr-2` count also matched the 3
-    // loading-skeleton rows shown during the initial fetch. Counts are asserted
-    // with the retrying toHaveCount(), never a one-shot count() + toBe().
-    const { rows: noteRows, waitForSettled } = restrictedCompaniesPage.notesPanel();
-    await waitForSettled();
+    // The adds, the counts, the delete and the text checks all go through NotesPage (the one notes API); the own tab is "Companies".
+    const notes = new NotesPage(restrictedPage);
     // WHY: Capture baseline before adding notes — entity may have pre-existing notes from prior runs
-    const baselineCount = await noteRows.count();
-    const richTextEditor = restrictedPage.getByRole('textbox', { name: 'Rich Text Editor, main' });
-    // WHY: Add first note — this note will be kept
-    await restrictedPage.locator('textarea.notes-textarea').click();
-    await richTextEditor.waitFor({ state: 'visible', timeout: 10000 });
-    await richTextEditor.fill('Note to keep');
-    await restrictedPage.getByText('Add', { exact: true }).click();
-    await waitForSettled();
-    await expect(noteRows, 'Note count should be baseline + 1 after the first add').toHaveCount(
-      baselineCount + 1,
-      { timeout: 10000 }
-    );
-    // WHY: Add second note — this note will be deleted
-    await restrictedPage.locator('textarea.notes-textarea').click();
-    await richTextEditor.waitFor({ state: 'visible', timeout: 10000 });
-    await richTextEditor.fill('Note to delete');
-    await restrictedPage.getByText('Add', { exact: true }).click();
-    await waitForSettled();
-    // WHY: Verify both new notes were added on top of baseline
-    await expect(noteRows, 'Note count should be baseline + 2 after the second add').toHaveCount(
-      baselineCount + 2,
-      { timeout: 10000 }
-    );
-    // WHY: Delete the first note (newest first display) — "Note to delete" was added last so appears first
-    await noteRows.first().locator('button[data-toggle="dropdown"]').click();
-    const deleteMenuItem = restrictedPage
-      .locator('.dropdown-menu.show .dropdown-item')
-      .filter({ hasText: 'Delete' });
-    await deleteMenuItem.waitFor({ state: 'visible', timeout: 5000 });
-    await deleteMenuItem.click();
-    // WHY: Confirm delete in modal
-    const confirmDeleteButton = restrictedPage.locator('button#confirm.btn-danger');
-    await confirmDeleteButton.waitFor({ state: 'visible', timeout: 5000 });
-    await confirmDeleteButton.click();
-    await waitForSettled();
-    // WHY: Verify count dropped by 1 relative to baseline
-    await expect(noteRows, 'Note count should be baseline + 1 after deleting one note').toHaveCount(
-      baselineCount + 1,
-      { timeout: 10000 }
-    );
-    // WHY: Note text lives in CKEditor iframes — skip the active editor iframe
-    // and use innerText to check only saved-note display iframes
-    const checkNoteText = async (text: string): Promise<boolean> =>
-      restrictedPage.evaluate((t) => {
-        for (const iframe of Array.from(document.querySelectorAll('iframe'))) {
-          if (iframe.title && iframe.title.includes('Rich Text Editor')) continue;
-          try { if (iframe.contentDocument?.body?.innerText?.includes(t)) return true; } catch {}
-        }
-        return false;
-      }, text);
-    expect(await checkNoteText('Note to delete')).toBe(false);
-    expect(await checkNoteText('Note to keep')).toBe(true);
+    const baselineCount = await notes.ownNoteCount('Companies');
+    await notes.addOwnNote('Note to keep', 'Companies');
+    // WHY: the second note is the one deleted ("newest first": it is listed first)
+    await notes.addOwnNote('Note to delete', 'Companies');
+    await notes.expectOwnNoteCount('Companies', baselineCount + 2, 'Note count should be baseline + 2 after the two adds');
+    await notes.deleteFirstOwnNote('Companies');
+    await notes.expectOwnNoteCount('Companies', baselineCount + 1, 'Note count should be baseline + 1 after deleting one note');
+    // WHY: the text proves WHICH note went (a count alone would also pass if the wrong one were removed)
+    await notes.expectNoteTextAbsent('Note to delete');
+    await notes.expectNoteText('Note to keep');
     logger.success('COR17 passed');
   });
 

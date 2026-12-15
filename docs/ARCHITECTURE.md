@@ -3,39 +3,40 @@
 > **Purpose:** How the framework is built — layers, fixtures, auth, recovery combinators, locking, sharding and CI flow. The single place to learn the shape of the system before changing it.
 > **Read when:** Touching `src/core`, `src/fixtures`, `src/auth`, the error collector, a lock, or a CI workflow; or onboarding to a module you have not worked in.
 > **Size budget:** 40k chars (hard cap 60k)
-> **Last verified:** 2026-11-26 @ bfc345c
+> **Last verified:** 2026-12-09 @ ddfa037
 
 Rules and do/don't mechanics live in [PATTERNS.md](./PATTERNS.md); incident history in [known-issues/](./known-issues/session-expiry-and-auth.md); CI detail in [CI_PIPELINES.md](./CI_PIPELINES.md). Terms: [GLOSSARY.md](./GLOSSARY.md).
 
 ## 1. Suite at a glance
 
 <!-- GEN:suite-totals:START -->
-**1022 tests** in **39 spec files** (UI 585 · RBAC 437)
+**1056 tests** in **41 spec files** (UI 623 · RBAC 433)
 <!-- GEN:suite-totals:END -->
 
 <!-- GEN:module-table:START -->
 | Module | UI tests | RBAC tests | Total |
 |---|---:|---:|---:|
 | Billing | 6 | 2 | 8 |
-| Call-logs | 30 | 28 | 58 |
-| Companies | 23 | 26 | 49 |
+| Call-logs | 31 | 28 | 59 |
+| Companies | 24 | 25 | 49 |
 | Companies — Field Limits | 39 | 31 | 70 |
-| Contacts | 23 | 23 | 46 |
+| Contacts | 24 | 22 | 46 |
 | Contacts — Field Limits | 42 | 28 | 70 |
 | Dashboard | 34 | 29 | 63 |
-| Deals | 27 | 30 | 57 |
+| Deals | 28 | 29 | 57 |
 | Deals — Field Limits | 39 | 31 | 70 |
-| Leads | 40 | 40 | 80 |
+| Leads | 40 | 39 | 79 |
 | Leads — Field Limits | 42 | 25 | 67 |
-| Meetings | 19 | 12 | 31 |
-| ProductsAndServices | 9 | 7 | 16 |
+| Meetings | 22 | 12 | 34 |
+| Notes | 9 | — | 9 |
+| ProductsAndServices | 10 | 7 | 17 |
 | ProductsAndServices — Field Limits | 39 | 31 | 70 |
-| Quotations | 24 | 17 | 41 |
-| Reports | 38 | 27 | 65 |
+| Quotations | 26 | 17 | 43 |
+| Reports | 52 | 27 | 79 |
 | Shortcuts | 54 | 3 | 57 |
-| Tasks | 18 | 16 | 34 |
+| Tasks | 23 | 16 | 39 |
 | Tasks — Field Limits | 39 | 31 | 70 |
-| **Total** | **585** | **437** | **1022** |
+| **Total** | **623** | **433** | **1056** |
 <!-- GEN:module-table:END -->
 
 ## 2. Repository layout
@@ -46,7 +47,7 @@ Rules and do/don't mechanics live in [PATTERNS.md](./PATTERNS.md); incident hist
 | `src/core/BasePage.ts` | Base class of every page object: bounded click/fill, recovery combinators, entity list/detail readiness, custom-field helpers, react-select helpers. |
 | `src/modules/<module>/<Module>Page.ts` | One page object per module (call-logs, companies, contacts, dashboard, deals, formFields, leads, meetings, productsAndServices, quotations, reports, tasks). `dashboard/` also holds `LoginPage.ts`. |
 | `src/fixtures/index.ts` | `adminPage`, `restrictedPage`, `adminContext`, `restrictedContext`, and the opt-in `leadCleanup` / `shareRuleCleanup` ([ADR 0013](./adr/0013-api-set-up-opt-in-cleanup-and-generic-share-rules.md)). Always import `test`/`expect` from here (sole exception: `tests/ui/dashboard/login.spec.ts`). |
-| `src/auth/` | `globalSetup.ts` (logins + product fixtures), `authManager.ts`, `productFixtureNeed.ts`, `storageStates/<env>/<role>.json`. |
+| `src/auth/` | `globalSetup.ts` (logins + product fixtures), `authManager.ts`, `productFixtureNeed.ts`, `userDisplayName.ts` (a role's display name: `userNames.json`, else GET `/v1/users/me` with that role's token, else throws; no DOM), `storageStates/<env>/<role>.json`. |
 | `src/data/factories/<module>Factory.ts` | Data generators + per-module custom-field constants; every e-mail/phone comes from `uniqueValues.ts` ([ADR 0013](./adr/0013-api-set-up-opt-in-cleanup-and-generic-share-rules.md)). `src/data/productFixtureAccessor.ts` reads the per-run Products & Services fixture file. |
 | `src/error-collector/` | `ErrorCollector.ts` (per-worker singleton) and `errorFilters.ts` (classification). |
 | `src/reporters/MiscErrorReporter.ts` | Merges per-worker error files into `reports/<env>/misc-errors.json`. |
@@ -213,10 +214,10 @@ With `fullyParallel: true`, same-file tests are **not** guaranteed to share a sh
 - `run-formfields-tests` is sequenced **after** the core shards (`needs: [run-tests]`, `if: ${{ !cancelled() }}`) to cut concurrent `globalSetup` load; `reset-field-config` (`if: always()`, after both tracks) blanks the dedicated form-field limits, and `merge-and-report` (which needs it) merges blob reports and sends one notification. In `sandbox.yml` the planner job is `detect`; it also sets the `run_scoped_tests` and `run_formfields_track` gates, and the formFields matrix there is the selected entities. Jenkins shards a branch the same way when it is listed in `KYLAS_SHARDED_BRANCHES` ([ADR-0012](./adr/0012-jenkins-sharded-runs-locks-and-guard.md)). Decisions: [ADR-0002](./adr/0002-formfields-carve-out-from-sharding.md), [ADR-0003](./adr/0003-file-atomic-shard-planner.md), [ADR-0006](./adr/0006-serial-sub-blocks.md), [ADR-0007](./adr/0007-sequence-formfields-after-core.md).
 
 <!-- GEN:shard-plan:START -->
-| Scope | Core shards (file-atomic) | Tests per core shard | formFields shards (fixed, one per entity) |
-|---|---:|---|---:|
-| `--grep @regression` (qa, escalated sandbox) | 5 | 124 / 125 / 125 / 123 / 108 | 6 |
-| full suite (stage, main) | 5 | 124 / 125 / 125 / 123 / 108 | 6 |
+| Scope | Core shards (file-atomic) | Tests per core shard | Shortcuts stage tests (own job) | formFields shards (fixed, one per entity) |
+|---|---:|---|---:|---:|
+| `--grep @regression` (qa, escalated sandbox) | 5 | 131 / 97 / 106 / 134 / 114 | 57 | 6 |
+| full suite (stage, main) | 5 | 131 / 97 / 106 / 134 / 114 | 57 | 6 |
 <!-- GEN:shard-plan:END -->
 
 ```mermaid

@@ -1,6 +1,6 @@
 import { test, expect } from '../../../src/fixtures/index';
 import { safeWaitForURL } from '../../../src/utils/navigation';
-import { ContactsPage } from '../../../src/modules/contacts/ContactsPage';
+import { ContactsPage, CONTACT_ROW_MENU, CONTACT_BULK_BAR } from '../../../src/modules/contacts/ContactsPage';
 import { DealsPage } from '../../../src/modules/deals/DealsPage';
 import {
   generateContactData,
@@ -667,6 +667,22 @@ test.describe('Contacts', () => {
     await expect(adminPage.getByText(newFacebook)).toBeVisible({ timeout: config.timeouts.expect });
 
     logger.success('C23 passed');
+  });
+
+  // ── C24 ───────────────────────────────────────────────────
+  // Live findings 2026-12-08: the owner's row menu and bulk bar (the bulk bar adds Email, Whatsapp and Run Campaign)
+
+  test('@regression admin should see the row menu and bulk bar of an own contact', async ({ adminPage }) => {
+    test.setTimeout(480000);
+    const contactsPage = new ContactsPage(adminPage);
+    const contactData = generateMinimalContactData();
+    await contactsPage.goToContactsList();
+    const contactId = await contactsPage.createContact(contactData);
+    expect(contactId, 'The created contact id').not.toBeNull();
+
+    await contactsPage.assertRowMenuAndBulkBar(contactData.firstName, contactId!, CONTACT_ROW_MENU.adminOwn, CONTACT_BULK_BAR.own);
+
+    logger.success('C24 passed');
   });
 
 });

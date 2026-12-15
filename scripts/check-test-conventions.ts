@@ -371,6 +371,207 @@ function checkSourceFileForSwallowedMenuWait(filePath: string): Violation[] {
   return violations;
 }
 
+// WHY this rule (2026-12-08, the notes redesign): the notes DOM changed twice in one week (tab group over `article.note-item`, inline delete
+// prompt), and five specs had their own copy of the old selectors, so each change broke five places at once. The notes panel is now read and
+// written ONLY through src/modules/notes/NotesPage.ts (which builds on the shared BasePage.notesPanel helper). Any string/regex literal naming
+// the notes DOM in another file is a violation, as is a spec reading note text from the page's iframes, calling notesPanel() itself, or using
+// the old dropdown/modal delete locators (`data-toggle="dropdown"`, `button#confirm.btn-danger`) in a spec.
+const NOTES_DOM_PATTERNS: RegExp[] = [
+  /notes-textarea/,
+  /\.note\.card/,
+  /note-item/,
+  /note-container/,
+  /note-skeleton/,
+  /note-text-container/,
+  /notes-chip/,
+  /notes-accordion/,
+  /Filter notes by entity/,
+  /Rich Text Editor/,
+];
+const NOTES_DOM_OWNER_FILES = new Set(['src/modules/notes/NotesPage.ts', 'src/core/BasePage.ts']);
+// TEMPORARY (2026-12-08): the call log's own create/detail note panels. Their add-note flows pass live on QA (CL13) and their DOM did not change in
+// the redesign, so they stay as they are; remove this entry if they are ever moved onto NotesPage.
+const NOTES_DOM_TEMPORARY_ALLOWLIST = new Set(['src/modules/call-logs/CallLogsPage.ts']);
+const TEST_ONLY_RAW_LOCATORS: RegExp[] = [/data-toggle="dropdown"/, /button#confirm\.btn-danger/];
+
+function checkNotesDomOutsideNotesPage(filePath: string): Violation[] {
+  const rel = toRepoRelative(filePath);
+  if (NOTES_DOM_OWNER_FILES.has(rel) || NOTES_DOM_TEMPORARY_ALLOWLIST.has(rel)) return [];
+  const violations: Violation[] = [];
+  const text = fs.readFileSync(filePath, 'utf-8');
+  const sourceFile = ts.createSourceFile(filePath, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const inTests = rel.startsWith('tests/');
+  forEachDescendant(sourceFile, (n) => {
+    const literal =
+      ts.isStringLiteral(n) ||
+      ts.isNoSubstitutionTemplateLiteral(n) ||
+      ts.isTemplateHead(n) ||
+      ts.isTemplateMiddle(n) ||
+      ts.isTemplateTail(n) ||
+      ts.isRegularExpressionLiteral(n)
+        ? n.text
+        : null;
+    if (literal !== null) {
+      const hit = NOTES_DOM_PATTERNS.find((pattern) => pattern.test(literal));
+      if (hit) {
+        violations.push({
+          rule: 'notes-dom-only-in-notes-page',
+          file: rel,
+          line: lineOf(sourceFile, n),
+          message: `a literal names the notes DOM (${hit}) — read and write notes through NotesPage (src/modules/notes/NotesPage.ts), never with a locator of your own`,
+        });
+      }
+      const testOnly = inTests ? TEST_ONLY_RAW_LOCATORS.find((pattern) => pattern.test(literal)) : undefined;
+      if (testOnly) {
+        violations.push({
+          rule: 'notes-dom-only-in-notes-page',
+          file: rel,
+          line: lineOf(sourceFile, n),
+          message: `a spec uses the raw locator ${testOnly} — use the page object's / NotesPage's own method (the notes delete is NotesPage.deleteFirstOwnNote)`,
+        });
+      }
+    }
+    if (!inTests || !ts.isCallExpression(n)) return;
+    const callee = ts.isPropertyAccessExpression(n.expression) ? n.expression.name.text : '';
+    if (callee === 'notesPanel') {
+      violations.push({
+        rule: 'notes-dom-only-in-notes-page',
+        file: rel,
+        line: lineOf(sourceFile, n),
+        message: 'a spec calls notesPanel() itself — use NotesPage (ownNoteCount, expectOwnNoteCount, addOwnNote, deleteFirstOwnNote)',
+      });
+    }
+    const firstArg = n.arguments[0];
+    if (callee === 'querySelectorAll' && firstArg !== undefined && ts.isStringLiteral(firstArg) && firstArg.text === 'iframe') {
+      violations.push({
+        rule: 'notes-dom-only-in-notes-page',
+        file: rel,
+        line: lineOf(sourceFile, n),
+        message: "a spec scans the page's iframes — read a note's text with NotesPage.expectNoteText / expectNoteTextAbsent (scoped to the Notes card)",
+      });
+    }
+  });
+  return violations;
+}
+
+// WHY (sandbox run #272, tasks.spec.ts:481): `expect(await locator.count()).toBe(n)` reads ONCE and compares, so it races whatever the app is
+// still rendering (Expected 2, Received 1 right after a toggle). The locator methods below do not retry; the matching web-first assertion does
+// (toHaveCount, toHaveText, toContainText, toHaveValue, toBeChecked, toBeVisible/toBeHidden, expect.poll). Flagged: `expect(await x.count())`
+// and the same for the other one-shot reads; and `const v = await x.count(); expect(v).toBe(n)` (exact comparator) or any one-shot read of text,
+// value or state kept in a variable and asserted in the NEXT statement. Not flagged: a count compared with toBeGreaterThan(...) after the code
+// waited for an element, and a read inside a `.catch(...)` fallback (the web-first assertion before it already waited). An intentional one-shot read
+// carries `// poll-ok: <reason>` on the line of the read or the line above it.
+const ONE_SHOT_READS = new Set([
+  'count', 'isVisible', 'isHidden', 'isChecked', 'isDisabled', 'isEnabled', 'isEditable', 'textContent', 'innerText', 'innerHTML', 'inputValue', 'getAttribute', 'allTextContents', 'allInnerTexts',
+]);
+const EXACT_COMPARATORS = new Set(['toBe', 'toEqual', 'toStrictEqual', 'toHaveLength']);
+
+function oneShotReadOf(expr: ts.Expression | undefined): string | null {
+  if (!expr || !ts.isAwaitExpression(expr) || !ts.isCallExpression(expr.expression)) return null;
+  const callee = expr.expression.expression;
+  return ts.isPropertyAccessExpression(callee) && ONE_SHOT_READS.has(callee.name.text) ? callee.name.text : null;
+}
+
+function insideCatchCallback(node: ts.Node): boolean {
+  for (let p: ts.Node | undefined = node.parent; p; p = p.parent) {
+    if (ts.isCallExpression(p) && ts.isPropertyAccessExpression(p.expression) && p.expression.name.text === 'catch') return true;
+  }
+  return false;
+}
+
+/** The comparator of an `expect(...).<not.>toX(...)` chain, or null when `call` is not one. */
+function comparatorOf(call: ts.CallExpression): string | null {
+  return ts.isPropertyAccessExpression(call.expression) ? call.expression.name.text : null;
+}
+
+function checkOneShotReadsBeforeAssertions(filePath: string): Violation[] {
+  const rel = toRepoRelative(filePath);
+  const text = fs.readFileSync(filePath, 'utf-8');
+  const lines = text.split('\n');
+  const sourceFile = ts.createSourceFile(filePath, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const violations: Violation[] = [];
+  const hint = 'assert with the web-first form that retries (expect(locator).toHaveCount / toHaveText / toContainText / toHaveValue / toBeChecked / toBeHidden, or expect.poll(() => ...)); a one-shot read races the app';
+  const marked = (node: ts.Node): boolean => /poll-ok:/.test(`${lines[lineOf(sourceFile, node) - 2] ?? ''}\n${lines[lineOf(sourceFile, node) - 1] ?? ''}`);
+  const isExpectCall = (n: ts.Node): n is ts.CallExpression => ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === 'expect';
+  const expectOfStatement = (stmt: ts.Statement): { call: ts.CallExpression; comparator: string | null } | null => {
+    let found: { call: ts.CallExpression; comparator: string | null } | null = null;
+    forEachDescendant(stmt, (n) => {
+      if (found || !ts.isCallExpression(n) || !ts.isPropertyAccessExpression(n.expression)) return;
+      const receiver = n.expression.expression;
+      const inner = ts.isPropertyAccessExpression(receiver) && receiver.name.text === 'not' ? receiver.expression : receiver;
+      if (isExpectCall(inner)) found = { call: inner, comparator: comparatorOf(n) };
+    });
+    return found;
+  };
+  forEachDescendant(sourceFile, (node) => {
+    if (insideCatchCallback(node)) return;
+    if (isExpectCall(node)) {
+      const read = oneShotReadOf(node.arguments[0]);
+      if (read && !marked(node)) {
+        violations.push({ rule: 'no-one-shot-read-in-assertion', file: rel, line: lineOf(sourceFile, node), message: `expect(await ....${read}()) reads once and compares — ${hint}` });
+      }
+      return;
+    }
+    if (!ts.isBlock(node) && !ts.isSourceFile(node) && !ts.isCaseClause(node)) return;
+    const statements = ts.isBlock(node) || ts.isSourceFile(node) ? node.statements : node.statements;
+    statements.forEach((stmt, i) => {
+      if (!ts.isVariableStatement(stmt)) return;
+      const next = statements[i + 1];
+      if (!next) return;
+      for (const decl of stmt.declarationList.declarations) {
+        const read = ts.isIdentifier(decl.name) ? oneShotReadOf(decl.initializer) : null;
+        if (!read || marked(decl) || !ts.isIdentifier(decl.name)) continue;
+        const assertion = expectOfStatement(next);
+        const arg = assertion?.call.arguments[0];
+        if (!assertion || !arg || !ts.isIdentifier(arg) || arg.text !== decl.name.text) continue;
+        const exact = assertion.comparator !== null && EXACT_COMPARATORS.has(assertion.comparator);
+        if (read === 'count' && !exact) continue;
+        violations.push({
+          rule: 'no-one-shot-read-in-assertion',
+          file: rel,
+          line: lineOf(sourceFile, decl),
+          message: `\`${decl.name.text}\` is read once with ${read}() and asserted on the next statement — ${hint}`,
+        });
+      }
+    });
+  });
+  return violations;
+}
+
+// WHY (KI-99, deals.rbac.spec.ts D14): `try { ...; expect(x).toBe(y) } catch { /* redirected */ }` swallows the assertion's own failure, so the test cannot fail
+// on that line (a visible edit button was logged as "redirected"). In a spec, an expect inside a try whose catch does not rethrow is a violation: wait softly
+// inside the try, assert outside it. Page objects are not covered: their try/expect/catch blocks are probes and retries (`return false`, reload and expect again).
+function checkAssertionInSwallowingCatch(filePath: string): Violation[] {
+  const rel = toRepoRelative(filePath);
+  const text = fs.readFileSync(filePath, 'utf-8');
+  const sourceFile = ts.createSourceFile(filePath, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const violations: Violation[] = [];
+  const isExpect = (n: ts.Node): boolean =>
+    ts.isCallExpression(n) &&
+    ((ts.isIdentifier(n.expression) && n.expression.text === 'expect') ||
+      (ts.isPropertyAccessExpression(n.expression) && ts.isIdentifier(n.expression.expression) && n.expression.expression.text === 'expect'));
+  forEachDescendant(sourceFile, (node) => {
+    if (!ts.isTryStatement(node) || !node.catchClause) return;
+    let expectCall: ts.Node | undefined;
+    forEachDescendant(node.tryBlock, (n) => {
+      if (!expectCall && isExpect(n)) expectCall = n;
+    });
+    if (!expectCall) return;
+    let rethrows = false;
+    forEachDescendant(node.catchClause.block, (n) => {
+      if (ts.isThrowStatement(n)) rethrows = true;
+    });
+    if (rethrows) return;
+    violations.push({
+      rule: 'no-assertion-in-swallowing-catch',
+      file: rel,
+      line: lineOf(sourceFile, expectCall),
+      message: 'an expect() sits inside a try whose catch does not rethrow, so the assertion cannot fail the test — wait softly inside the try (safeWaitForURL(...).then(() => true, () => false)) and assert outside it',
+    });
+  });
+  return violations;
+}
+
 function loadSharedConfigDirs(): string[] {
   const raw = JSON.parse(fs.readFileSync(SHARED_CONFIG_SUITES_PATH, 'utf-8')) as Record<
     string,
@@ -394,6 +595,16 @@ function main(): void {
   const sourceFiles = findSourceFiles(SRC_ROOT);
   for (const file of sourceFiles) {
     allViolations.push(...checkSourceFileForSwallowedMenuWait(file));
+    allViolations.push(...checkNotesDomOutsideNotesPage(file));
+  }
+  for (const file of findSourceFiles(TESTS_ROOT)) {
+    allViolations.push(...checkNotesDomOutsideNotesPage(file));
+  }
+  for (const file of [...sourceFiles, ...findSourceFiles(TESTS_ROOT)]) {
+    allViolations.push(...checkOneShotReadsBeforeAssertions(file));
+  }
+  for (const file of specFiles) {
+    allViolations.push(...checkAssertionInSwallowingCatch(file));
   }
 
   if (allViolations.length === 0) {

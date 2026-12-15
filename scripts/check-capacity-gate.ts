@@ -1,5 +1,5 @@
 /**
- * Offline check of the pre-run capacity gate (src/modules/billing/capacity.ts): synthetic usage readings shaped like the
+ * Offline check of the pre-run capacity gate (src/modules/setup/billing/capacity.ts): synthetic usage readings shaped like the
  * real GET /v1/tenants/usage body (QA, 2026-11-26), no network, no login.
  *
  *   npm run check:capacity-gate
@@ -10,10 +10,10 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { Quota, parseUsage, RawUsage, Usage } from '../src/modules/billing/BillingApi';
-import { UsageSectionNumbers } from '../src/modules/billing/BillingPage';
-import { bracketViolations } from '../src/modules/billing/bracket';
-import { LIVE_ENDPOINTS, LiveCounts, createdPerEntity, readLiveCounts } from '../src/modules/billing/liveCounts';
+import { Quota, parseUsage, RawUsage, Usage } from '../src/modules/setup/billing/BillingApi';
+import { UsageSectionNumbers } from '../src/modules/setup/billing/BillingPage';
+import { bracketViolations } from '../src/modules/setup/billing/bracket';
+import { LIVE_ENDPOINTS, LiveCounts, createdPerEntity, readLiveCounts } from '../src/modules/setup/billing/liveCounts';
 import {
   CapacityThresholds,
   GATE_ERROR_FILE,
@@ -23,7 +23,7 @@ import {
   readSnapshot,
   runCapacityGate,
   selectionIsReadOnly,
-} from '../src/modules/billing/capacity';
+} from '../src/modules/setup/billing/capacity';
 
 let failures = 0;
 const out = (line: string): void => {
@@ -151,11 +151,11 @@ async function main(): Promise<void> {
   const ro = (...args: string[]): boolean => selectionIsReadOnly(['test', ...args]).readOnly;
   check(ro('--project=chromium', '--grep', '@prodSafe', '--workers=2', '--timeout=90000'), 'selection: prod.yml\'s `--grep @prodSafe` is read-only');
   check(ro('--grep=@prodSafe') && ro('-g', '@prodSafe'), 'selection: `--grep=@prodSafe` and `-g @prodSafe` are read-only');
-  check(ro('tests/ui/billing', 'tests/rbac/billing', '--project=chromium'), 'selection: only billing specs are read-only');
-  check(ro('tests/ui/billing/billing.spec.ts', '--grep', '@regression'), 'selection: a billing spec file is read-only whatever the grep');
+  check(ro('tests/ui/setup/billing', 'tests/rbac/setup/billing', '--project=chromium'), 'selection: only billing specs are read-only');
+  check(ro('tests/ui/setup/billing/billing.spec.ts', '--grep', '@regression'), 'selection: a billing spec file is read-only whatever the grep');
   check(!ro('--project=chromium'), 'selection: the whole suite is NOT read-only');
   check(!ro('--grep', '@smoke') && !ro('--grep', '@prodSafe|@smoke') && !ro('--grep', '@prodSafe', '--grep', '@smoke'), 'selection: any grep that is not exactly @prodSafe is NOT read-only');
-  check(!ro('tests/ui/billing', 'tests/ui/leads') && !ro('tests/ui/leads/leads.spec.ts'), 'selection: billing plus any other spec is NOT read-only');
+  check(!ro('tests/ui/setup/billing', 'tests/ui/leads') && !ro('tests/ui/leads/leads.spec.ts'), 'selection: billing plus any other spec is NOT read-only');
   check(selectionIsReadOnly(['--grep', '@prodSafe']).readOnly && !selectionIsReadOnly([]).readOnly, 'selection: a bare `--grep @prodSafe` is read-only; an empty command line is not');
 
   const roDeps = (fetchUsage: () => Promise<Usage>) => ({ ...deps(fetchUsage), readOnlyRun: selectionIsReadOnly(['test', '--grep', '@prodSafe']) });
@@ -190,7 +190,7 @@ async function main(): Promise<void> {
   }
   check(/No records left on qa/.test(creatingZero), 'a run that creates records still stops at 0 records left');
 
-  // BL3's bracketed comparison (src/modules/billing/bracket.ts): the page is read between two API reads while other shards create records
+  // BL3's bracketed comparison (src/modules/setup/billing/bracket.ts): the page is read between two API reads while other shards create records
   const q = (used: number, total: number): Quota => ({ used, total, remaining: Math.max(0, total - used), unlimited: false });
   const pg = (total: number, remaining: number, used: number): UsageSectionNumbers => ({ total, remaining, used });
   const br = (ui: UsageSectionNumbers, before: Quota, after: Quota, d = 0): string[] => bracketViolations('Records Count', ui, before, after, d);

@@ -1,5 +1,10 @@
 import { test, expect } from '../../src/fixtures/index';
-import { ContactsPage } from '../../src/modules/contacts/ContactsPage';
+import {
+  ContactsPage,
+  CONTACT_ROW_MENU,
+  CONTACT_BULK_BAR,
+  CONTACT_READ_ONLY_DETAIL_MENU,
+} from '../../src/modules/contacts/ContactsPage';
 import {
   generateContactData,
   generateAdminContactData,
@@ -16,6 +21,7 @@ import { CallLogsPage } from '../../src/modules/call-logs/CallLogsPage';
 import { waitForRecordAction } from '../../src/utils/recordActionsApi';
 import { generateCallLogData } from '../../src/data/factories/callLogFactory';
 import { CompaniesPage } from '../../src/modules/companies/CompaniesPage';
+import { NotesPage } from '../../src/modules/notes/NotesPage';
 import { generateCompanyData, generateSharedCompanyData } from '../../src/data/factories/companyFactory';
 
 test.describe('Contacts RBAC', () => {
@@ -40,6 +46,9 @@ test.describe('Contacts RBAC', () => {
     await contactsPage.goToContactsList();
     const contactId = await contactsPage.createContact(contactData);
     await contactsPage.assertContactCreated(contactData, contactId ?? undefined);
+    expect(contactId, 'The created contact id').not.toBeNull();
+    // Live 2026-12-08: the owner's row menu has no Reassign for a restricted user
+    await contactsPage.assertRowMenuAndBulkBar(contactData.firstName, contactId!, CONTACT_ROW_MENU.restrictedOwn, CONTACT_BULK_BAR.own);
     logger.success('CR2 passed');
   });
 
@@ -78,7 +87,10 @@ test.describe('Contacts RBAC', () => {
 
   // ── CR5 ───────────────────────────────────────────────────
 
-  test('@regression admin shares contact Read only restricted user sees only Clone in ellipsis not Delete Share Reassign', async ({
+  // WHY one test for the read-only share (merged with the old CR12, "no productivity icons"): both need the same shared contact. The exact
+  // sets were read live on staging (2026-12-08): the detail menu offers Add Deal and Clone (not only Clone); the list row offers Open in new
+  // tab, Clone and Send WA Message; the bulk bar Email, Whatsapp, Run Campaign and Export; the right panel shows none of the icons.
+  test('@regression admin shares contact Read only restricted user sees the exact read-only menus and no productivity icons', async ({
     adminPage,
     restrictedPage,
   }) => {
@@ -94,16 +106,17 @@ test.describe('Contacts RBAC', () => {
     // WHY: Share with Read only — no extra permissions
     await adminContactsPage.shareContact(restrictedUserName, []);
     await restrictedContactsPage.goToContactDetailsById(contactId!);
-    await restrictedContactsPage.openEllipsisMenu();
-    // WHY: Read only — restricted should NOT see Delete, Share, Reassign
-    await restrictedContactsPage.assertEllipsisOptionNotVisible('Delete');
-    await restrictedContactsPage.assertEllipsisOptionNotVisible('Share');
-    await restrictedContactsPage.assertEllipsisOptionNotVisible('Reassign');
-    // WHY: Read only — Clone and Add Deal should be visible
-    const cloneOption = restrictedPage.locator('.dropdown-menu.show a.dropdown-item').filter({ hasText: 'Clone' });
-    await expect(cloneOption).toBeVisible({ timeout: 5000 });
-    const addDealOption = restrictedPage.locator('.dropdown-menu.show a.dropdown-item').filter({ hasText: 'Add Deal' });
-    await expect(addDealOption).toBeVisible({ timeout: 5000 });
+    await restrictedContactsPage.assertDetailMenu(CONTACT_READ_ONLY_DETAIL_MENU);
+    await restrictedContactsPage.assertRightPanelIconNotVisible('Notes');
+    await restrictedContactsPage.assertRightPanelIconNotVisible('Tasks');
+    await restrictedContactsPage.assertRightPanelIconNotVisible('Meetings');
+    await restrictedContactsPage.assertRightPanelIconNotVisible('Call Logs');
+    await restrictedContactsPage.assertRowMenuAndBulkBar(
+      contactData.firstName,
+      contactId!,
+      CONTACT_ROW_MENU.readOnlyShare,
+      CONTACT_BULK_BAR.readOnlyShare
+    );
     logger.success('CR5 passed');
   });
 
@@ -163,8 +176,10 @@ test.describe('Contacts RBAC', () => {
     // asserts the Notes card count went up by one; the note's own text is then asserted (the old check only saw
     // that the first `div.row.pt-2.pl-2.pr-2` was visible, which also matches a loading skeleton row)
     const noteText = `Test note from restricted user ${Date.now()}`;
-    await restrictedContactsPage.addNoteFromPanel(noteText);
-    await restrictedContactsPage.assertNoteTextPresent(noteText);
+    await restrictedContactsPage.clickRightPanelIcon('Notes');
+    const notes = new NotesPage(restrictedPage);
+    await notes.addOwnNote(noteText, 'Contacts');
+    await notes.expectNoteText(noteText);
     logger.success(`Note added and verified: ${noteText}`);
     logger.success('CR7 passed');
   });
@@ -428,32 +443,6 @@ test.describe('Contacts RBAC', () => {
 
   // ── CR11 removed — Quotation panel empty for restricted user (app behavior)
 
-    // ── CR12 ──────────────────────────────────────────────────
-
-  test('@regression admin shares contact Read only restricted user sees no productivity icons', async ({
-    adminPage,
-    restrictedPage,
-  }) => {
-    test.setTimeout(480000);
-    const adminContactsPage = new ContactsPage(adminPage);
-    const restrictedContactsPage = new ContactsPage(restrictedPage);
-    const contactData = generateSharedContactData();
-    await adminContactsPage.goToContactsList();
-    const contactId = await adminContactsPage.createContact(contactData);
-    expect(contactId).not.toBeNull();
-    await adminContactsPage.searchAndOpenContact(contactData.firstName, contactId ?? undefined);
-    const restrictedUserName = await adminContactsPage.getLoggedInUserName('restricted');
-    // WHY: Share with Read only — no extra permissions
-    await adminContactsPage.shareContact(restrictedUserName, []);
-    await restrictedContactsPage.goToContactDetailsById(contactId!);
-    // WHY: Read only — NO productivity icons should be visible
-    await restrictedContactsPage.assertRightPanelIconNotVisible('Notes');
-    await restrictedContactsPage.assertRightPanelIconNotVisible('Tasks');
-    await restrictedContactsPage.assertRightPanelIconNotVisible('Meetings');
-    await restrictedContactsPage.assertRightPanelIconNotVisible('Call Logs');
-    logger.success('CR12 passed');
-  });
-
   // ── CR13 ──────────────────────────────────────────────────
 
   // WHY: title says "four" permissions, not "five" (2026-07-17 fix) — Quotation
@@ -507,8 +496,10 @@ test.describe('Contacts RBAC', () => {
     // WHY: Verify Note — click Notes icon, add note, verify note row appears
     // B6: see CR7 (settled panel, count + the note's own text)
     const noteText = `Note-${Date.now()}`;
-    await restrictedContactsPage.addNoteFromPanel(noteText);
-    await restrictedContactsPage.assertNoteTextPresent(noteText);
+    await restrictedContactsPage.clickRightPanelIcon('Notes');
+    const notes = new NotesPage(restrictedPage);
+    await notes.addOwnNote(noteText, 'Contacts');
+    await notes.expectNoteText(noteText);
     logger.success('Note created and verified');
 
     // WHY: Verify Task — click Tasks icon, create quick task
@@ -657,69 +648,20 @@ test.describe('Contacts RBAC', () => {
     const restrictedUserName = await adminContactsPage.getLoggedInUserName('restricted');
     await adminContactsPage.shareContact(restrictedUserName, ['note']);
     await restrictedContactsPage.goToContactDetailsById(contactId!);
-    // WHY the page object's Notes click, then the Notes card is scoped and its
-    // skeleton rows awaited before ANY count is read: opening the Notes panel
-    // fires GET /v1/notes/relation, and until it renders the card shows
-    // react-loading-skeleton placeholder rows that match the page-wide
-    // `div.row.pt-2.pl-2.pr-2` selector — a one-shot count() read them as notes
-    // (the confirmed root cause of this test's flake, and of CO9 / COR17 — see
-    // BasePage.notesPanel()). Counts are asserted with the retrying
-    // toHaveCount(), never a one-shot count() + toBe().
     await restrictedContactsPage.clickRightPanelIcon('Notes');
-    const { rows: noteRows, waitForSettled } = restrictedContactsPage.notesPanel();
-    await waitForSettled();
+    // The adds, the counts, the delete and the text checks all go through NotesPage (the one notes API); the own tab is "Contacts".
+    const notes = new NotesPage(restrictedPage);
     // WHY: Capture baseline before adding notes — entity may have pre-existing notes from prior runs
-    const baselineCount = await noteRows.count();
-    const richTextEditor = restrictedPage.getByRole('textbox', { name: 'Rich Text Editor, main' });
-    // WHY: Add first note — this note will be kept
-    await restrictedPage.locator('textarea.notes-textarea').click();
-    await richTextEditor.waitFor({ state: 'visible', timeout: 10000 });
-    await richTextEditor.fill('Note to keep');
-    await restrictedPage.getByText('Add', { exact: true }).click();
-    await waitForSettled();
-    await expect(noteRows, 'Note count should be baseline + 1 after the first add').toHaveCount(
-      baselineCount + 1,
-      { timeout: 10000 }
-    );
-    // WHY: Add second note — this note will be deleted
-    await restrictedPage.locator('textarea.notes-textarea').click();
-    await richTextEditor.waitFor({ state: 'visible', timeout: 10000 });
-    await richTextEditor.fill('Note to delete');
-    await restrictedPage.getByText('Add', { exact: true }).click();
-    await waitForSettled();
-    // WHY: Verify both new notes were added on top of baseline
-    await expect(noteRows, 'Note count should be baseline + 2 after the second add').toHaveCount(
-      baselineCount + 2,
-      { timeout: 10000 }
-    );
-    // WHY: Delete the first note (newest first display) — "Note to delete" was added last so appears first
-    await noteRows.first().locator('button[data-toggle="dropdown"]').click();
-    await restrictedPage
-      .locator('.dropdown-menu.show .dropdown-item')
-      .filter({ hasText: 'Delete' })
-      .click();
-    // WHY: Confirm delete in modal
-    const confirmDelete = restrictedPage.locator('button#confirm.btn-danger');
-    await confirmDelete.waitFor({ state: 'visible', timeout: 5000 });
-    await confirmDelete.click();
-    await waitForSettled();
-    // WHY: Verify count dropped by 1 relative to baseline
-    await expect(noteRows, 'Note count should be baseline + 1 after the delete').toHaveCount(
-      baselineCount + 1,
-      { timeout: 10000 }
-    );
-    // WHY: Note text lives in CKEditor iframes — skip the active editor iframe (title="Rich Text Editor, main")
-    // and use innerText (excludes hidden/removed nodes) to check only saved-note display iframes
-    const checkNoteText = async (text: string): Promise<boolean> =>
-      restrictedPage.evaluate((t) => {
-        for (const iframe of Array.from(document.querySelectorAll('iframe'))) {
-          if (iframe.title && iframe.title.includes('Rich Text Editor')) continue;
-          try { if (iframe.contentDocument?.body?.innerText?.includes(t)) return true; } catch {}
-        }
-        return false;
-      }, text);
-    expect(await checkNoteText('Note to delete')).toBe(false);
-    expect(await checkNoteText('Note to keep')).toBe(true);
+    const baselineCount = await notes.ownNoteCount('Contacts');
+    await notes.addOwnNote('Note to keep', 'Contacts');
+    // WHY: the second note is the one deleted ("newest first": it is listed first)
+    await notes.addOwnNote('Note to delete', 'Contacts');
+    await notes.expectOwnNoteCount('Contacts', baselineCount + 2, 'Note count should be baseline + 2 after the two adds');
+    await notes.deleteFirstOwnNote('Contacts');
+    await notes.expectOwnNoteCount('Contacts', baselineCount + 1, 'Note count should be baseline + 1 after deleting one note');
+    // WHY: the text proves WHICH note went (a count alone would also pass if the wrong one were removed)
+    await notes.expectNoteTextAbsent('Note to delete');
+    await notes.expectNoteText('Note to keep');
     logger.success('CR17 passed');
   });
 

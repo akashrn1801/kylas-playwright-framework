@@ -351,4 +351,16 @@ test.describe('Products & Services', () => {
 
     logger.success('PS16 passed');
   });
+
+  // Live findings 2026-12-08: a save with only a Name is refused in the browser (no request), Price is required
+  test('@regression admin should see Price required when saving a new product with only a name', async ({ adminPage }) => {
+    test.setTimeout(480000);
+
+    const pasPage = new ProductsAndServicesPage(adminPage);
+    await pasPage.goToProductsAndServicesList();
+    await pasPage.goToCreateProductForm();
+    await pasPage.assertPriceRequiredWhenSavingWithNameOnly(generateProductsAndServicesData().name);
+
+    logger.success('PS17 passed');
+  });
 });

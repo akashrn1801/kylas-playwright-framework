@@ -1,5 +1,5 @@
 import { test, expect } from '../../src/fixtures/index';
-import { TasksPage } from '../../src/modules/tasks/TasksPage';
+import { TasksPage, TASK_ROW_MENU } from '../../src/modules/tasks/TasksPage';
 import { logger } from '../../src/utils/logger';
 import { config } from '../../config/config';
 import {
@@ -256,15 +256,16 @@ test.describe('Tasks RBAC', () => {
     // WHY: The admin's assignment write and this read happen on separate
     // sessions — searchTaskById() is a single navigation + wait with no retry,
     // so if propagation genuinely lags, it silently warns and moves on,
-    // leaving assertDeleteOptionNotVisible() to open the ellipsis on a task
+    // leaving assertRowMenu() to open the ellipsis on a task
     // row that was never confirmed present. assertTaskInList() retries across
     // fresh navigations via retryFindTask() (config.searchRetry), which is
     // the same mechanism assertTaskCreated() above already relies on.
     await restrictedTasks.goToTasksList();
     await restrictedTasks.assertTaskInList(adminData.name, taskId);
 
-    // WHY: Restricted user is only assignee — cannot delete admin-owned task
-    await restrictedTasks.assertDeleteOptionNotVisible(taskId!);
+    // WHY: Restricted user is only assignee — cannot delete or share an admin-owned task. The whole menu is asserted (staging
+    // 2026-12-08: Edit, Change Due Date, Mark as Completed, Clone), which includes the absence of Delete and Share.
+    await restrictedTasks.assertRowMenu(taskId!, TASK_ROW_MENU.assignedToRestricted);
     logger.success('TK20 passed');
   });
 
@@ -397,10 +398,10 @@ test.describe('Tasks RBAC', () => {
 
     await tasksPage.toggleHideEmptyFields();
 
-    expect(
-      await restrictedPage.getByText('Description', { exact: true }).count(),
+    await expect(
+      restrictedPage.getByText('Description', { exact: true }),
       'Description field label should disappear (one fewer occurrence) after the Hide Empty Fields toggle'
-    ).toBe(descriptionBaseline - 1);
+    ).toHaveCount(descriptionBaseline - 1);
 
     await tasksPage.assertTabVisible('Other Details');
     const otherDetailsTab = restrictedPage
@@ -429,14 +430,10 @@ test.describe('Tasks RBAC', () => {
     const descriptionBaseline = await restrictedPage.getByText('Description', { exact: true }).count();
 
     await tasksPage.toggleHideEmptyFields();
-    expect(await restrictedPage.getByText('Description', { exact: true }).count()).toBe(
-      descriptionBaseline - 1
-    );
+    await expect(restrictedPage.getByText('Description', { exact: true })).toHaveCount(descriptionBaseline - 1);
 
     await tasksPage.toggleHideEmptyFields();
-    expect(await restrictedPage.getByText('Description', { exact: true }).count()).toBe(
-      descriptionBaseline
-    );
+    await expect(restrictedPage.getByText('Description', { exact: true })).toHaveCount(descriptionBaseline);
 
     logger.success('TK26 passed');
   });
@@ -455,9 +452,7 @@ test.describe('Tasks RBAC', () => {
     const descriptionBaseline = await restrictedPage.getByText('Description', { exact: true }).count();
 
     await tasksPage.toggleHideEmptyFields();
-    expect(await restrictedPage.getByText('Description', { exact: true }).count()).toBe(
-      descriptionBaseline - 1
-    );
+    await expect(restrictedPage.getByText('Description', { exact: true })).toHaveCount(descriptionBaseline - 1);
 
     const newDescription = `Revealed description ${Date.now()}`;
     await tasksPage.clickEditButtonInDetailPanel();
@@ -482,9 +477,7 @@ test.describe('Tasks RBAC', () => {
       'Hide Empty Fields toggle should still be pressed after reloading'
     ).toHaveAttribute('aria-pressed', 'true', { timeout: config.timeouts.navigation });
 
-    expect(await restrictedPage.getByText('Description', { exact: true }).count()).toBe(
-      descriptionBaseline
-    );
+    await expect(restrictedPage.getByText('Description', { exact: true })).toHaveCount(descriptionBaseline);
     await expect(restrictedPage.getByText(newDescription)).toBeVisible({ timeout: 10000 });
 
     logger.success('TK27 passed');
