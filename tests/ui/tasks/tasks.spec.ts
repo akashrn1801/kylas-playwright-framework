@@ -385,11 +385,10 @@ test.describe('Tasks', () => {
 
     await tasksPage.toggleHideEmptyFields();
 
-    const descriptionAfterHide = await adminPage.getByText('Description', { exact: true }).count();
-    expect(
-      descriptionAfterHide,
+    await expect(
+      adminPage.getByText('Description', { exact: true }),
       'Description field label should disappear (one fewer occurrence) after the Hide Empty Fields toggle'
-    ).toBe(descriptionBaseline - 1);
+    ).toHaveCount(descriptionBaseline - 1);
 
     // Other Details: Text Field/Paragraph Text/URL Field blanked — hidden;
     // Number/Checkbox/Pick List stay populated — tab itself stays visible.
@@ -420,12 +419,10 @@ test.describe('Tasks', () => {
     const descriptionBaseline = await adminPage.getByText('Description', { exact: true }).count();
 
     await tasksPage.toggleHideEmptyFields();
-    expect(await adminPage.getByText('Description', { exact: true }).count()).toBe(
-      descriptionBaseline - 1
-    );
+    await expect(adminPage.getByText('Description', { exact: true })).toHaveCount(descriptionBaseline - 1);
 
     await tasksPage.toggleHideEmptyFields();
-    expect(await adminPage.getByText('Description', { exact: true }).count()).toBe(descriptionBaseline);
+    await expect(adminPage.getByText('Description', { exact: true })).toHaveCount(descriptionBaseline);
 
     logger.success('TC25 passed');
   });
@@ -444,9 +441,7 @@ test.describe('Tasks', () => {
     const descriptionBaseline = await adminPage.getByText('Description', { exact: true }).count();
 
     await tasksPage.toggleHideEmptyFields();
-    expect(await adminPage.getByText('Description', { exact: true }).count()).toBe(
-      descriptionBaseline - 1
-    );
+    await expect(adminPage.getByText('Description', { exact: true })).toHaveCount(descriptionBaseline - 1);
 
     const newDescription = `Revealed description ${Date.now()}`;
     await tasksPage.clickEditButtonInDetailPanel();
@@ -478,7 +473,7 @@ test.describe('Tasks', () => {
     ).toHaveAttribute('aria-pressed', 'true', { timeout: config.timeouts.navigation });
 
     // No re-toggle — auto-reveal must happen on its own
-    expect(await adminPage.getByText('Description', { exact: true }).count()).toBe(descriptionBaseline);
+    await expect(adminPage.getByText('Description', { exact: true })).toHaveCount(descriptionBaseline);
     await expect(adminPage.getByText(newDescription)).toBeVisible({ timeout: 10000 });
 
     logger.success('TC26 passed');

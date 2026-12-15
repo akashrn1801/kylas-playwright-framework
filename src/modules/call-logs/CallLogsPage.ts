@@ -1,7 +1,7 @@
 import { Page, Response, expect } from '@playwright/test';
 import { BasePage } from '@core/BasePage';
 import { logger } from '@utils/logger';
-import { config } from '@config/config';
+import { config } from '../../../config/config';
 import { LeadsPage } from '@modules/leads/LeadsPage';
 import { generateLeadData } from '@data/factories/leadFactory';
 import { ContactsPage } from '@modules/contacts/ContactsPage';
@@ -439,6 +439,11 @@ export class CallLogsPage extends BasePage {
     // was an unbounded textContent()+click() on a random option, same bug class.
     return await this.selectRandomOptionWithRetry(options, `Selected random "${description}"`, {
       force: true,
+      // run #272 (call-logs.spec.ts:756): a re-render can shut the menu while an attempt waits; each attempt reopens it only when it is closed
+      reopen: {
+        isOpen: () => this.page.locator('.is-invalid__menu').first().isVisible(),
+        open: () => controlLocator.click({ force: true, timeout: 10000 }),
+      },
     });
   }
 

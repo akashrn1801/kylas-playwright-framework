@@ -256,6 +256,8 @@ export interface RecoveryEventLike {
   timestamp: string;
   // "POST https://host/path" for an api-429 event: the host tells a Kylas API throttle from a third party's (Sentry telemetry)
   detail?: string;
+  // ADR 0030, optional: events of the retry policy carry their layer ('api' | 'login' | 'setup' | 'page')
+  layer?: string;
 }
 
 export interface JobRecoveryRow {
@@ -340,7 +342,10 @@ export function buildJobRecoveryRows(
       rateLimitApi: events.filter((e) => e.kind === 'api-429' && !isThirdPartyUrl(e.detail)).length,
       rateLimitThirdParty: events.filter((e) => e.kind === 'api-429' && isThirdPartyUrl(e.detail)).length,
       errorBoundaryPages: events.filter((e) => e.kind === 'error-boundary-page').length,
-      setupRetries: events.filter((e) => e.kind === 'globalsetup-transient-retry').length,
+      // ADR 0030: the setup and login retries now come from the shared policy (kind api-retry, layer setup | login); the old kind stays counted
+      setupRetries: events.filter(
+        (e) => e.kind === 'globalsetup-transient-retry' || (e.kind === 'api-retry' && e.outcome === 'retrying' && (e.layer === 'setup' || e.layer === 'login'))
+      ).length,
       failedAfterRecovery: events.filter((e) => e.outcome === 'failed').length,
       peakConcurrentInWindow,
       maxConcurrentAtEvents: atEvents.length > 0 ? Math.max(...atEvents) : undefined,
@@ -368,4 +373,28 @@ export async function loadJobStats(
   } catch {
     return null;
   }
+}
+
+/**
+ * The test shards of one run that share the work (`playwright-selective (shard n/N)`, `playwright-ci (shard n/N)`): the only jobs whose durations
+ * are meant to be equal. The rerun, formFields, shortcuts and manual-rerun jobs run other, smaller work and would read as an imbalance (sandbox
+ * run #271: the 2m 45s rerun job made "6 shards: 2m 45s to 2h 10m 37s, 98% apart" out of 5 shards 49m to 2h 10m).
+ */
+export const BALANCED_SHARD_JOB = /^playwright-(?:selective|ci) \(shard \d+\/\d+\)/i;
+
+export interface ShardBalance {
+  count: number;
+  minMs: number;
+  maxMs: number;
+  /** (max - min) / max, 0 to 1. */
+  spread: number;
+}
+
+/** Spread of the balanced shards only; null with fewer than 2 of them. */
+export function shardBalance(jobs: ReadonlyArray<{ name: string; durationMs: number }>): ShardBalance | null {
+  const ms = jobs.filter((j) => BALANCED_SHARD_JOB.test(j.name)).map((j) => j.durationMs);
+  if (ms.length < 2) return null;
+  const minMs = Math.min(...ms);
+  const maxMs = Math.max(...ms);
+  return { count: ms.length, minMs, maxMs, spread: maxMs > 0 ? (maxMs - minMs) / maxMs : 0 };
 }

@@ -874,8 +874,7 @@ test.describe('Leads RBAC', () => {
       .filter({ hasText: 'Reason' })
       .first();
     await expect(reasonSection).toBeVisible({ timeout: 5000 });
-    const reasonText = await reasonSection.textContent();
-    expect(reasonText).toContain(selectedReason);
+    await expect(reasonSection).toContainText(selectedReason);
     logger.success(`Closed Lost reason verified: ${selectedReason}`);
     logger.success('L26 passed');
   });
@@ -909,8 +908,7 @@ test.describe('Leads RBAC', () => {
       .filter({ hasText: 'Reason' })
       .first();
     await expect(reasonSection).toBeVisible({ timeout: 5000 });
-    const reasonText = await reasonSection.textContent();
-    expect(reasonText).toContain(selectedReason);
+    await expect(reasonSection).toContainText(selectedReason);
     logger.success(`Closed Unqualified reason verified: ${selectedReason}`);
     logger.success('L29 passed');
   });
@@ -1492,6 +1490,7 @@ test.describe('Leads RBAC', () => {
 
       await leadsPage.selectLeadRow(created.id);
       await leadsPage.assertSelectedLeadCount(1);
+      await leadsPage.assertBarIsReadOnLeadsList();
       await leadsPage.assertBulkActions(['Email', 'Update', 'Whatsapp', 'Run Campaign', 'Export', 'Delete']);
       await leadsPage.deselectLeadRow(created.id);
       await leadsPage.assertBulkBarHidden();

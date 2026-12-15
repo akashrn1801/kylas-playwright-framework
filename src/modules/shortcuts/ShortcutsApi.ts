@@ -44,6 +44,11 @@ export function testRateLimitBudget(): RateLimitBudget {
   return current.budget;
 }
 
+/** For scripts only (scripts/check-ui-resilience.ts): forgets the budget of the "no test" run, so a proof case starts with a fresh 75 s. */
+export function forgetTestRateLimitBudget(): void {
+  current = undefined;
+}
+
 /** Puts "rate-limited: n recoveries, s s waited" on the running test (one annotation, rewritten after each recovery). */
 export function annotateRateLimit(budget: RateLimitBudget): void {
   try {
@@ -57,6 +62,9 @@ export function annotateRateLimit(budget: RateLimitBudget): void {
 }
 
 export class ShortcutsApi extends LeadApi {
+  // ADR 0030: this client keeps its own 429 budget (ADR 0024); the shared policy is off here so the two never stack.
+  protected override readonly transientPolicyEnabled: boolean = false;
+
   static async forShortcutsPage(page: Page): Promise<ShortcutsApi> {
     testRateLimitBudget();
     return new ShortcutsApi(await ShortcutsApi.createContext(await readAccessToken(page)));

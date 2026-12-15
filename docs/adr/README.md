@@ -3,7 +3,7 @@
 > **Purpose:** Index of ADRs and the template to write a new one.
 > **Read when:** You made or reversed a design decision (Definition of Done step 4).
 > **Size budget:** 8k chars (hard cap 60k)
-> **Last verified:** 2026-12-09 @ ddfa037
+> **Last verified:** 2026-12-09 @ 6f13e59
 
 One page per decision, max about 3.5k chars. Never edit an accepted ADR's decision silently: add a new ADR and mark the old one Superseded.
 
@@ -38,6 +38,7 @@ One page per decision, max about 3.5k chars. Never edit an accepted ADR's decisi
 | [0027](0027-adr-0017-amendments-evidence.md) | Evidence moved from ADR 0017: CallLogs permission retry removed, one token refresher per role | Accepted (evidence) |
 | [0028](0028-module-analytics-rows-per-side-and-modules-from-disk.md) | Module Analytics: one row per module and side, modules read from the spec files on the disk, no module list | Accepted |
 | [0029](0029-exact-menu-and-bulk-bar-assertions-and-the-setup-folder.md) | Exact menu and bulk-bar assertions in `BasePage`; `setup/` groups the modules of Setup pages (Billing) | Accepted |
+| [0030](0030-transient-retry-policy-and-load-shaping.md) | One transient-retry policy (what is repeated, what never), environment-pressure counts, login stagger, duration weights |
 
 ## Template
 ```

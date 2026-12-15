@@ -3,7 +3,7 @@
 > **Purpose:** Records three test-framework rules fixed on 2026-11-02 after the sandbox flake review.
 > **Read when:** You add a retry, a click-then-verify loop, or a dropdown/panel interaction.
 > **Size budget:** 6k chars (hard cap 60k)
-> **Last verified:** 2026-12-07 @ 6f01da4
+> **Last verified:** 2026-12-10 @ b59b763
 
 ## Status
 Accepted — 2026-11-02 (proven locally on QA and staging; sandbox CI not yet run)
@@ -18,6 +18,9 @@ Accepted — 2026-11-02 (proven locally on QA and staging; sandbox CI not yet ru
 2. A click's effect is verified from its own consequence (request seen, or the button left the enabled state), measured from when the click resolved. Never re-click a disabled button. A save passes only with a captured, 2xx-confirmed id.
 3. Open a panel or dropdown only after its data dependency is visibly loaded (e.g. the lead name in the header); do not reload-and-retry around a 4xx. If the app still answers 4xx, throw with the request as evidence (possible app issue).
 4. React-select pickers go through `BasePage.openReactSelectAndWaitForOptions()`: it re-clicks only when no menu is open, and only waits when a menu is open but empty.
+
+## Amendment 2026-12-10 — one named exception
+Rule 1 stands for every answer except ONE: an idempotent **lookup GET** (a GET whose path ends in `/lookup` or `/lookup-with-fields`, the live search behind a dropdown) answered HTTP **400 with code `000000` and the exact message `Connection prematurely closed BEFORE response`** (the gateway's connection to the search service closed before it answered; sandbox run #273, deals.rbac:593: `GET /v1/companies/lookup?q=name:...`, 11.55 s, 400). It says nothing about the request, so the search may be repeated on the shared policy (`kind 'lookup'`, `transientPolicy.isPrematureCloseOutcome`), counted as a transient and named in the failure. Never another 400, never another message, never a POST, PUT, PATCH, DELETE or login (the 400 on lead/contact creates of KI-58 stays definitive).
 
 ## Consequences
 - Fewer hidden failures; a real backend outage now fails in one attempt.

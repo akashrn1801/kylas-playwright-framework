@@ -142,13 +142,6 @@ export class ShareRulesPage extends BasePage {
     logger.success(`Share rules filtered by ${label}: ${recordName}`);
   }
 
-  async getListedRuleCount(): Promise<number> {
-    const text = (await this.totalRecords().innerText()).replace(/,/g, '');
-    const match = text.match(/(\d+)\s+items?/);
-    if (!match) throw new Error(`getListedRuleCount: unexpected total text "${text}"`);
-    return Number(match[1]);
-  }
-
   // WHY (stage, 2026-12-03, bundle index.01792c004e0b688c; run 1 on index.e8e785e421aef3f0 did not do it):
   // the rule edit page opens its Record Owner "From" menu by itself on load. Its full-viewport blocker
   // (`css-1dsbpcp`) then covers the permission switches and Delete. Closed by BLURRING the input, not with

@@ -137,6 +137,54 @@ export interface RunCountVerificationResult {
 // the list's tabs: the creatable entity types plus Email (a tab and a form option, but out of scope for report creation, see reportFactory.ts)
 export type ReportListTab = ReportEntityType | 'Email';
 
+/** The report's time picker has no seconds: its window starts at HH:MM:00 of the minute it was given. Returns a copy of `date` with seconds and milliseconds zeroed. */
+export function floorToReportMinute(date: Date): Date {
+  const floored = new Date(date);
+  floored.setSeconds(0, 0);
+  return floored;
+}
+
+/** One back-to-back reading: the API count just before the report run, the report's total, the API count just after. */
+export interface StableReading {
+  before: number;
+  report: number;
+  after: number;
+}
+
+/** "#1 API 5 -> report 7 -> API 4; #2 ..." for the failure message of a baseline that never settled. */
+export function describeStableReadings(readings: StableReading[]): string {
+  return readings.map((r, i) => `#${i + 1} API ${r.before} -> report ${r.report} -> API ${r.after}`).join('; ');
+}
+
+/**
+ * WHY (sandbox run #272, reports.spec.ts:1000, R65): the baseline compared the report with two API reads taken 47 s apart (the report
+ * creation, three re-checks and the drill-through sat between them) while 24 workers create and delete leads in the unfiltered +-5 min
+ * window: API 5, report 7, API 4. The comparison is now strict and tight. Each try reads the API count, the report total and the API count
+ * again back to back (a few seconds); only a try whose two API reads are EQUAL (the window did not move around the report run) is
+ * decisive, and the report must then equal that count exactly. A try that moved, or that disagrees with a stable count (report lag), is
+ * read again, at most `maxTries` times. Never settled: `ok` is false and every reading is returned for the failure message. A mismatch is
+ * never accepted. Pure (the reads are passed in) so the fake-app proof in scripts/check-ui-resilience.ts runs this very code.
+ */
+export async function readReportAgainstStableApi(
+  readApi: () => Promise<number>,
+  readReport: () => Promise<number>,
+  maxTries = 5
+): Promise<{ ok: true; report: number; api: number; readings: StableReading[] } | { ok: false; readings: StableReading[] }> {
+  const readings: StableReading[] = [];
+  for (let attempt = 1; attempt <= maxTries; attempt++) {
+    const before = await readApi();
+    const report = await readReport();
+    const after = await readApi();
+    readings.push({ before, report, after });
+    if (before === after && report === before) return { ok: true, report, api: before, readings };
+    logger.info(
+      `readReportAgainstStableApi: try ${attempt}/${maxTries}: API ${before} -> ${after} around a report of ${report} ` +
+        `(${before !== after ? 'the window moved while the report ran' : 'a stable count the report does not match'}) — reading again`
+    );
+  }
+  return { ok: false, readings };
+}
+
 export class ReportsPage extends BasePage {
   // ──────────────────────────────────────────────────────────
   // 1. Retry Config
@@ -1690,8 +1738,9 @@ export class ReportsPage extends BasePage {
     // — the fuzzy backend search can return unrelated rows for a name that
     // was genuinely never created, which a bare "row count is 0" check
     // would wrongly fail on.
-    const count = await this.reportRowByName(name).count();
-    expect(count, `Expected "${name}" to NOT appear in the Reports list, but found ${count} matching row(s)`).toBe(0);
+    await this.withSessionExpiryRecovery(() =>
+      expect(this.reportRowByName(name), `Expected "${name}" to NOT appear in the Reports list`).toHaveCount(0)
+    );
   }
 
   // WHY a direct API call to confirm the real 404, not just the frontend's
@@ -1921,6 +1970,39 @@ export class ReportsPage extends BasePage {
     }
   }
 
+  /**
+   * The narrow-window report's total, proven against the live API count of the same window with back-to-back reads and a strict comparison:
+   * see readReportAgainstStableApi(). Fails by name with every reading when no try settles; never accepts a mismatch.
+   */
+  async readReportTotalAgainstStableApi(
+    reportId: string,
+    entityType: ReportEntityType,
+    windowStart: Date,
+    windowEnd: Date,
+    maxTries = 5
+  ): Promise<{ reportTotal: number; apiCount: number; readings: StableReading[] }> {
+    const result = await readReportAgainstStableApi(
+      () => this.getNarrowWindowApiCount(entityType, windowStart, windowEnd),
+      async () => {
+        const dataPromise = this.armReportDataResponseCapture(entityType);
+        await this.goToReportDetails(reportId);
+        return dataPromise;
+      },
+      maxTries
+    );
+    if (!result.ok) {
+      const list = describeStableReadings(result.readings);
+      throw new Error(
+        `readReportTotalAgainstStableApi(${entityType}): no try settled in ${maxTries} back-to-back reads — the report must equal the API count of the same ` +
+          `+-${this.NARROW_WINDOW_PADDING_MINUTES} min window [${windowStart.toISOString()}, ${windowEnd.toISOString()}] when that count did not move around the report run. Readings: ${list}`
+      );
+    }
+    logger.success(
+      `readReportTotalAgainstStableApi(${entityType}): report=${result.report} equals the stable API count on try ${result.readings.length}`
+    );
+    return { reportTotal: result.report, apiCount: result.api, readings: result.readings };
+  }
+
   // The live API count of the same +-5 minute window the narrow-window report uses (verifyRunCountForEntity() compares
   // the report with the UNPADDED window, so on its own it never checks the padded one).
   async getNarrowWindowApiCount(entityType: ReportEntityType, windowStart: Date, windowEnd: Date): Promise<number> {
@@ -1928,7 +2010,12 @@ export class ReportsPage extends BasePage {
     const paddedEnd = new Date(windowEnd);
     paddedStart.setMinutes(paddedStart.getMinutes() - this.NARROW_WINDOW_PADDING_MINUTES);
     paddedEnd.setMinutes(paddedEnd.getMinutes() + this.NARROW_WINDOW_PADDING_MINUTES);
-    return this.getApiCountForWindow(entityType, paddedStart, paddedEnd);
+    // WHY the start is floored to the minute (staging proof of round 3, 2026-12-10, R65 attempt 1: report 3, API 2 in 5 stable back-to-back pairs on an idle
+    // environment): the report's time picker takes hours and minutes only, so the report's window starts at HH:MM:00 of the padded start, while this query kept
+    // its seconds. Lead 182322 (created 07:10:21.393) lay 28 s before the API window (07:10:49.068) and inside the report's (07:10:00): API 2, report 3; with the
+    // start floored the same API returns 3 (checked live, read-only). The end is left as it is: it lies minutes in the future of every read, so no lead can sit in its
+    // partial minute. The comparison stays strict: this aligns the ground truth with the window the report was built with, it does not loosen it.
+    return this.getApiCountForWindow(entityType, floorToReportMinute(paddedStart), paddedEnd);
   }
 
   async assertMetricTotal(expectedTotal: number): Promise<void> {
@@ -1986,9 +2073,22 @@ export class ReportsPage extends BasePage {
     const popupPromise = this.page.context().waitForEvent('page', { timeout: config.timeouts.expect });
     await link.click();
     const popup = await popupPromise;
+    // armed at once, before anything else: the destination list's own search goes out about a second after the tab opens (see
+    // getDestinationListTotalCount, which waits for its answer)
+    const searchAnswered = popup.waitForResponse(
+      (res) => res.request().method() === 'POST' && res.ok() && ReportsPage.LIST_SEARCH_PATH.test(new URL(res.url()).pathname),
+      { timeout: config.timeouts.navigation }
+    );
+    searchAnswered.catch(() => undefined);
+    this.destinationSearchAnswers.set(popup, searchAnswered);
     await popup.waitForLoadState('domcontentloaded');
     return popup;
   }
+
+  // A list page's search is `POST /v1/search/<entity>` (leads, deals, contacts, companies) or `POST /v1/<entity>/search` (tasks, meetings,
+  // call logs, quotations). The app's own `POST /v1/ai-agent/search` also fits the path but answers 404 on staging, so only an OK answer counts.
+  private static readonly LIST_SEARCH_PATH = /^\/v\d+\/(?:search\/[\w-]+|[\w-]+\/search)\/?$/;
+  private readonly destinationSearchAnswers = new WeakMap<Page, Promise<Response>>();
 
   // WHY `span.update`, not `#totalRecords` (changed 2026-08-21, found via a
   // real live failure): confirmed live across all 8 entity types'
@@ -2005,16 +2105,38 @@ export class ReportsPage extends BasePage {
   // wording `#totalRecords` already had to tolerate (Call log says "call
   // logs", not "items"), handled by the same digit-stripping parse below,
   // no new logic needed for that part.
+  //
+  // WHY the list's own search answer is awaited first (staging 2026-12-09, measured on a report's destination page, 4 of 4 fresh loads): the
+  // count shows the placeholder "0 items" at about 1.1 s, then goes blank, then shows the real count (e.g. "415 items") at 1.7-1.9 s, together
+  // with the rows. The digit wait below accepts "0 items", and a destination count of 0 is read by verifyRunCountForEntity() as "bucket above
+  // list: benign noise", so the check could pass without comparing anything. The answer's `totalElements` is the real count: the displayed
+  // number is waited for until it equals it, then read as before. Every expected value is unchanged.
   async getDestinationListTotalCount(destinationPage: Page): Promise<number> {
+    const searchAnswered = this.destinationSearchAnswers.get(destinationPage);
+    if (!searchAnswered) {
+      throw new Error('getDestinationListTotalCount: the page was not opened through clickDrillThroughForDimensionValue(), so its search answer was not awaited');
+    }
+    let answer: Response;
+    try {
+      answer = await searchAnswered;
+    } catch (error) {
+      throw new Error(`getDestinationListTotalCount: the destination list's search was not answered OK (${String(error).split('\n')[0]})`);
+    }
+    const body = (await answer.json().catch(() => ({}))) as { totalElements?: unknown };
     const totalRecords = destinationPage.locator('span.update').first();
     await totalRecords.waitFor({ state: 'visible', timeout: config.timeouts.navigation });
-    // WHY waiting for actual digit content, not just element visibility:
-    // confirmed live (2026-08-21) — a real failure caught this element
-    // rendering with placeholder text (" items", no number at all) before
-    // its real count populated asynchronously. Visibility alone doesn't
-    // guarantee the number has arrived; polling for a digit to appear is
-    // the real readiness signal.
-    await expect(totalRecords).toHaveText(/\d/, { timeout: config.timeouts.navigation });
+    if (typeof body.totalElements === 'number') {
+      // WHY waiting for the displayed number to equal the answer's total: the element is visible with "0 items" before the answer is drawn
+      await expect
+        .poll(async () => ((await totalRecords.textContent()) ?? '').replace(/[^\d]/g, ''), {
+          timeout: config.timeouts.navigation,
+          message: `the destination list's displayed count should become the search answer's total (${body.totalElements})`,
+        })
+        .toBe(String(body.totalElements));
+    } else {
+      // an answer without a numeric total (not seen on staging): after the answer, the displayed number is waited for as before
+      await expect(totalRecords).toHaveText(/\d/, { timeout: config.timeouts.navigation });
+    }
     const text = await totalRecords.textContent();
     const count = text ? parseInt(text.replace(/[^\d]/g, ''), 10) : NaN;
     if (Number.isNaN(count)) {
@@ -2236,8 +2358,9 @@ export class ReportsPage extends BasePage {
   }
 
   async assertTableModeDrillThroughLinksPresent(): Promise<void> {
-    const count = await this.tableModeDrillThroughLinks().count();
-    expect(count, 'Expected at least one Table-mode drill-through link').toBeGreaterThan(0);
+    await this.withSessionExpiryRecovery(() =>
+      expect(this.tableModeDrillThroughLinks(), 'Expected at least one Table-mode drill-through link').not.toHaveCount(0)
+    );
   }
 
   async assertNoTableModeDrillThroughLinks(): Promise<void> {

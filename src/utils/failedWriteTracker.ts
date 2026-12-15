@@ -42,9 +42,35 @@ async function readApiCode(response: Response): Promise<string> {
   }
 }
 
+// ADR 0030: API requests sent and not yet finished, with the time they were sent. Playwright's own request.timing().startTime is not set for a
+// request still in flight, so the age of an unanswered call has to be measured here (unansweredCalls()).
+const inFlight = new WeakMap<Page, Map<object, { label: string; at: number }>>();
+
+/** API calls (`/v<n>/`) sent at least `minAgeMs` ago and still without an answer, oldest first: "GET /v1/x" and their age in ms. */
+export function unansweredCalls(page: Page, minAgeMs: number): Array<{ label: string; ageMs: number }> {
+  const now = Date.now();
+  return [...(inFlight.get(page)?.values() ?? [])]
+    .filter((c) => now - c.at >= minAgeMs)
+    .map((c) => ({ label: c.label, ageMs: now - c.at }))
+    .sort((a, b) => b.ageMs - a.ageMs);
+}
+
 export function trackFailedWrites(page: Page): void {
   if (tracked.has(page)) return;
   tracked.add(page);
+  const pending = new Map<object, { label: string; at: number }>();
+  inFlight.set(page, pending);
+  page.on('request', (request) => {
+    try {
+      const pathname = new URL(request.url()).pathname;
+      if (API_PATH.test(pathname)) pending.set(request, { label: `${request.method()} ${normalizePath(pathname)}`, at: Date.now() });
+    } catch {
+      /* unparsable url: not an API call */
+    }
+  });
+  const done = (request: object): void => void pending.delete(request);
+  page.on('requestfinished', done);
+  page.on('requestfailed', done);
   page.on('response', (response) => {
     const method = response.request().method().toUpperCase();
     if (READ_METHODS.has(method)) {
@@ -112,4 +138,9 @@ export function recentFailedRead(page: Page, withinMs: number): { summary: strin
     if (Date.now() - entry.at <= withinMs && (latest === null || entry.at > latest.at)) latest = entry;
   }
   return latest;
+}
+
+/** Every API READ (400/429/5xx on a GET) on this page not answered 2xx/3xx since, newest first, within `withinMs` (ADR 0030: stall diagnostics name them all). */
+export function recentFailedReads(page: Page, withinMs: number): Array<{ summary: string; at: number }> {
+  return [...(failedReads.get(page)?.values() ?? [])].filter((entry) => Date.now() - entry.at <= withinMs).sort((a, b) => b.at - a.at);
 }

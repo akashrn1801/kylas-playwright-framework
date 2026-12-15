@@ -1,0 +1,206 @@
+[
+ {
+  "shard": "staging-1",
+  "events": [
+   {
+    "kind": "api-retry",
+    "outcome": "retrying",
+    "timestamp": "2026-12-09T10:00:00.000Z",
+    "layer": "api",
+    "status": 429,
+    "waitMs": 2300,
+    "attempts": 1,
+    "detail": "GET /v1/leads/smart-lists"
+   },
+   {
+    "kind": "api-retry",
+    "outcome": "recovered",
+    "timestamp": "2026-12-09T10:00:00.000Z",
+    "layer": "api",
+    "waitMs": 2300,
+    "attempts": 2,
+    "detail": "GET /v1/leads/smart-lists"
+   },
+   {
+    "kind": "api-retry",
+    "outcome": "retrying",
+    "timestamp": "2026-12-09T10:00:00.000Z",
+    "layer": "api",
+    "status": 429,
+    "waitMs": 900,
+    "attempts": 1,
+    "detail": "POST /v1/share-rules/search"
+   },
+   {
+    "kind": "api-retry",
+    "outcome": "recovered",
+    "timestamp": "2026-12-09T10:00:00.000Z",
+    "layer": "api",
+    "waitMs": 900,
+    "attempts": 2,
+    "detail": "POST /v1/share-rules/search"
+   },
+   {
+    "kind": "api-retry",
+    "outcome": "retrying",
+    "timestamp": "2026-12-09T10:00:00.000Z",
+    "layer": "login",
+    "status": 429,
+    "waitMs": 4100,
+    "attempts": 1,
+    "detail": "PUT /users/login (restricted)"
+   },
+   {
+    "kind": "api-retry",
+    "outcome": "recovered",
+    "timestamp": "2026-12-09T10:00:00.000Z",
+    "layer": "login",
+    "waitMs": 4100,
+    "attempts": 2,
+    "detail": "PUT /users/login (restricted)"
+   },
+   {
+    "kind": "rate-limit-page",
+    "outcome": "recovered",
+    "timestamp": "2026-12-09T10:00:00.000Z",
+    "detail": "Leads list"
+   }
+  ]
+ },
+ {
+  "shard": "staging-2",
+  "events": [
+   {
+    "kind": "api-retry",
+    "outcome": "retrying",
+    "timestamp": "2026-12-09T10:00:00.000Z",
+    "layer": "api",
+    "status": 500,
+    "waitMs": 800,
+    "attempts": 1,
+    "detail": "GET /v1/meetings/layout/list"
+   },
+   {
+    "kind": "api-retry",
+    "outcome": "retrying",
+    "timestamp": "2026-12-09T10:00:00.000Z",
+    "layer": "api",
+    "status": 500,
+    "waitMs": 1500,
+    "attempts": 2,
+    "detail": "GET /v1/meetings/layout/list"
+   },
+   {
+    "kind": "api-retry",
+    "outcome": "recovered",
+    "timestamp": "2026-12-09T10:00:00.000Z",
+    "layer": "api",
+    "waitMs": 2300,
+    "attempts": 3,
+    "detail": "GET /v1/meetings/layout/list"
+   },
+   {
+    "kind": "api-retry",
+    "outcome": "retrying",
+    "timestamp": "2026-12-09T10:00:00.000Z",
+    "layer": "api",
+    "status": 500,
+    "waitMs": 900,
+    "attempts": 1,
+    "detail": "PUT /v1/meetings/14629"
+   },
+   {
+    "kind": "api-retry",
+    "outcome": "recovered",
+    "timestamp": "2026-12-09T10:00:00.000Z",
+    "layer": "api",
+    "waitMs": 900,
+    "attempts": 2,
+    "detail": "PUT /v1/meetings/14629"
+   },
+   {
+    "kind": "api-retry",
+    "outcome": "failed",
+    "timestamp": "2026-12-09T10:00:00.000Z",
+    "layer": "api",
+    "status": 429,
+    "waitMs": 0,
+    "attempts": 1,
+    "detail": "POST /v1/leads: a create is not repeated without a check that nothing was written (ADR 0017)"
+   },
+   {
+    "kind": "api-429",
+    "outcome": "observed",
+    "timestamp": "2026-12-09T10:00:00.000Z",
+    "layer": "page",
+    "detail": "GET https://api.example.test/v1/notes/search"
+   },
+   {
+    "kind": "slow-call",
+    "outcome": "observed",
+    "timestamp": "2026-12-09T10:00:00.000Z",
+    "layer": "page",
+    "durationMs": 14000,
+    "detail": "GET /v1/tasks/77"
+   },
+   {
+    "kind": "slow-call",
+    "outcome": "observed",
+    "timestamp": "2026-12-09T10:00:00.000Z",
+    "layer": "api",
+    "durationMs": 11000,
+    "detail": "GET /v1/deals/5"
+   }
+  ]
+ },
+ {
+  "shard": "staging-5",
+  "events": [
+   {
+    "kind": "api-5xx",
+    "outcome": "observed",
+    "timestamp": "2026-12-09T10:00:00.000Z",
+    "layer": "page",
+    "status": 503,
+    "detail": "GET https://api.example.test/v1/reports/config/leads"
+   },
+   {
+    "kind": "api-retry",
+    "outcome": "retrying",
+    "timestamp": "2026-12-09T10:00:00.000Z",
+    "layer": "setup",
+    "status": 429,
+    "waitMs": 1000,
+    "attempts": 1,
+    "detail": "GET /products/layout (session check admin)"
+   },
+   {
+    "kind": "api-retry",
+    "outcome": "recovered",
+    "timestamp": "2026-12-09T10:00:00.000Z",
+    "layer": "setup",
+    "waitMs": 1000,
+    "attempts": 2,
+    "detail": "GET /products/layout (session check admin)"
+   },
+   {
+    "kind": "api-429",
+    "outcome": "observed",
+    "timestamp": "2026-12-09T10:00:00.000Z",
+    "layer": "page",
+    "detail": "POST https://o1.ingest.us.sentry.io/api/1/envelope"
+   },
+   {
+    "kind": "api-429",
+    "outcome": "observed",
+    "timestamp": "2026-12-09T10:00:00.000Z",
+    "layer": "page",
+    "detail": "POST https://o1.ingest.us.sentry.io/api/1/envelope"
+   }
+  ]
+ },
+ {
+  "shard": "staging-3",
+  "events": []
+ }
+]

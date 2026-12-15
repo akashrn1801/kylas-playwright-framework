@@ -560,14 +560,15 @@ jobs:
         timeout-minutes: 10
         run: bash .github/scripts/install-playwright-browsers.sh --with-deps
 
-      # WHY (ADR 0017, S3): every shard logs in from globalSetup at the same second, and the staging login answers
-      # 400 {"code":"000004","message":"Database error"} under such a burst (run 42034935606 lost a whole job to it).
-      # A fixed 20 s offset per shard id spreads the logins; it never decides pass or fail.
+      # WHY (ADR 0017 S3, widened by ADR 0030 and KI-93): every shard logs in from globalSetup at the same second, and staging answers 429 and 400 000004 "Database error" under
+      # such a burst. A fixed 20 s offset per shard id, NOT wrapping (shard 1 at 0 s, shard 2 at 20 s, ... shard 10 and above at 180 s), spreads the logins;
+      # it never decides pass or fail. The planner's shard count may grow: no shard waits more than 180 s.
       - name: Stagger login start (shard ${{ matrix.shard.shardId }})
         env:
           SHARD_ID: ${{ matrix.shard.shardId }}
         run: |
-          DELAY=$(( (SHARD_ID % 8) * 20 ))
+          STEP=$(( SHARD_ID > 10 ? 9 : SHARD_ID - 1 ))
+          DELAY=$(( STEP * 20 ))
           echo "Waiting ${DELAY}s so parallel jobs do not log in at the same moment"
           sleep "$DELAY"
 

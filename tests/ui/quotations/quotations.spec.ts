@@ -79,8 +79,7 @@ test.describe('Quotations — UI', () => {
     // on this CRM version). Instead confirm identity via the original quotation number and
     // that the status transition was persisted.
     logger.warn('Summary update skipped — field is disabled in edit mode on this CRM version');
-    const bodyText = await adminPage.locator('body').innerText();
-    expect(bodyText).toContain(data.quotationNumber);
+    await expect(adminPage.locator('body')).toContainText(data.quotationNumber);
     await quotationsPage.assertStatusOnDetailPage(QuotationStatus.Negotiation);
 
     logger.success('Q3 passed');
@@ -153,9 +152,8 @@ test.describe('Quotations — UI', () => {
 
     await quotationsPage.assertDetailPageFields(data);
 
-    const bodyText = await adminPage.locator('body').innerText();
-    expect(bodyText).toContain(data.quotationNumber);
-    expect(bodyText.toLowerCase()).toContain(data.summary.toLowerCase());
+    await expect(adminPage.locator('body')).toContainText(data.quotationNumber);
+    await expect(adminPage.locator('body')).toContainText(data.summary, { ignoreCase: true });
 
     // Deal was selected randomly — assert any entity chip exists
     const chips = adminPage.locator('.related-entity-container');
@@ -191,8 +189,7 @@ test.describe('Quotations — UI', () => {
     // version so fillEditForm skips it silently. Assert the original quotation number to
     // confirm we are on the correct record, then assert the status transition was persisted.
     logger.warn('Summary update skipped — field is disabled in edit mode on this CRM version');
-    const bodyText = await adminPage.locator('body').innerText();
-    expect(bodyText).toContain(data.quotationNumber);
+    await expect(adminPage.locator('body')).toContainText(data.quotationNumber);
     await quotationsPage.assertStatusOnDetailPage(QuotationStatus.Delivered);
 
     logger.success('Q13 passed');
@@ -362,10 +359,7 @@ test.describe('Quotations — UI', () => {
     await quotationsPage.fillQuotationForm(data);
 
     // Toggle should be on by default
-    const toggleChecked = await adminPage
-      .locator('[id="2_41_input_isBillingAndShippingAddressSame"]')
-      .isChecked();
-    expect(toggleChecked).toBe(true);
+    await expect(adminPage.locator('[id="2_41_input_isBillingAndShippingAddressSame"]')).toBeChecked();
 
     const _id = await quotationsPage.saveQuotation();
     await quotationsPage.assertSuccessToast();

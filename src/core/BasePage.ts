@@ -18,7 +18,9 @@ import { safeWaitForURL } from '../utils/navigation';
 import { ErrorCollector } from '../error-collector/ErrorCollector';
 import { SENSITIVE_FIELD_PATTERN } from '../utils/sensitiveFieldPattern';
 import { describeRequestAge } from '../utils/requestAge';
-import { trackFailedWrites, recentFailedWrite, recentFailedRead } from '../utils/failedWriteTracker';
+import { adaptiveTimeout, adaptiveWait, observePressure, retryClock, retryTransient, testTimeRoomMs } from '../utils/pressure';
+import { PREMATURE_CLOSE_CODE, PREMATURE_CLOSE_MESSAGE, describeRepeats, isLookupGet, isPrematureCloseOutcome } from '../utils/transientPolicy';
+import { trackFailedWrites, recentFailedWrite, recentFailedRead, recentFailedReads, unansweredCalls } from '../utils/failedWriteTracker';
 import { trackPageErrors, pageErrorSignal } from '../utils/pageErrorTracker';
 
 // See BasePage.customFieldSuffix()'s own comment for what these mean and why
@@ -44,6 +46,37 @@ export interface RequestWatch {
   stop(): void;
 }
 
+// WHY (sandbox run #273, deals.rbac:1107 attempt 1): `GET /v1/deals/112659` was answered in 371 ms at 09:35:44.687, but waitForEntityDetailPage() armed its
+// page.waitForResponse() at 09:35:45.161 (after navigateTo and waitForUrl), so it never saw it, waited 15 s and reloaded. A response that arrives while the
+// caller is still between "navigated" and "armed" is lost to a late waitForResponse. The page now keeps the Kylas API responses it saw (from the moment the
+// BasePage exists) and the time of its last main-frame navigation, so a wait can first look at what already arrived SINCE that navigation.
+const RECENT_RESPONSE_LIMIT = 150;
+const RECENT_RESPONSE_MAX_AGE_MS = 120000;
+const recentResponses = new WeakMap<Page, { list: Array<{ response: Response; at: number }>; navigatedAt: number; lastUsableUrl: string | null }>();
+
+function trackRecentResponses(page: Page): void {
+  if (recentResponses.has(page)) return;
+  const state = { list: [] as Array<{ response: Response; at: number }>, navigatedAt: 0, lastUsableUrl: null as string | null };
+  recentResponses.set(page, state);
+  page.on('framenavigated', (frame) => {
+    if (frame !== page.mainFrame()) return;
+    state.navigatedAt = Date.now();
+    if (!isSignInUrl(frame.url()) && frame.url().startsWith('http')) state.lastUsableUrl = frame.url();
+  });
+  page.on('response', (response) => {
+    try {
+      if (!/^\/v\d+\//.test(new URL(response.url()).pathname)) return;
+      state.list.push({ response, at: Date.now() });
+      while (state.list.length > RECENT_RESPONSE_LIMIT || (state.list.length > 0 && Date.now() - state.list[0].at > RECENT_RESPONSE_MAX_AGE_MS)) state.list.shift();
+    } catch {
+      /* an unparsable url is not an API response */
+    }
+  });
+}
+
+// Share of config.timeouts.navigation the list race must have really waited before a blank page counts (a race cut short by the test's own budget does not).
+const BLANK_PAGE_MIN_WAIT_FRACTION = 0.95;
+
 export class BasePage {
   protected page: Page;
 
@@ -51,6 +84,24 @@ export class BasePage {
     this.page = page;
     trackFailedWrites(page);
     trackPageErrors(page);
+    trackRecentResponses(page);
+  }
+
+  /** The last main-frame URL this page showed that was not a sign-in page (where a recovery can return to), or null. */
+  protected lastUsableUrl(): string | null {
+    return recentResponses.get(this.page)?.lastUsableUrl ?? null;
+  }
+
+  /** The latest API response matching `predicate` that arrived after the page's last main-frame navigation, or null (see trackRecentResponses). */
+  protected responseSinceNavigation(predicate: (res: Response) => boolean): Response | null {
+    const state = recentResponses.get(this.page);
+    if (!state) return null;
+    for (let i = state.list.length - 1; i >= 0; i--) {
+      const entry = state.list[i];
+      if (entry.at < state.navigatedAt) break;
+      if (predicate(entry.response)) return entry.response;
+    }
+    return null;
   }
 
   /**
@@ -420,7 +471,7 @@ export class BasePage {
       await this.page.reload({ waitUntil: 'domcontentloaded' });
       await locator.waitFor({ state: 'visible', timeout });
     } catch (error) {
-      throw new Error(`${description}: not visible${failure ? ` (page request failed: ${failure}; reloaded once)` : ' (no page request failed at transport level)'}. ${String(error).split('\n')[0]} ${await this.describePageStall()}`);
+      throw new Error(`${description}: not visible${failure ? ` (page request failed: ${failure}; reloaded once)` : ' (no page request failed at transport level)'}. ${String(error).split('\n')[0]} ${await this.describePageStall()} ${await this.describeStallCauses()}`.trimEnd());
     } finally {
       this.page.off('requestfailed', onFailed);
     }
@@ -616,7 +667,7 @@ export class BasePage {
       return await fn();
     } catch (error) {
       if (!isPageRegisteredForRecovery(this.page) || !(await isSessionExpiryPage(this.page))) {
-        throw error;
+        throw await this.withStallCauses(error);
       }
       logger.warn(
         'A wrapped call failed while on a signIn/login or Forbidden page — attempting one-time session recovery'
@@ -624,6 +675,42 @@ export class BasePage {
       await tryRecoverSessionForPage(this.page, urlBeforeCall);
       return await fn();
     }
+  }
+
+  // ADR 0030 (docs/BACKEND_CALL_AUDIT.md C8): "The Notes panel should show 2 tabs ... received 0" said nothing about WHY the block was empty. When
+  // an expect or wait failed by timeout AND the page has failed or unanswered `/v1/` calls, their names (method, path, status) are appended to
+  // the message. Nothing is appended for a failure with a healthy page, the assertion itself is never weakened, and the error stays the same object.
+  protected async withStallCauses(error: unknown): Promise<unknown> {
+    try {
+      if (!(error instanceof Error) || !/Timeout \d+ms|expect\(|toHaveCount|toBeVisible|toHaveText/.test(error.message) || /\[page calls:/.test(error.message)) return error;
+      const causes = await this.describeStallCauses();
+      if (causes) error.message += `\n${causes}`;
+    } catch {
+      /* a diagnostic must never replace the real failure */
+    }
+    return error;
+  }
+
+  /** "[page calls: failed reads: GET /v1/x -> 429 (3s ago); unanswered: POST /v1/y sent 14s ago]" or '' when nothing failed or hangs. Failure path only. */
+  protected async describeStallCauses(): Promise<string> {
+    const now = Date.now();
+    const reads = recentFailedReads(this.page, 180000).slice(0, 6).map((r) => `${r.summary} (${Math.round((now - r.at) / 1000)}s ago)`);
+    const write = recentFailedWrite(this.page, 180000);
+    const api = (await this.page.requests()).filter((r) => /^\/v\d+\//.test(new URL(r.url()).pathname));
+    const unanswered = unansweredCalls(this.page, 5000)
+      .slice(0, 6)
+      .map((c) => `${c.label} sent ${Math.round(c.ageMs / 1000)}s ago`);
+    const dropped = api
+      .filter((r) => r.failure() !== null && !/ERR_ABORTED/.test(r.failure()?.errorText ?? ''))
+      .slice(0, 6)
+      .map((r) => `${r.method()} ${new URL(r.url()).pathname} (${r.failure()?.errorText ?? 'failed'})`);
+    const parts = [
+      reads.length ? `failed reads: ${reads.join('; ')}` : '',
+      write ? `last failed write: ${write}` : '',
+      unanswered.length ? `unanswered: ${unanswered.join('; ')}` : '',
+      dropped.length ? `dropped: ${dropped.join('; ')}` : '',
+    ].filter(Boolean);
+    return parts.length ? `[page calls: ${parts.join(' | ')}]` : '';
   }
 
   // WHY a separate combinator from withSessionExpiryRecovery() above, not a
@@ -674,7 +761,13 @@ export class BasePage {
       logger.warn(
         'A wrapped call failed while the app showed its own rate-limit ("Too many requests at once") error page — attempting one-time recovery'
       );
-      await tryRecoverFromRateLimit(this.page);
+      try {
+        await tryRecoverFromRateLimit(this.page);
+      } catch (recoveryError) {
+        // ADR 0030: the bounded refreshes ended with the 429 page still up; the error names the refreshes and the wait
+        ErrorCollector.recordRecoveryEvent({ kind: 'rate-limit-page', outcome: 'failed', detail: 'refreshes used up' });
+        throw recoveryError;
+      }
       // WHY the retry is wrapped only to RECORD the outcome (2026-10-06, load
       // measurement — see ErrorCollector.recordRecoveryEvent): the same fn() is
       // still awaited exactly once, and any error it throws is rethrown
@@ -780,6 +873,170 @@ export class BasePage {
     );
   }
 
+  // WHY (sandbox run #272, notes.spec.ts:82 NT3): the Tasks tab's list call answered in 14.9 s (server wait 5.3 s, body 9.6 s for 376 bytes) and the meetings one in 12.9 s,
+  // while the skeleton wait was a fixed 15 s, so it ended just before the answer. The wait now (1) stretches like the entity GET's bound (adaptiveWait: up to
+  // `capMs` while this worker's recent calls were slow, never into the last 20 s of the test), and (2) when the base wait ends with the skeleton still up AND a
+  // matching API call is still in flight (sent, not finished: `inFlight`), keeps waiting for it up to the same cap. A skeleton with nothing in flight fails
+  // at the base wait, as before; the assertion is the same `toHaveCount(0)` and the failure is the original one.
+  protected async waitForListLoaded(
+    skeleton: Locator,
+    description: string,
+    opts: { baseMs?: number; capMs?: number; inFlight?: RegExp } = {}
+  ): Promise<void> {
+    await this.waitWhileCallsInFlight((timeoutMs) => expect(skeleton, description).toHaveCount(0, { timeout: timeoutMs }), description, opts);
+  }
+
+  /** The calls the Notes panel fills itself from: a stall of one of them (run #273, deals.rbac:565) must extend the panel's waits. */
+  protected static readonly NOTES_PANEL_CALLS = /\/notes\/|\/tenants\/usage/;
+
+  // WHY generalised (sandbox run #273, deals.rbac:565): `GET /v1/notes/relation` (sent 09:00:21.5) and `GET /v1/tenants/usage` (09:00:22.6) were still in flight when the Notes
+  // panel's fixed 15 s wait for its tabs and chips ended, although the 30 s stretch of adaptiveWait did not apply (this worker's recent calls had been fast: it only
+  // reacts to slowness already seen). `run(timeoutMs)` is any web-first wait; it gets the base (adaptive) time first; when that ends and a call matching `inFlight` is
+  // still IN FLIGHT (sent, not finished, not failed: a failed call leaves the set), it gets the rest of the cap, never beyond the test's own clock less its 20 s
+  // reserve. Nothing in flight, or the cap reached: the original failure, the same assertion.
+  protected async waitWhileCallsInFlight(
+    run: (timeoutMs: number) => Promise<unknown>,
+    description: string,
+    opts: { baseMs?: number; capMs?: number; inFlight?: RegExp } = {}
+  ): Promise<void> {
+    const baseMs = opts.baseMs ?? 15000;
+    const capMs = opts.capMs ?? 30000;
+    const inFlight = opts.inFlight ?? /./;
+    const startedAt = Date.now();
+    const first = adaptiveWait(baseMs, capMs);
+    try {
+      await run(first);
+      return;
+    } catch (error) {
+      const ceiling = Math.max(first, Math.min(capMs, testTimeRoomMs()));
+      const left = ceiling - (Date.now() - startedAt);
+      const pending = unansweredCalls(this.page, 0).filter((c) => inFlight.test(c.label));
+      if (left < 1000 || pending.length === 0) throw error;
+      logger.info(`${description}: still waiting after ${Math.round((Date.now() - startedAt) / 1000)}s with ${pending.length} call(s) in flight (${pending.map((c) => c.label).slice(0, 3).join(', ')}) — waiting up to ${Math.round(left / 1000)}s more`);
+      await run(left);
+    }
+  }
+
+  // WHY (sandbox runs #271 and #272, call-logs.spec.ts:156): L68 flips the admin's saved Leads list view to Kanban for a few seconds. A reader whose browser
+  // context loads the list inside that window caches the preference (IndexedDB `kylasStorage` > `user` > `preferredSmartlist`) and shows the board with no
+  // `.rt-table`; the app does not ask the server again on a reload (checked live, 3 looks: no `GET /v1/search-lists/preferred`), so the context stays on the
+  // board for the rest of the test although the server was restored seconds later (#271: `view=kanban` again on the reload 4 minutes later), and the list
+  // wait ran its full 120 s. The reader lock covers one machine only. Now: when the board is up and the table is not, the cached preference is deleted and the
+  // page reloaded on the shared page ladder (counted, per-test budget and time reserve) until the table appears, with NO write to the account (the server
+  // preference is only read again). Still the board after the ladder: a named failure. A list that shows its table is not touched, no reload, no delete.
+  protected async recoverFromCachedBoardView(o: {
+    description: string;
+    table: Locator;
+    board: Locator;
+    cacheKey?: string;
+    cacheStore?: string;
+  }): Promise<void> {
+    const cacheKey = o.cacheKey ?? 'preferredSmartlist';
+    const cacheStore = o.cacheStore ?? 'user';
+    const whichShows = async (boundMs: number): Promise<'table' | 'board' | 'none'> => {
+      const bound = Math.max(1000, boundMs);
+      return Promise.race([
+        o.table.waitFor({ state: 'visible', timeout: bound }).then(() => 'table' as const, () => 'none' as const),
+        o.board.waitFor({ state: 'visible', timeout: bound }).then(() => 'board' as const, () => 'none' as const),
+        this.page.getByText(RATE_LIMIT_PAGE_PATTERN).first().waitFor({ state: 'visible', timeout: bound }).then(() => 'none' as const, () => 'none' as const),
+      ]).then(async (first) => {
+        if (first !== 'none') return first;
+        // the first racer to give up says nothing: look once more at both
+        if (await o.table.isVisible().catch(() => false)) return 'table';
+        if (await o.board.isVisible().catch(() => false)) return 'board';
+        return 'none';
+      });
+    };
+    await this.page.waitForLoadState('domcontentloaded');
+    const first = await whichShows(adaptiveWait(10000, 20000));
+    if (first !== 'board') return;
+    logger.warn(`${o.description} list: the board (Kanban) view is showing instead of the table — clearing the cached list preference and reloading`);
+    const result = await retryTransient<boolean>('page', `recover the ${o.description} list from the cached board view`, 'read', async () => {
+      await this.clearApplicationCache(cacheKey, cacheStore);
+      await this.page.reload({ waitUntil: 'domcontentloaded' });
+      const shown = await whichShows(adaptiveWait(15000, 30000));
+      // 429 here only selects the shared page ladder (3/5/8/12/15/15 s): the saved view on the server may still be the board for a few seconds
+      return { value: shown === 'table', outcome: { status: shown === 'board' ? 429 : 200 } };
+    });
+    if (result.value) {
+      logger.success(`${o.description} list: the table is back after ${result.attempts} reload(s) with the cached list preference cleared`);
+      return;
+    }
+    if (await o.board.isVisible().catch(() => false)) {
+      throw new Error(
+        `The ${o.description} list still shows the board (Kanban) view after ${result.attempts} reload(s) with the cached list preference cleared${describeRepeats(result.attempts, result.waitedMs, result.gaveUp)}: ` +
+          'the account\'s saved list view is Kanban on the server (a test that changes the view, such as L68, has not restored it yet); nothing was written to the account'
+      );
+    }
+  }
+
+  // WHY (sandbox run #272, contacts.spec.ts:244 and contactFieldLimits.rbac.spec.ts:925): the Add Contact form's own reads (`GET /v1/layouts/contact/create`,
+  // `score-rules/fields`, `tenants/usage`) all answered 429, the modal opened EMPTY, and the three bounded attempts did nothing: the old loop re-clicked
+  // only when the modal was not open, so an empty modal was waited on for 3 x 10 s and never rebuilt. Now: attempt 1 clicks only when no modal is open (so
+  // an open, filled form is never touched: its first input is visible and the method returns at once); each later attempt closes the input-less shell
+  // (nothing was typed, so nothing is lost) and clicks Add again. When that still shows no input and a page read answered 429 (not answered 2xx since),
+  // the reopening continues on the shared 429 ladder (3/5/8/12/15/15 s, per-test budget and time reserve, counted as layer "page") and ends in a named
+  // failure. Without 429 evidence it ends exactly as before: the caller's loud expect on the first input.
+  protected async openFormWithRecovery(o: {
+    description: string;
+    firstInput: Locator;
+    isShellOpen: () => Promise<boolean>;
+    clickOpen: () => Promise<void>;
+    closeShell: () => Promise<void>;
+    waitMs?: number;
+  }): Promise<void> {
+    const waitMs = o.waitMs ?? config.timeouts.expect;
+    const inputShown = (): Promise<boolean> =>
+      this.withSessionExpiryRecovery(() => expect(o.firstInput).toBeVisible({ timeout: waitMs })).then(
+        () => true,
+        () => false
+      );
+    const reopen = async (): Promise<void> => {
+      if (await o.isShellOpen().catch(() => false)) {
+        logger.info(`${o.description} form: its first field is not rendered — closing the empty form and opening it again`);
+        await o.closeShell();
+      }
+      await o.clickOpen();
+    };
+    const rateLimited = (): boolean => recentFailedReads(this.page, 180000).some((r) => /-> 429$/.test(r.summary));
+    const maxAttempts = 3;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      if (attempt === 1) {
+        if (!(await o.isShellOpen().catch(() => false))) await o.clickOpen();
+      } else {
+        await reopen();
+      }
+      if (await inputShown()) {
+        logger.success(`${o.description} form opened`);
+        return;
+      }
+      logger.info(`"${o.description}" form did not open (attempt ${attempt}/${maxAttempts})`);
+    }
+    if (rateLimited()) {
+      const result = await retryTransient<boolean>(
+        'page',
+        `open the ${o.description} form`,
+        'read',
+        async () => {
+          await reopen();
+          const shown = await inputShown();
+          return { value: shown, outcome: { status: shown ? 200 : rateLimited() ? 429 : 200 } };
+        }
+      );
+      if (result.value) {
+        logger.success(`${o.description} form opened after ${result.attempts} reopening(s) on the 429 ladder`);
+        return;
+      }
+      if (result.gaveUp) {
+        throw new Error(
+          `The ${o.description} form never rendered its first field: a page read answered 429 and reopening the form${describeRepeats(result.attempts, result.waitedMs, result.gaveUp)} did not help ${await this.describeStallCauses()}`.trim()
+        );
+      }
+    }
+    await this.withSessionExpiryRecovery(() => expect(o.firstInput).toBeVisible({ timeout: waitMs }));
+    logger.success(`${o.description} form opened`);
+  }
+
   /**
    * Waits for `locator` to be visible for up to `timeout` (default: the navigation timeout, as the plain waitFor it
    * replaces), but gives up early with the real reason when the control can never appear: the page shows the rate-limit
@@ -788,16 +1045,46 @@ export class BasePage {
    * TimeoutError the plain waitFor threw, so nothing that passes today changes.
    */
   protected async waitForRendered(locator: Locator, description: string, timeout = config.timeouts.navigation): Promise<void> {
+    const state = { onSignInAtStart: false, returnedTo: '' };
+    try {
+      await this.waitForRenderedInner(locator, description, timeout, state);
+    } catch (error) {
+      // WHY named (run #273, deals.rbac:212): the failure used to blame "a read the page makes failed (400)" while the page was on /signIn
+      if (state.onSignInAtStart && error instanceof Error && !/was already on the sign-in page/.test(error.message)) {
+        error.message += `\n[the page was already on the sign-in page when this wait started; the session was recovered and the page returned to ${state.returnedTo}, where the control is not there]`;
+      }
+      throw error;
+    }
+  }
+
+  private async waitForRenderedInner(
+    locator: Locator,
+    description: string,
+    timeout: number,
+    state: { onSignInAtStart: boolean; returnedTo: string }
+  ): Promise<void> {
     const SLICE_MS = 5000;
     const FAILED_READ_GRACE_MS = 15000;
     const startedAt = Date.now();
     // ADR 0016 (session-expiry batch): a sign-out (the app navigating to /signIn, or a 401 on an API read: the same signal armResponseWaitWithRecovery uses) ends the wait at once and runs the
     // existing session recovery, instead of the locator waiting out its slices on the sign-in page. One recovery per
     // call; a second sign-out in the same wait is reported by name.
-    const urlBeforeWait = this.page.url();
+    let urlBeforeWait = this.page.url();
+    let recovered = false;
+    // Run #273, deals.rbac:212: the app signed the user out ~100 ms BEFORE this wait started (a 400 001002), so the sign-out signal could not be armed (the page was
+    // already on /signIn) and the wait sat on the sign-in page for 16 s. A page that is already there is recovered at once, then the wait goes on.
+    if (isPageRegisteredForRecovery(this.page) && isSignInUrl(urlBeforeWait)) {
+      const returnTo = this.lastUsableUrl() ?? `${config.appUrl.replace(/\/+$/, '')}/sales/home`;
+      logger.warn(`${description}: the page was already on the sign-in page (${urlBeforeWait}) when this wait started — recovering the session now and returning to ${returnTo}`);
+      state.onSignInAtStart = true;
+      state.returnedTo = returnTo;
+      await tryRecoverSessionForPage(this.page, returnTo);
+      recovered = true;
+      urlBeforeWait = this.page.url();
+    }
     const recoverable = isPageRegisteredForRecovery(this.page) && !isSignInUrl(urlBeforeWait);
     let signOut = recoverable ? armSessionExpirySignal(this.page) : null;
-    let recovered = false;
+    let rateLimitRecovered = false;
     try {
       for (;;) {
         const left = timeout - (Date.now() - startedAt);
@@ -828,7 +1115,19 @@ export class BasePage {
           // inside one widget is NOT a reason to give up on a control that lives elsewhere, so it is only named when the
           // wait has run out (below).
           if (await this.isAppWideErrorScreen()) throw await this.explainAppErrorPage(description, error);
-          if (await isRateLimitedPage(this.page).catch(() => false)) throw await this.explainAppErrorPage(description, error);
+          if (await isRateLimitedPage(this.page).catch(() => false)) {
+            // ADR 0030: bounded refreshes (once per wait) instead of failing at once. The control is waited for again afterwards; when it does not
+            // come back (a refresh drops a modal that was open) the failure says so and names the refreshes, never "not rendered" alone.
+            if (rateLimitRecovered) throw await this.explainAppErrorPage(description, error);
+            rateLimitRecovered = true;
+            try {
+              await this.recoverRateLimitPageBounded();
+            } catch (recoveryError) {
+              throw new Error(`${description}: ${String(recoveryError instanceof Error ? recoveryError.message : recoveryError).split('\n')[0]}`);
+            }
+            logger.warn(`${description}: the 429 page cleared after refreshing — waiting for the control again`);
+            continue;
+          }
           // The plan-limit modal cannot go away by waiting: named at once (any other overlay only once the wait has run out, below).
           const planModal = await this.overlayError(description, error, true);
           if (planModal) throw planModal;
@@ -840,7 +1139,10 @@ export class BasePage {
                 `${description}: not rendered within ${Math.round((Date.now() - startedAt) / 1000)} s; the page also shows a "Something is broken" message in a widget, which may be the cause. Original: ${error.message.split('\n')[0]}`
               );
             }
-            throw new Error(`${description}: not rendered within ${Math.round((Date.now() - startedAt) / 1000)} s. Original: ${error.message.split('\n')[0]}`);
+            const stall = await this.describeStallCauses();
+            throw new Error(
+              `${description}: not rendered within ${Math.round((Date.now() - startedAt) / 1000)} s${rateLimitRecovered ? ' (the app\'s 429 page was cleared by a refresh earlier in this wait, which may have dropped the state the control needs)' : ''}. Original: ${error.message.split('\n')[0]}${stall ? ` ${stall}` : ''}`
+            );
           }
           const failedRead = recentFailedRead(this.page, Date.now() - startedAt + FAILED_READ_GRACE_MS);
           if (failedRead && Date.now() - Math.max(failedRead.at, startedAt) >= FAILED_READ_GRACE_MS) {
@@ -862,6 +1164,17 @@ export class BasePage {
     return this.page.locator('.app-error, .something-is-broken').first().isVisible().catch(() => false);
   }
 
+  /** ADR 0030: the bounded refreshes of the 429 page (authManager.tryRecoverFromRateLimit); records the outcome for the report. Throws, naming the refreshes, when the page stays. */
+  protected async recoverRateLimitPageBounded(): Promise<void> {
+    try {
+      await tryRecoverFromRateLimit(this.page);
+      ErrorCollector.recordRecoveryEvent({ kind: 'rate-limit-page', outcome: 'recovered' });
+    } catch (error) {
+      ErrorCollector.recordRecoveryEvent({ kind: 'rate-limit-page', outcome: 'failed', detail: 'refreshes used up' });
+      throw error;
+    }
+  }
+
   /**
    * One reload, only when the page is the app's own 429 rate-limit page (ADR 0014); true if it reloaded. The "Something
    * is broken" error screen and every other state are NOT recovered here: they fail fast and name the cause
@@ -869,7 +1182,7 @@ export class BasePage {
    */
   protected async recoverIfRateLimitPage(): Promise<boolean> {
     if (!(await isRateLimitedPage(this.page).catch(() => false))) return false;
-    await tryRecoverFromRateLimit(this.page);
+    await this.recoverRateLimitPageBounded();
     return true;
   }
 
@@ -1184,27 +1497,53 @@ export class BasePage {
   // Caller must ensure the options are already visible. `maxOptions` caps the
   // random range (for the existing `Math.min(count, 5)` call sites); `force`
   // passes through to the click. Returns the selected option's trimmed text.
+  // WHY `reopen` (sandbox run #272, call-logs.spec.ts:756): the menu was re-rendered shut by slow answers while attempt 1 waited for its option,
+  // and every re-roll then waited 15 s for an option of a CLOSED menu (3 x 15 s, then "failed to select any of 5 options"). With `reopen` each attempt
+  // first asks whether the menu is open (`isOpen`) and opens it (`open`) only when it is not, so an open menu is never toggled shut; the options are
+  // then counted again for that attempt. Without `reopen` nothing changes. `actionTimeoutMs` bounds the read and the click (15000 by default).
   protected async selectRandomOptionWithRetry(
     options: Locator,
     description: string,
-    opts: { maxOptions?: number; force?: boolean } = {}
+    opts: {
+      maxOptions?: number;
+      force?: boolean;
+      reopen?: { isOpen: () => Promise<boolean>; open: () => Promise<void> };
+      actionTimeoutMs?: number;
+    } = {}
   ): Promise<string> {
+    const actionTimeout = opts.actionTimeoutMs ?? 15000;
     const total = await options.count();
     if (total === 0) {
       throw new Error(`${description}: no options available to select`);
     }
-    const range = opts.maxOptions ? Math.min(total, opts.maxOptions) : total;
+    let range = opts.maxOptions ? Math.min(total, opts.maxOptions) : total;
     let selectedText = 'unknown';
     let selectedIndex = -1;
     let done = false;
     let lastError: unknown;
     for (let attempt = 1; attempt <= 3 && !done; attempt++) {
+      if (opts.reopen) {
+        try {
+          if (!(await opts.reopen.isOpen())) {
+            logger.info(`${description}: the menu is closed (attempt ${attempt}/3) — opening it again`);
+            await opts.reopen.open();
+            await options.first().waitFor({ state: 'visible', timeout: Math.min(actionTimeout, 5000) });
+          }
+          const now = await options.count();
+          if (now === 0) throw new Error('the menu shows no options after it was opened');
+          range = opts.maxOptions ? Math.min(now, opts.maxOptions) : now;
+        } catch (error) {
+          lastError = error;
+          logger.info(`${description}: could not get the menu open (attempt ${attempt}/3): ${String(error)}`);
+          continue;
+        }
+      }
       const idx = Math.floor(Math.random() * range);
       const option = options.nth(idx);
       logger.info(`${description}: attempting index ${idx} of ${total} (attempt ${attempt}/3)`);
       try {
-        selectedText = (await option.textContent({ timeout: 15000 }))?.trim() ?? 'unknown';
-        await option.click({ timeout: 15000, force: opts.force ?? false });
+        selectedText = (await option.textContent({ timeout: actionTimeout }))?.trim() ?? 'unknown';
+        await option.click({ timeout: actionTimeout, force: opts.force ?? false });
         selectedIndex = idx;
         done = true;
       } catch (error) {
@@ -1280,31 +1619,57 @@ export class BasePage {
   // ~3 × wait, no infinite retry). A non-transient failure (zero real results, or
   // an HTTP 4xx/5xx where the server responded) is NOT retried — it falls straight
   // through to a loud throw.
+  // ADR 0014 exception (2026-12-10, sandbox run #273, deals.rbac:593): the lookup GET behind the Company search answered HTTP 400 {"code":"000000","message":"Connection
+  // prematurely closed BEFORE response"} after 11.55 s (`GET /v1/companies/lookup?q=name:DLR... Company`, sent 09:00:26.737, 27.5 s after the company was created), the
+  // options never came, and the failure said "no transient network error was seen". That one exact answer to a lookup GET is now repeated on the shared policy
+  // (transientPolicy.isPrematureCloseOutcome: exact code and message, lookup GET only; counted as a transient; the same ladder and budgets): the search is re-typed.
+  // Any other 400 still falls through to the loud failure at once.
   protected async fillSearchAndWaitForOptions(
     searchInput: Locator,
     options: Locator,
     searchTerm: string,
     description: string
   ): Promise<void> {
+    const outcome = await retryTransient<{ ok: boolean; error: string; premature: string | null }>(
+      'page',
+      `${description}: live search`,
+      'lookup',
+      async () => {
+        const r = await this.searchOnceForOptions(searchInput, options, searchTerm, description);
+        return {
+          value: r,
+          outcome: r.premature
+            ? { status: 400, body: JSON.stringify({ code: PREMATURE_CLOSE_CODE, message: PREMATURE_CLOSE_MESSAGE }) }
+            : { status: r.ok ? 200 : 204 },
+        };
+      },
+      // the duration of a whole search (typing, waiting for options) is not an API call's: it must not feed the latency window nor count as a slow call
+      { latency: () => undefined, observe: (event) => (event.type === 'slow' ? undefined : observePressure(event)) }
+    );
+    const r = outcome.value;
+    if (r.ok) return;
+    throw new Error(
+      r.premature
+        ? `${description}: live search for "${searchTerm}" kept answering ${r.premature}${describeRepeats(outcome.attempts, outcome.waitedMs, outcome.gaveUp)}`
+        : r.error
+    );
+  }
+
+  /** One pass of the live search (the former body of fillSearchAndWaitForOptions): the network-error re-triggers inside it are unchanged. */
+  private async searchOnceForOptions(
+    searchInput: Locator,
+    options: Locator,
+    searchTerm: string,
+    description: string
+  ): Promise<{ ok: boolean; error: string; premature: string | null }> {
     const maxAttempts = 3;
-    // WHY 1500ms: sized to the observed blip duration, not a guess — the run's
-    // DNS errors resolved within a couple of seconds; 1.5s lets a brief blip
-    // clear before re-searching without materially slowing the genuine-outage
-    // give-up path. Only ever paid when a transient error was actually seen.
     const transientRetryWaitMs = 1500;
     let lastTransient: string | null = null;
-    // WHY counted, not printed as `maxAttempts` (sandbox run 40821683680,
-    // leads.spec:543): a failure with no transient network error breaks out
-    // after the FIRST attempt, but the message said "after 3 attempt(s)" —
-    // wrongly implying the search had been re-triggered twice.
     let attemptsMade = 0;
+    let premature: string | null = null;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       attemptsMade = attempt;
-      // Scoped listener armed BEFORE triggering the search so the failure event
-      // can't be missed; records the transient error text synchronously, then is
-      // removed in `finally`. Matches only backend API requests (/v1.. /v9..) so
-      // a transient failure on an unrelated static asset doesn't trigger a retry.
       let transientErr: string | null = null;
       const onRequestFailed = (req: import('@playwright/test').Request): void => {
         const err = req.failure()?.errorText ?? '';
@@ -1312,7 +1677,33 @@ export class BasePage {
           transientErr = err;
         }
       };
+      // the exact premature-close 400 on a lookup GET (see the ADR 0014 exception above); the body is read as the answer arrives
+      const bodyReads: Array<Promise<void>> = [];
+      let resolvePremature: () => void = () => undefined;
+      const prematureSeen = new Promise<void>((resolve) => {
+        resolvePremature = resolve;
+      });
+      const onResponse = (res: Response): void => {
+        try {
+          const path = new URL(res.url()).pathname;
+          if (res.status() !== 400 || !isLookupGet(res.request().method(), path)) return;
+          bodyReads.push(
+            res
+              .text()
+              .then((text) => {
+                if (isPrematureCloseOutcome({ status: 400, body: text })) {
+                  premature = `HTTP 400 ${PREMATURE_CLOSE_CODE} "${PREMATURE_CLOSE_MESSAGE}" on GET ${path}`;
+                  resolvePremature();
+                }
+              })
+              .catch(() => undefined)
+          );
+        } catch {
+          /* not a parsable API response */
+        }
+      };
       this.page.on('requestfailed', onRequestFailed);
+      this.page.on('response', onResponse);
 
       let optionsAppeared = false;
       try {
@@ -1323,18 +1714,37 @@ export class BasePage {
             timeout: config.timeouts.expect,
           });
         }
+        premature = null;
         await searchInput.fill(searchTerm);
-        optionsAppeared = await options
-          .first()
-          .waitFor({ state: 'visible', timeout: config.timeouts.expect })
-          .then(() => true)
-          .catch(() => false);
+        // the options, or the premature-close answer (nothing more will come for this search: no point in waiting out the rest of the time)
+        optionsAppeared = await Promise.race([
+          options
+            .first()
+            .waitFor({ state: 'visible', timeout: config.timeouts.expect })
+            .then(() => true)
+            .catch(() => false),
+          prematureSeen.then(() => false),
+        ]);
+        if (!optionsAppeared && !premature) {
+          // a lookup still in flight when the options wait ended (the 400 of run #273 came after 11.55 s) is waited for, up to 20 s and the test clock, so its answer is known
+          const room = Math.max(0, Math.min(20000, testTimeRoomMs()));
+          await expect
+            .poll(() => unansweredCalls(this.page, 0).filter((c) => /\/lookup/.test(c.label)).length, { timeout: room || 1 })
+            .toBe(0)
+            .catch(() => undefined);
+          await Promise.all(bodyReads);
+          optionsAppeared = await options.first().isVisible().catch(() => false);
+        }
       } finally {
         this.page.off('requestfailed', onRequestFailed);
+        this.page.off('response', onResponse);
       }
 
       if (optionsAppeared) {
-        return;
+        return { ok: true, error: '', premature: null };
+      }
+      if (premature) {
+        return { ok: false, error: '', premature };
       }
 
       lastTransient = transientErr;
@@ -1342,23 +1752,22 @@ export class BasePage {
         logger.warn(
           `${description}: live search hit a transient network error (${lastTransient}) and options never loaded — waiting ${transientRetryWaitMs}ms and re-triggering search (attempt ${attempt}/${maxAttempts})`
         );
-        await this.page.waitForTimeout(transientRetryWaitMs);
+        await retryClock.wait(transientRetryWaitMs, `${description}: pause before re-triggering the live search`);
         continue;
       }
 
-      // No transient error seen (a real, non-transient failure — genuinely zero
-      // results, or a server 4xx/5xx), or retries exhausted on a persistent
-      // outage. Stop and fail loudly + fast, never hang chasing an unreachable
-      // network.
+      // No transient error seen (a real, non-transient failure — genuinely zero results, or a server 4xx/5xx), or retries exhausted on a persistent
+      // outage. Stop and fail loudly + fast, never hang chasing an unreachable network.
       break;
     }
 
-    throw new Error(
-      `${description}: live search for "${searchTerm}" returned no options after ${attemptsMade} attempt(s)` +
-        (lastTransient
-          ? ` — last transient network error: ${lastTransient}`
-          : ' — no transient network error was seen, so the search was not re-triggered')
-    );
+    return {
+      ok: false,
+      premature: null,
+      error:
+        `${description}: live search for "${searchTerm}" returned no options after ${attemptsMade} attempt(s)` +
+        (lastTransient ? ` — last transient network error: ${lastTransient}` : ' — no transient network error was seen, so the search was not re-triggered'),
+    };
   }
 
   // ─── Wait Helpers ─────────────────────────────────────────
@@ -1459,9 +1868,15 @@ export class BasePage {
     await this.waitForUrl(urlPattern, 20000);
     await this.page.waitForLoadState('domcontentloaded');
 
-    const attempt = (): Promise<Response> =>
-      this.armResponseWaitWithRecovery(responsePredicate, `${description} GET response`, 15000);
-
+    // WHY looked up first (run #273, deals.rbac:1107): the GET may already have been answered between the navigation and this wait being armed
+    const attempt = async (): Promise<Response> => {
+      const early = this.responseSinceNavigation(responsePredicate);
+      if (early) {
+        logger.debug(`${description}: the entity GET had already been answered since the navigation — not waiting for it again`);
+        return early;
+      }
+      return this.armResponseWaitWithRecovery(responsePredicate, `${description} GET response`, adaptiveTimeout(15000, 30000));
+    };
     try {
       return await attempt();
     } catch (error) {
@@ -1585,7 +2000,7 @@ export class BasePage {
     // current and future caller of this shared method (Deals/Companies/
     // Contacts/Leads/Tasks/Quotations/Products & Services) that might have
     // the same gap without anyone having hit it yet.
-    const testInfo = test.info();
+    const testTimeoutMs = BasePage.currentTestTimeoutMs();
     // WHY 0.85, the same fraction fixtures/index.ts's own deadline-aware fix
     // uses (SETUP_DEADLINE_FRACTION) — leaves real headroom for whatever the
     // calling test does AFTER this method returns, not 100% of the test's
@@ -1614,7 +2029,7 @@ export class BasePage {
     // deliberately opts into no timeout (`test.setTimeout(0)`) must get this
     // method's original, un-capped behavior, not an artificial 0ms deadline
     // that would make every wait below fail instantly.
-    const deadline = testInfo.timeout > 0 ? Date.now() + testInfo.timeout * DEADLINE_FRACTION : Infinity;
+    const deadline = testTimeoutMs > 0 ? Date.now() + testTimeoutMs * DEADLINE_FRACTION : Infinity;
     // WHY Math.max(..., a real floor), mirroring fixtures/index.ts's
     // identical guard: Playwright's own `timeout` option treats `0` as
     // "wait forever," the opposite of what a near-zero remaining budget
@@ -1690,7 +2105,13 @@ export class BasePage {
       logger.warn(
         `${description} list showed the app's rate-limit page ("Too many requests at once") — recovering now instead of waiting out the navigation timeout`
       );
-      await tryRecoverFromRateLimit(this.page);
+      await this.recoverRateLimitPageBounded();
+    }
+    // Run #274: a list page the app never rendered anything on (no list response, no table, nothing pending) used to be waited on
+    // three times in a row (this race, the table assertion, the reload retry: 3 x 120 s = 372 s per test), so two shards hit the
+    // 3 h limit. After one FULL wait on exactly that signature the test fails by name; every other state keeps the recovery below.
+    if (winner.timedOut && firstSignal === 'settled' && Date.now() - raceStartedAt >= config.timeouts.navigation * BLANK_PAGE_MIN_WAIT_FRACTION) {
+      await this.failIfAppRenderedNothing(description, tableLocator, Date.now() - raceStartedAt);
     }
 
     // WHY also wrapped in withRateLimitRecovery() (2026-09-29 — real CI
@@ -1748,6 +2169,60 @@ export class BasePage {
     }
   }
 
+  /** The running test's own timeout; 0 (= no deadline constraint, as Playwright reads 0) when no test is running (offline proofs). */
+  private static currentTestTimeoutMs(): number {
+    try {
+      return test.info().timeout;
+    } catch {
+      return 0;
+    }
+  }
+
+  /**
+   * True only for the "app rendered nothing" signature (run #274): the page finished loading, shows no list table, no skeleton and no
+   * "Loading" splash, nothing on /v1/ is unanswered, no /v1/ call was answered 429 or 5xx, no /v1/ call failed except by being aborted
+   * (our own navigation), and the page is not the sign-in page, the Forbidden page, the 429 page or the error-boundary page. Anything
+   * else (a slow answer still coming, a transport failure a reload may fix, any page that has its own recovery) is NOT this signature.
+   * Read-only; any read that fails answers false, so an unreadable page keeps the existing recovery.
+   */
+  protected async readAppRenderedNothing(tableLocator: Locator): Promise<{ blank: boolean; why: string }> {
+    const not = (why: string): { blank: boolean; why: string } => ({ blank: false, why });
+    try {
+      if (isSignInUrl(this.page.url())) return not('sign-in page');
+      if (await isSessionExpiryPage(this.page)) return not('Forbidden page');
+      if (await isRateLimitedPage(this.page)) return not('429 page');
+      if (await isAppErrorBoundaryPage(this.page)) return not('error-boundary page');
+      const state = await this.page.evaluate(() => ({
+        ready: document.readyState,
+        skeletons: document.querySelectorAll('.react-loading-skeleton').length,
+        splash: /^\s*Loading/i.test(document.body?.innerText ?? ''),
+      }));
+      if (state.ready !== 'complete') return not(`readyState ${state.ready}`);
+      if (state.skeletons > 0 || state.splash) return not('still shows a loading state');
+      if ((await tableLocator.count()) > 0) return not('the table is there');
+      const api = (await this.page.requests()).filter((r) => /^\/v1\//.test(new URL(r.url()).pathname));
+      if (api.some((r) => r.existingResponse() === null && r.failure() === null)) return not('a /v1/ call is still unanswered');
+      if (api.some((r) => r.failure() !== null && !/ERR_ABORTED/.test(r.failure()?.errorText ?? ''))) return not('a /v1/ call failed at transport level');
+      if (api.some((r) => (r.existingResponse()?.status() ?? 0) === 429 || (r.existingResponse()?.status() ?? 0) >= 500)) return not('a /v1/ call was answered 429 or 5xx');
+      return { blank: true, why: 'blank' };
+    } catch (error) {
+      return not(`page not readable (${String(error).slice(0, 80)})`);
+    }
+  }
+
+  // Throws (never returns normally) when the page matches the signature; returns for every other state. It never skips, never passes and
+  // never changes what an assertion expects: the failure is the test's own, named, with the page state. Counted as an environment event.
+  private async failIfAppRenderedNothing(description: string, tableLocator: Locator, waitedMs: number): Promise<void> {
+    const verdict = await this.readAppRenderedNothing(tableLocator);
+    if (!verdict.blank) return;
+    const stall = await this.describePageStall();
+    ErrorCollector.recordRecoveryEvent({ kind: 'blank-app-page', outcome: 'failed', layer: 'page', detail: `${description} list: ${new URL(this.page.url()).pathname}` });
+    throw new Error(
+      `${description} list: the app rendered nothing for ${waitedMs}ms — no list response, no table, no loading state, nothing pending, and no 429, Forbidden or sign-in page. ` +
+        `This is the signature of an application or environment breakage (run #274), not a slow page, so the table wait and the reload retry were not repeated. ${stall}`
+    );
+  }
+
   // ─── Notes Panel Helpers (generic — the Notes card is a shared component) ──
 
   // QA 2026-12-07 (the notes redesign): a parent's Notes card (company, contact, lead, deal) is now a tab group
@@ -1776,20 +2251,29 @@ export class BasePage {
     // skeleton rows remain. Selecting the tab is idempotent: it is clicked only when it is not already pressed.
     const waitForSettled = (): Promise<void> =>
       this.withSessionExpiryRecovery(async () => {
-        await expect(tabs, `Notes panel should show its tabs (own tab "${ownTab}")`).toBeVisible({ timeout: 15000 });
-        await expect(card.locator('.notes-chip:disabled'), 'Notes panel tabs should be enabled (the panel has finished loading)').toHaveCount(0, {
-          timeout: 15000,
-        });
+        // NT3 (run #272): the panel's own calls took 13-15 s on a loaded backend, so these waits stretch like the skeleton wait below
+        await this.waitWhileCallsInFlight(
+          (timeoutMs) => expect(tabs, `Notes panel should show its tabs (own tab "${ownTab}")`).toBeVisible({ timeout: timeoutMs }),
+          `Notes panel should show its tabs (own tab "${ownTab}")`,
+          { inFlight: BasePage.NOTES_PANEL_CALLS }
+        );
+        await this.waitWhileCallsInFlight(
+          (timeoutMs) =>
+            expect(card.locator('.notes-chip:disabled'), 'Notes panel tabs should be enabled (the panel has finished loading)').toHaveCount(0, { timeout: timeoutMs }),
+          'Notes panel tabs should be enabled (the panel has finished loading)',
+          { inFlight: BasePage.NOTES_PANEL_CALLS }
+        );
         if ((await ownTabButton.getAttribute('aria-pressed', { timeout: config.timeouts.expect })) !== 'true') {
           await ownTabButton.click({ timeout: config.timeouts.expect });
         }
         await expect(ownTabButton, `The Notes tab "${ownTab}" should be the selected one`).toHaveAttribute('aria-pressed', 'true', {
           timeout: config.timeouts.expect,
         });
-        await expect(
+        await this.waitForListLoaded(
           card.locator('.note-skeleton__item'),
-          'Notes panel should finish loading (no skeleton placeholder rows) before its note count is read'
-        ).toHaveCount(0, { timeout: 15000 });
+          'Notes panel should finish loading (no skeleton placeholder rows) before its note count is read',
+          { inFlight: BasePage.NOTES_PANEL_CALLS }
+        );
       });
     // Deletes the first listed note through the row's own trash button and its inline "Delete this note?" prompt.
     const deleteFirstNote = async (): Promise<void> => {
@@ -1886,18 +2370,37 @@ export class BasePage {
     logger.success(`${description} menu matches`);
   }
 
+  // WHY (sandbox 6f13e59, Leads bulk bar): the bar read "Email, Update, Whatsapp, Export, Delete" for 10 s on both attempts, which is exactly the
+  // Deals bar. When a bar or menu assertion fails, the first question is which page it was read on, so the failure names the path and the
+  // heading(s). Reading them changes no behaviour: no wait, no retry, no recovery.
+  protected async describeCurrentPage(): Promise<{ path: string; heading: string }> {
+    const path = new URL(this.page.url()).pathname;
+    const heading = await this.page
+      .locator('h1')
+      .allInnerTexts()
+      .then((texts) => texts.map((text) => text.trim()).filter((text) => text && text !== 'Kylas').join(' | '))
+      .catch(() => 'heading not readable');
+    return { path, heading };
+  }
+
   async assertBulkBarExact(bar: Locator, expected: string[], description: string): Promise<void> {
     logger.info(`Asserting ${description} equals: ${expected.join(', ')}`);
-    // WHY visible first: a bar that is absent or hidden reads as no buttons, which would satisfy an empty expectation
-    await this.withSessionExpiryRecovery(() => expect(bar, `${description}: the bar`).toBeVisible({ timeout: config.timeouts.expect }));
-    await this.withSessionExpiryRecovery(() =>
-      expect
-        .poll(async () => (await bar.locator('button').allInnerTexts()).map((text) => text.trim()), {
-          timeout: config.timeouts.expect,
-          message: description,
-        })
-        .toEqual(expected)
-    );
+    try {
+      // WHY visible first: a bar that is absent or hidden reads as no buttons, which would satisfy an empty expectation
+      await this.withSessionExpiryRecovery(() => expect(bar, `${description}: the bar`).toBeVisible({ timeout: config.timeouts.expect }));
+      await this.withSessionExpiryRecovery(() =>
+        expect
+          .poll(async () => (await bar.locator('button').allInnerTexts()).map((text) => text.trim()), {
+            timeout: config.timeouts.expect,
+            message: description,
+          })
+          .toEqual(expected)
+      );
+    } catch (error) {
+      const original = error instanceof Error ? error : new Error(String(error));
+      const where = await this.describeCurrentPage().catch(() => ({ path: 'unknown', heading: 'unknown' }));
+      throw new Error(`${original.message}\n  ${description} were read on ${where.path}, heading "${where.heading}"`, { cause: original });
+    }
   }
 
   // WHY a click at the checkbox's own position (staging 2026-12-08, Tasks and Companies): the visible box is a 15 x 15 pseudo-element at the
@@ -2589,7 +3092,7 @@ export class BasePage {
   // needs to distinguish "already absent" (key-not-found — arguably fine,
   // idempotent) from a genuine failure (db/store missing, or a thrown
   // exception) rather than a single opaque success/failure boolean.
-  async clearApplicationCache(layoutCacheKey: string): Promise<
+  async clearApplicationCache(layoutCacheKey: string, storeName = 'layoutCache'): Promise<
     | { ok: true }
     | {
         ok: false;
@@ -2604,9 +3107,9 @@ export class BasePage {
           reason: 'db-not-found' | 'store-not-found' | 'key-not-found' | 'exception';
           message?: string;
         };
-    const result: Result = await this.page.evaluate(async (key): Promise<Result> => {
+    const result: Result = await this.page.evaluate(async ({ key, store }): Promise<Result> => {
       const DB_NAME = 'kylasStorage';
-      const STORE_NAME = 'layoutCache';
+      const STORE_NAME = store;
       try {
         const dbs = (await indexedDB.databases?.()) ?? [];
         if (!dbs.some((d) => d.name === DB_NAME)) {
@@ -2642,7 +3145,7 @@ export class BasePage {
       } catch (e) {
         return { ok: false, reason: 'exception', message: String(e) };
       }
-    }, layoutCacheKey);
+    }, { key: layoutCacheKey, store: storeName });
 
     // WHY 'key-not-found' logs at info, not warn (real, confirmed live noise
     // — 2026-09-22): this method's own WHY comment above already establishes
@@ -2657,14 +3160,14 @@ export class BasePage {
     // effectively every run rather than only on a real problem. Every other
     // reason is still a genuine, unexpected condition and stays at warn.
     if (result.ok) {
-      logger.success(`clearApplicationCache: cleared layoutCache key "${layoutCacheKey}"`);
+      logger.success(`clearApplicationCache: cleared ${storeName} key "${layoutCacheKey}"`);
     } else if (result.reason === 'key-not-found') {
       logger.info(
-        `clearApplicationCache: layoutCache key "${layoutCacheKey}" was already absent — nothing to clear`
+        `clearApplicationCache: ${storeName} key "${layoutCacheKey}" was already absent — nothing to clear`
       );
     } else {
       logger.warn(
-        `clearApplicationCache: failed to clear layoutCache key "${layoutCacheKey}" (${result.reason}` +
+        `clearApplicationCache: failed to clear ${storeName} key "${layoutCacheKey}" (${result.reason}` +
           `${result.message ? ` — ${result.message}` : ''})`
       );
     }

@@ -40,9 +40,17 @@ export async function waitForRecordSearchable(options: RecordSearchableOptions):
       .poll(
         async () => {
           try {
-            return await search();
+            const ids = await search();
+            thrown = undefined; // an answer arrived: an earlier transient one no longer describes the poll
+            return ids;
           } catch (error) {
             thrown = { error };
+            // ADR 0030: a 429 or 5xx (the client already repeated it within its own budget) is an answer about the environment, not about the
+            // index: poll on. If it is still the last thing the poll saw when the limit runs out, the failure below names it (never KI-43).
+            if (/\bHTTP (429|5\d\d)\b/.test(error instanceof Error ? error.message : String(error))) {
+              logger.warn(`${entity} ${id}: the search in ${request} answered a transient error, polling on: ${String(error instanceof Error ? error.message : error).split('\n')[0].slice(0, 160)}`);
+              return [];
+            }
             throw error;
           }
         },

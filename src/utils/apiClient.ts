@@ -12,11 +12,25 @@
 import { APIRequestContext, Page, request as playwrightRequest } from '@playwright/test';
 import { buildApiUrl } from '../../config/config';
 import { logger } from './logger';
+import { apiGate, retryTransient } from './pressure';
+import { describeRepeats, kindOf, looksLikeTransportError } from './transientPolicy';
 
 export interface ApiResult<T = Record<string, unknown>> {
   status: number;
   ok: boolean;
   body: T;
+  /** Set only when the shared retry policy (transientPolicy.ts) ran more than one attempt, or gave up on a transient answer. */
+  attempts?: number;
+  waitedMs?: number;
+  gaveUp?: string;
+}
+
+export interface SendOptions {
+  /**
+   * A create's check (ADR 0017): true = nothing was written, false = it was written, null = cannot tell. Without it a POST that is
+   * not a search is never repeated; with it the policy repeats a transient answer only when the check allows.
+   */
+  notWritten?: () => Promise<boolean | null>;
 }
 
 export type ApiJsonRule = Record<string, unknown>;
@@ -66,23 +80,67 @@ export abstract class ApiClient {
     return buildApiUrl(path);
   }
 
+  // ADR 0030: the shared retry policy (transientPolicy.ts) is on for every client. ShortcutsApi switches it off because it has its
+  // own, longer 429 budget (ADR 0024) and the two must not stack.
+  protected readonly transientPolicyEnabled: boolean = true;
+
   // WHY no default Content-Type header: an object passed as `data` is sent as JSON with the right header
   // automatically, and a `multipart` body (call logs) needs its own boundary header, which a fixed
   // application/json header would break.
+  //
+  // WHY the policy (ADR 0030, docs/BACKEND_CALL_AUDIT.md A1): before it this method returned every 429 and 5xx untouched, so one
+  // rate-limited `getSmartLists`, `findRules` or `PUT /v1/meetings/{id}` failed a test that passed on the rerun. Now a read (GET, or
+  // a POST to a search path) and an idempotent write (PUT, DELETE) are repeated on a transport error, 429 and 500/502/503/504 with
+  // backoff, jitter and Retry-After, inside per-call, per-test and per-run budgets; any other 4xx is returned at once. Any other
+  // POST (a create) is NEVER repeated unless the caller passes `notWritten` (ADR 0017). The LAST answer is returned as it is; when
+  // repeats happened the result says how many and sendOrThrow puts it in the error text.
   protected async send<T>(
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+    path: string,
+    data?: unknown,
+    multipart?: Record<string, string>,
+    options: SendOptions = {}
+  ): Promise<ApiResult<T>> {
+    if (!this.transientPolicyEnabled) return this.sendOnceWithTransportRepeat<T>(method, path, data, multipart);
+    const url = this.resolveUrl(path);
+    const label = `${method} ${path.split('?')[0]}`;
+    const { value, attempts, waitedMs, gaveUp } = await retryTransient<ApiResult<T>>(
+      'api',
+      label,
+      kindOf(method, path),
+      async () => {
+        let response;
+        try {
+          response = await apiGate.run(() => this.context.fetch(url, multipart ? { method, multipart } : { method, data }));
+        } catch (error) {
+          throw new Error(redactTokens(String(error)));
+        }
+        const text = await response.text();
+        let body: unknown = text;
+        try {
+          body = text ? JSON.parse(text) : {};
+        } catch {
+          /* non-JSON body is kept as text */
+        }
+        const status = response.status();
+        return {
+          value: { status, ok: response.ok(), body: body as T },
+          outcome: { status, retryAfter: response.headers()['retry-after'], body: text },
+        };
+      },
+      { notWritten: options.notWritten, isTransportError: looksLikeTransportError }
+    );
+    return attempts > 1 || gaveUp ? { ...value, attempts, waitedMs, ...(gaveUp ? { gaveUp } : {}) } : value;
+  }
+
+  // The pre-ADR-0030 behaviour, kept only for a client that runs its own policy (ShortcutsApi): GET/PUT/DELETE repeat once on a
+  // dropped connection; POST never (WHY, evidence and the 2026-10-30 measurements: git history of this method).
+  private async sendOnceWithTransportRepeat<T>(
     method: 'GET' | 'POST' | 'PUT' | 'DELETE',
     path: string,
     data?: unknown,
     multipart?: Record<string, string>
   ): Promise<ApiResult<T>> {
-    // WHY a retry here, and only for GET/PUT/DELETE: a transport failure (the connection dropped before
-    // ANY response — seen ONCE live: "socket hang up" on a fresh request context in a stage read-back)
-    // says nothing about the app. Those three methods are safe to repeat; POST (create, share, note,
-    // search…) is NEVER retried, so a retry cannot create a duplicate record. Cause: not from our side —
-    // 360 calls with a fresh context per call, one shared context, 10 in parallel and idle reuse up to
-    // 70 s produced no hang-up (2026-10-30), so the one occurrence is unexplained. Every retry is
-    // logged with its URL; any HTTP status, error code or body is returned untouched; a second
-    // transport failure is thrown.
     const idempotent = method !== 'POST';
     let response;
     for (let attempt = 1; ; attempt++) {
@@ -112,13 +170,16 @@ export abstract class ApiClient {
     label: string,
     method: 'GET' | 'POST' | 'PUT' | 'DELETE',
     path: string,
-    data?: unknown
+    data?: unknown,
+    options: SendOptions = {}
   ): Promise<T> {
-    const result = await this.send<T>(method, path, data);
+    const result = await this.send<T>(method, path, data, undefined, options);
     if (!result.ok) {
       // WHY the full status/code/message in the error: failures must explain themselves
       // (the same rule the UI create path follows — see LeadsPage.appendCreateDetail()).
-      throw new Error(`${label} failed: HTTP ${result.status} ${JSON.stringify(result.body).slice(0, 400)}`);
+      throw new Error(
+        `${label} failed: HTTP ${result.status} ${JSON.stringify(result.body).slice(0, 400)}${describeRepeats(result.attempts ?? 1, result.waitedMs ?? 0, result.gaveUp)}`
+      );
     }
     return result.body;
   }

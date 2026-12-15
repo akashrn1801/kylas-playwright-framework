@@ -21,7 +21,8 @@ import { EnrichedCluster, FailureDetail, RegressionStatus } from './FailureDetai
 import { MiscErrorReport } from '../error-collector/ErrorCollector';
 import { redactSensitiveText } from './redact';
 import { groupBackgroundErrors } from './BackgroundErrors';
-import { JobStats, detectJobOverlaps, buildJobRecoveryRows } from './JobStats';
+import { JobStats, detectJobOverlaps, buildJobRecoveryRows, shardBalance } from './JobStats';
+import { LAYERS, PressureCounts, summarizePressure, sumCounts } from './EnvironmentPressure';
 import { FieldConfigResetReport } from './FieldConfigReset';
 import { ShardCompleteness, isIncompleteRun, isScopedRun } from './ShardCompleteness';
 import { RerunSummary, RerunTestRow, FIRST_LABEL, RERUN_LABEL, FINAL_LABEL, rerunRowKey } from './RerunSummary';
@@ -513,6 +514,7 @@ export class EmailTemplate {
       this.buildModuleAnalytics(ctx),
       this.buildChangedSinceBlock(ctx),
       this.buildAccountCapacitySection(capacityView),
+      this.buildEnvironmentPressureSection(ctx),
       this.buildRerunSummarySection(ctx.rerun),
       this.buildTrendSection(ctx, testAnchors),
       this.buildFlakiestTestsSection(ctx, testAnchors),
@@ -2010,6 +2012,37 @@ ${aired}
   // buildModuleSlowestTestsSection()'s own "return '' when nothing to show"
   // convention above) or whenever the live API call itself failed for any
   // reason — never a broken-looking empty section.
+  // ADR 0030: how hard the environment pushed back during this run, per layer and per shard (EnvironmentPressure.ts). A run with none
+  // says so in one line; otherwise a headline sentence, a table by layer and the shards that saw the most. Third-party 429s
+  // (Sentry telemetry) are named apart and never counted as pressure on the Kylas API.
+  private buildEnvironmentPressureSection(ctx: EmailContext): string {
+    const shards = ctx.miscErrors?.recoveryByShard ?? (ctx.miscErrors?.recoveryEvents ? [{ shard: 'run', events: ctx.miscErrors.recoveryEvents }] : undefined);
+    const summary = summarizePressure(shards);
+    const quiet = sumCounts(summary.total) === 0;
+    const layerNames: Record<string, string> = { api: 'API calls (tests)', login: 'Login', setup: 'Setup (globalSetup)', page: 'Browser (page)' };
+    const th = (text: string, align = 'right'): string => `<th align="${align}" style="padding:4px 4px;font-size:10px;color:${MUTED};">${text}</th>`;
+    const cell = (n: number, bad = true): string => `<td style="padding:5px 4px;text-align:right;font-size:11.5px;color:${n > 0 && bad ? FAIL : SLATE};">${n}</td>`;
+    const row = (label: string, c: PressureCounts): string => `
+      <tr style="border-bottom:1px solid ${CANVAS_TINT};"><td style="padding:5px 0;font-size:11.5px;color:${INK};">${this.esc(label)}</td>${cell(c.answers429)}${cell(c.answers5xx)}${cell(c.slow)}${cell(c.retried, false)}${cell(c.recovered, false)}${cell(c.exhausted)}${cell(c.blankPages)}</tr>`;
+    const head = `<tr style="border-bottom:1px solid ${BORDER};">${th('', 'left')}${th('429')}${th('5xx')}${th('Slow')}${th('Retried')}${th('Recovered')}${th('Gave up')}${th('Blank')}</tr>`;
+    const hotShards = summary.byShard.filter((s) => sumCounts(s.counts) > 0).slice(0, 8);
+    const body = quiet
+      ? ''
+      : `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:8px;">${head}${LAYERS.map((l) => row(layerNames[l], summary.byLayer[l])).join('')}${row('All layers', summary.total)}</table>${
+          hotShards.length === 0
+            ? ''
+            : `<div style="font-size:10.5px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:${MUTED};margin:12px 0 2px;">Shards with the most pressure</div><table role="presentation" width="100%" cellpadding="0" cellspacing="0">${head}${hotShards.map((s) => row(s.shard, s.counts)).join('')}</table>`
+        }`;
+    const thirdParty = summary.thirdParty429 > 0 ? ` ${summary.thirdParty429} more 429 answers came from third-party hosts (telemetry) and are not counted.` : '';
+    return `
+<tr><td id="section-environment-pressure" style="padding:8px 28px;">
+  <div style="border:1px solid ${BORDER};border-radius:6px;padding:16px;">
+    <div style="font-size:10.5px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:${MUTED};margin-bottom:2px;">Environment pressure</div>
+    <div style="font-size:11.5px;color:${SLATE};">${this.esc(summary.headline)}${this.esc(thirdParty)}</div>${body}
+  </div>
+</td></tr>`;
+  }
+
   private buildJobStatsSection(ctx: EmailContext): string {
     const stats = ctx.jobStats;
     if (!stats || stats.jobs.length === 0) return '';
@@ -2030,13 +2063,12 @@ ${aired}
     // still `in_progress` at query time, with no `completed_at` yet, so
     // JobStats.computeJobStats() correctly excludes it) — an always-present
     // "0 jobs excluded" line would be noise on the common case.
-    // Shard balance (2026-12-09): how far apart the test shards finished, as a share of the longest; a warning above 25% (one shard holding the run back)
-    const shardMs = sortedJobs.filter((j) => /^playwright-/i.test(j.name) && !/formFields|shortcuts/i.test(j.name)).map((j) => j.durationMs);
-    const spread = shardMs.length >= 2 ? (Math.max(...shardMs) - Math.min(...shardMs)) / Math.max(...shardMs) : 0;
-    const balanceLine =
-      shardMs.length < 2
-        ? ''
-        : `<div style="font-size:11px;color:${spread > 0.25 ? FAIL : SLATE};margin-top:8px;">${spread > 0.25 ? '⚠ ' : ''}Shard balance across ${shardMs.length} shards: ${this.formatDuration(Math.min(...shardMs))} to ${this.formatDuration(Math.max(...shardMs))} (${Math.round(spread * 100)}% apart${spread > 0.25 ? ', above 25%: one shard holds the run back' : ''})</div>`;
+    // Shard balance (2026-12-09): how far apart the shards that share the work finished, as a share of the longest; a warning above 25% (one shard holding the run back).
+    // Only those shards count (shardBalance): the rerun, formFields and shortcuts jobs do other work and are not part of the balance.
+    const balance = shardBalance(sortedJobs);
+    const balanceLine = !balance
+      ? ''
+      : `<div style="font-size:11px;color:${balance.spread > 0.25 ? FAIL : SLATE};margin-top:8px;">${balance.spread > 0.25 ? '⚠ ' : ''}Shard balance across ${balance.count} shards: ${this.formatDuration(balance.minMs)} to ${this.formatDuration(balance.maxMs)} (${Math.round(balance.spread * 100)}% apart${balance.spread > 0.25 ? ', above 25%: one shard holds the run back' : ''})</div>`;
     const incompleteNote =
       stats.incompleteJobCount > 0
         ? `<div style="font-size:11px;color:${MUTED};margin-top:8px;">${stats.incompleteJobCount} job${stats.incompleteJobCount === 1 ? '' : 's'} still in progress at query time (excluded from the total above) — typically this merge+notify job itself.</div>`

@@ -653,11 +653,10 @@ test.describe('Deals', () => {
     await dealsPage.addProductRow();
 
     const rows = adminPage.locator('.products-input__row');
+    await expect
+      .poll(() => rows.count(), { message: 'Should have at least 2 product rows before removal' })
+      .toBeGreaterThanOrEqual(2);
     const countBefore = await rows.count();
-    expect(
-      countBefore,
-      'Should have at least 2 product rows before removal'
-    ).toBeGreaterThanOrEqual(2);
     const removedRowName = await rows
       .last()
       .locator('.is-invalid__single-value')
@@ -684,17 +683,13 @@ test.describe('Deals', () => {
 
     await dealsPage.removeProductRow(rows.last());
 
-    const countAfter = await rows.count();
-    expect(countAfter, 'Row count should decrease by exactly 1').toBe(countBefore - 1);
+    await expect(rows, 'Row count should decrease by exactly 1').toHaveCount(countBefore - 1);
     if (removedRowName) {
       const escaped = removedRowName.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const countMatchingAfter = await rows
-        .locator('.is-invalid__single-value', { hasText: new RegExp(`^${escaped}$`) })
-        .count();
-      expect(
-        countMatchingAfter,
+      await expect(
+        rows.locator('.is-invalid__single-value', { hasText: new RegExp(`^${escaped}$`) }),
         `Occurrences of the removed product name should decrease by exactly 1 (was ${countMatchingBefore} before removal — may legitimately be duplicated across rows)`
-      ).toBe(countMatchingBefore - 1);
+      ).toHaveCount(countMatchingBefore - 1);
     }
 
     const dealId = await dealsPage.saveDeal();

@@ -2,7 +2,7 @@ import { Locator, Page, Request, Response, expect } from '@playwright/test';
 import { BasePage } from '@core/BasePage';
 import { getTaskRelationTargets } from '../tasks/TaskRelationTargets';
 import { logger } from '@utils/logger';
-import { config } from '@config/config';
+import { config } from '../../../config/config';
 import { MeetingApi } from '@utils/meetingApi';
 import {
   MeetingData,

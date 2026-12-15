@@ -19,12 +19,16 @@ import * as path from 'path';
 import { ErrorCollector } from '../error-collector/ErrorCollector';
 import { AuthManager, registerPageForRecovery, isSessionExpiryPage } from '../auth/authManager';
 import { logger } from '../utils/logger';
+import { beginPressureTest, latencyWindow, observePressure } from '../utils/pressure';
+import { SLOW_CALL_MS } from '../utils/transientPolicy';
+import { isThirdPartyUrl } from '../error-collector/errorFilters';
 import { safeWaitForURL } from '../utils/navigation';
 import { redactTokens } from '../utils/apiClient';
 import { LeadApi, readAccessToken, deleteLeadAndConversion, reportLeadConversion, ListPreferences } from '../utils/leadApi';
 import { reportCreatedRecord } from '../utils/createdRecords';
 import { installIntroPopupGuard } from '../utils/announcementPopup';
 import { ShareRuleApi } from '../utils/shareRuleApi';
+import { ensureTaskRelationTargetsForRole, RELATION_TARGETS_FIXTURE_TIMEOUT_MS } from '../modules/tasks/TaskRelationTargets';
 import type { ShareEntityType } from '../core/sharePermissions';
 
 const stateFor = (role: string) =>
@@ -93,6 +97,22 @@ function attachErrorListeners(page: Page): void {
       method,
       responseBody: `Resource type: ${resourceType} | Failure: ${failure?.errorText || 'unknown'}`,
     });
+  });
+
+  // ADR 0030 (environment pressure): a Kylas API call that took SLOW_CALL_MS or longer is counted (layer "page"); its 429/5xx answers
+  // are counted by the response listener below. Third-party hosts (Sentry and the like) are ignored.
+  page.on('requestfinished', (request) => {
+    try {
+      const type = request.resourceType();
+      if (type !== 'xhr' && type !== 'fetch') return;
+      const url = new URL(request.url());
+      if (!/^\/v\d\//.test(url.pathname) || isThirdPartyUrl(request.url())) return;
+      const ms = request.timing().responseEnd;
+      if (ms > 0) latencyWindow.record(ms);
+      if (ms >= SLOW_CALL_MS) observePressure({ type: 'slow', layer: 'page', label: `${request.method()} ${url.pathname}`, durationMs: Math.round(ms) });
+    } catch {
+      /* counting must never break a test */
+    }
   });
 
   // WHY: response — captures 4xx/5xx HTTP errors from the CRM API
@@ -370,6 +390,8 @@ async function dismissStartupPopup(page: Page): Promise<void> {
   }
 }
 
+let pressureTestId: string | undefined;
+
 async function createRolePage(
   browser: Browser,
   role: 'admin' | 'restricted',
@@ -380,6 +402,12 @@ async function createRolePage(
   // WHY: Set current test context so errors captured during this test
   // are tagged with the correct test title and file
   ErrorCollector.setCurrentTest(testInfo.title, testInfo.file);
+  // ADR 0030: the shared retry policy's per-test wait budget starts with the test (once, though two role fixtures may call this).
+  if (pressureTestId !== testInfo.testId) {
+    pressureTestId = testInfo.testId;
+    const startedAt = Date.now();
+    beginPressureTest(() => testInfo.timeout - (Date.now() - startedAt));
+  }
 
   // WHY 85% of whatever testInfo.timeout currently is, not a fixed number:
   // see navigateAndConfirmLoggedIn()'s own WHY comment for the full
@@ -622,6 +650,12 @@ export interface ShareRuleCleanup {
  */
 export type TestOptions = {
   introPopupGuard: boolean;
+  /**
+   * Roles whose task relation targets (a lead, two contacts, a company and a deal owned by that user: TaskRelationTargets) a spec needs. A fixture
+   * with its own timeout builds them, once per worker, BEFORE the test clock starts (run #273: the build cost deals.rbac:1107 118 s of its 480 s).
+   * Empty by default: a spec that does not declare roles builds them lazily inside the test, as before.
+   */
+  relationTargetRoles: Array<'admin' | 'restricted'>;
 };
 
 export type TestFixtures = {
@@ -631,10 +665,22 @@ export type TestFixtures = {
   restrictedContext: BrowserContext;
   leadCleanup: LeadCleanup;
   shareRuleCleanup: ShareRuleCleanup;
+  relationTargetsReady: void;
 };
 
 export const test = base.extend<TestFixtures & TestOptions>({
   introPopupGuard: [true, { option: true }],
+
+  relationTargetRoles: [[], { option: true }],
+
+  // Auto, but a no-op unless the spec declared `relationTargetRoles`. Its own timeout keeps the (75-160 s) build out of the test's clock.
+  relationTargetsReady: [
+    async ({ browser, introPopupGuard, relationTargetRoles }, use) => {
+      for (const role of relationTargetRoles) await ensureTaskRelationTargetsForRole(browser, role, introPopupGuard);
+      await use();
+    },
+    { auto: true, timeout: RELATION_TARGETS_FIXTURE_TIMEOUT_MS },
+  ],
 
   adminPage: async ({ browser, introPopupGuard }, use, testInfo) => {
     await createRolePage(browser, 'admin', testInfo, use, introPopupGuard);
