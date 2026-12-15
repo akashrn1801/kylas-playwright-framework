@@ -185,8 +185,8 @@ interface PlannedShard {
   testCount: number;
 }
 
-function planFor(grepArgs: string): PlannedShard[] {
-  const raw = execSync(`npx ts-node scripts/plan-shards.ts ${grepArgs}`, {
+function planFor(grepArgs: string, splitStageSuites = false): PlannedShard[] {
+  const raw = execSync(`npx ts-node scripts/plan-shards.ts ${splitStageSuites ? '--split-stage-suites ' : ''}${grepArgs}`, {
     cwd: REPO_ROOT,
     encoding: 'utf-8',
     maxBuffer: 64 * 1024 * 1024,
@@ -208,13 +208,19 @@ function shardPlan(): string {
     { entities: string[] }
   >;
   const formFieldsTrack = Object.values(suites).reduce((n, s) => n + s.entities.length, 0);
-  const lines = ['| Scope | Core shards (file-atomic) | Tests per core shard | formFields shards (fixed, one per entity) |', '|---|---:|---|---:|'];
+  // WHY --split-stage-suites (ADR 0023): qa, stage and main pass it, so the core shards are what remains after the shortcuts stage is carved out.
+  const lines = [
+    '| Scope | Core shards (file-atomic) | Tests per core shard | Shortcuts stage tests (own job) | formFields shards (fixed, one per entity) |',
+    '|---|---:|---|---:|---:|',
+  ];
   for (const [label, args] of [
     ['`--grep @regression` (qa, escalated sandbox)', '--grep @regression'],
     ['full suite (stage, main)', ''],
   ] as const) {
-    const plan = planFor(args);
-    lines.push(`| ${label} | ${plan.length} | ${plan.map((s) => s.testCount).join(' / ')} | ${formFieldsTrack} |`);
+    const plan = planFor(args, true);
+    const sum = (shards: PlannedShard[]): number => shards.reduce((n, s) => n + s.testCount, 0);
+    const stageTests = sum(planFor(args)) - sum(plan);
+    lines.push(`| ${label} | ${plan.length} | ${plan.map((s) => s.testCount).join(' / ')} | ${stageTests} | ${formFieldsTrack} |`);
   }
   return lines.join('\n');
 }

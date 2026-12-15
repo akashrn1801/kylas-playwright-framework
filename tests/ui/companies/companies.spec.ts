@@ -1,6 +1,7 @@
 import { test, expect } from '../../../src/fixtures/index';
-import { CompaniesPage } from '../../../src/modules/companies/CompaniesPage';
+import { CompaniesPage, COMPANY_ROW_MENU, COMPANY_BULK_BAR } from '../../../src/modules/companies/CompaniesPage';
 import { DealsPage } from '../../../src/modules/deals/DealsPage';
+import { NotesPage } from '../../../src/modules/notes/NotesPage';
 import {
   generateCompanyData,
   generateSharedCompanyData,
@@ -160,41 +161,12 @@ test.describe('Companies', () => {
     const companyId = await companiesPage.createCompany(companyData);
     expect(companyId).not.toBeNull();
     await companiesPage.searchAndOpenCompany(companyData.name, companyId ?? undefined);
-    // WHY: Click Notes icon to open notes panel, then capture baseline before adding
+    // WHY: Click Notes icon to open the panel; the add (own tab, baseline + 1) and the text check go through NotesPage, the one notes API
     await companiesPage.clickRightPanelIcon('Notes');
-    // WHY the Notes card is scoped and its skeleton rows awaited before ANY count
-    // is read (2026-10-28, GitHub main run 40637702829 shard 4, PROD): the old
-    // page-wide `div.row.pt-2.pl-2.pr-2` count read 3 as the baseline for a
-    // brand-new company whose GET /v1/notes/relation returned totalElements 0,
-    // then 1 after the add — the 3 were loading-skeleton rows, not notes (same
-    // race as COR17, see BasePage.notesPanel()). Counts are asserted with the
-    // retrying toHaveCount(), never a one-shot count() + toBe().
-    const { rows: noteRows, waitForSettled } = companiesPage.notesPanel();
-    await waitForSettled();
-    // WHY: Capture baseline before adding notes — entity may have pre-existing notes from prior runs
-    const baselineCount = await noteRows.count();
+    const notes = new NotesPage(adminPage);
     const noteText = `Test note CO9 ${Date.now()}`;
-    const richTextEditor = adminPage.getByRole('textbox', { name: 'Rich Text Editor, main' });
-    await adminPage.locator('textarea.notes-textarea').click();
-    await richTextEditor.waitFor({ state: 'visible', timeout: 10000 });
-    await richTextEditor.fill(noteText);
-    await adminPage.getByText('Add', { exact: true }).click();
-    await waitForSettled();
-    // WHY: Verify note row count increased relative to baseline
-    await expect(noteRows, 'Note count should be baseline + 1 after the add').toHaveCount(
-      baselineCount + 1,
-      { timeout: 10000 }
-    );
-    // WHY: Verify note text via CKEditor iframe (skip active editor)
-    const checkNoteText = async (text: string): Promise<boolean> =>
-      adminPage.evaluate((t) => {
-        for (const iframe of Array.from(document.querySelectorAll('iframe'))) {
-          if (iframe.title && iframe.title.includes('Rich Text Editor')) continue;
-          try { if (iframe.contentDocument?.body?.innerText?.includes(t)) return true; } catch {}
-        }
-        return false;
-      }, text);
-    expect(await checkNoteText(noteText)).toBe(true);
+    await notes.addOwnNote(noteText, 'Companies');
+    await notes.expectNoteText(noteText);
     logger.success(`CO9 passed — note added and verified: ${noteText}`);
   });
 
@@ -214,7 +186,6 @@ test.describe('Companies', () => {
     await companiesPage.addTaskFromPanel(taskName);
     // WHY: Click Tasks icon again to refresh the task list and verify task appears
     await companiesPage.clickRightPanelIcon('Tasks');
-    await adminPage.waitForTimeout(1000);
     const taskLocator = adminPage.locator('.task-details-wrapper').getByText(taskName).first();
     await expect(taskLocator).toBeVisible({ timeout: 10000 });
     logger.success(`CO10 passed — task added: ${taskName}`);
@@ -237,7 +208,6 @@ test.describe('Companies', () => {
     // WHY: Navigate back and verify meeting appears in Meetings section
     await companiesPage.searchAndOpenCompany(companyData.name, companyId ?? undefined);
     await companiesPage.clickRightPanelIcon('Meetings');
-    await adminPage.waitForTimeout(1000);
     const meetingEntry = adminPage.locator('.meeting__title').filter({ hasText: meetingTitle });
     await expect(meetingEntry).toBeVisible({ timeout: 10000 });
     logger.success(`CO11 passed — meeting added: ${meetingTitle}`);
@@ -264,32 +234,11 @@ test.describe('Companies', () => {
     // WHY: Navigate back to company detail after deal creation
     await companiesPage.searchAndOpenCompany(companyData.name, companyId ?? undefined);
     // WHY: Add quotation from the Quotations productivity icon panel
-    const quotationId = await companiesPage.addQuotationFromPanel();
+    const quotationId = await companiesPage.addQuotationFromPanel(undefined, false, true);
     expect(quotationId).not.toBeNull();
     logger.success(`Quotation created: ${quotationId}`);
-    // WHY: Verify quotation appears in Quotations card on company detail
-    await companiesPage.searchAndOpenCompany(companyData.name, companyId ?? undefined);
-    const quotationsCard = adminPage.locator('.card').filter({ has: adminPage.locator('h2').filter({ hasText: 'Quotations' }) }).first();
-    // WHY: Confirmed live (2026-07-06) — the Quotations card refetches its own
-    // related-quotations list independently of the main company GET that
-    // waitForCompanyDetailsPage() already waits for. Calling
-    // scrollIntoViewIfNeeded() right after re-navigation can grab a reference
-    // to a card mid-refetch that React then replaces, throwing "Element is
-    // not attached to the DOM" (seen live) or hanging until Playwright's own
-    // action-stability wait exhausts the full test timeout, surfacing as
-    // "Target page ... closed" (also seen live, on retry) — a symptom of the
-    // timeout kill, not a separate bug. An auto-retrying expect() re-queries
-    // the locator on every poll instead of holding one DOM snapshot, and a
-    // pure visibility check doesn't require the element to stop reflowing
-    // the way scrollIntoViewIfNeeded's stability wait does. No manual scroll
-    // needed for a visibility assertion.
-    await expect(quotationsCard, 'Quotations card should be visible after refetch').toBeVisible({
-      timeout: 15000,
-    });
-    const quotationEntry = quotationsCard.locator('ul.card-list li, .list-item, a').first();
-    await expect(quotationEntry, 'Newly created quotation should appear in the Quotations card').toBeVisible({
-      timeout: 15000,
-    });
+    // WHY: Verify in place — the app refreshes the Quotations card itself after the save (plan §8, CO12)
+    await companiesPage.assertQuotationListedInCard();
     logger.success(`CO12 passed — quotation created and verified: ${quotationId}`);
   });
 
@@ -428,7 +377,6 @@ test.describe('Companies', () => {
     logger.success(`Task created from pending activity: ID=${taskId}`);
     // WHY: Verify task appears in Tasks panel on company detail
     await companiesPage.clickRightPanelIcon('Tasks');
-    await adminPage.waitForTimeout(1000);
     const taskLocator = adminPage.locator('.task-details-wrapper').getByText(taskName).first();
     await expect(taskLocator).toBeVisible({ timeout: 10000 });
     logger.success(`CO17 passed — task from pending activity verified: ${taskName}`);
@@ -579,6 +527,25 @@ test.describe('Companies', () => {
     await expect(adminPage.getByText(newFacebook)).toBeVisible({ timeout: 10000 });
 
     logger.success('CO23 passed');
+  });
+
+  // ── CO24 ──────────────────────────────────────────────────
+  // Live findings 2026-12-08: the owner's row menu and bulk bar, and the Save button that stays disabled until a Name is typed
+
+  test('@regression admin should see the row menu and bulk bar of an own company and Save disabled until the Name is filled', async ({
+    adminPage,
+  }) => {
+    test.setTimeout(480000);
+    const companiesPage = new CompaniesPage(adminPage);
+    const companyData = generateMinimalCompanyData();
+    await companiesPage.goToCompaniesList();
+    const companyId = await companiesPage.createCompany(companyData);
+    expect(companyId, 'The created company id').not.toBeNull();
+
+    await companiesPage.assertRowMenuAndBulkBar(companyData.name, companyId!, COMPANY_ROW_MENU.adminOwn, COMPANY_BULK_BAR.own);
+    await companiesPage.assertSaveDisabledUntilNameFilled(`${companyData.name}-disabled-check`);
+
+    logger.success('CO24 passed');
   });
 
 });

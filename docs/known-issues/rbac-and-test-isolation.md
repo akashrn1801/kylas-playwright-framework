@@ -3,7 +3,7 @@
 > **Purpose:** Resolved RBAC test-isolation bugs, retracted app-bug claims, Lead lookup-field fixes, and durable per-module Hide-Empty-Fields behavior.
 > **Read when:** writing an RBAC test, suspecting an "app bug" in permissions/sharing, or touching Hide Empty Fields tests.
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-10-29 @ 4a85ad7
+> **Last verified:** 2026-12-10 @ ae6db4b
 
 Open items: [../KNOWN_ISSUES_ACTIVE.md](../KNOWN_ISSUES_ACTIVE.md) (KI-04, KI-22, KI-43). Real product bugs are tracked outside this repo. Rules: [../PATTERNS.md](../PATTERNS.md).
 
@@ -105,3 +105,29 @@ Open items: [../KNOWN_ISSUES_ACTIVE.md](../KNOWN_ISSUES_ACTIVE.md) (KI-04, KI-22
 (a) Deals "log a Call on a shared deal" permission failure; (b) `quotations.rbac.spec.ts` ~8-minute timeout in `openCreateForm()`; (c) `call-logs.spec.ts` company live-search "no options"; (d) `meetings.spec.ts` reschedule failure (3× HTTP 500 on invitee lookup); (e) `tasks.rbac.spec.ts` edit-modal hang (hardened, 0/5 reproductions); (f) HTTP 500 on meeting creation and Deals RBAC Task-permission timeout (pass in isolation, fail in suite).
 - **Evidence:** each was one occurrence or unreproducible locally; rule 21 forbids dismissing load-dependent flakes. Line numbers drift — search by test title. Detail: [rbac-and-test-isolation.md](./rbac-and-test-isolation.md), [locators-and-timing.md](./locators-and-timing.md).
 - Original list: (a) Deals "log a Call on a shared deal" permission failure; (b) `quotations.rbac.spec.ts` ~8-minute timeout in `openCreateForm()`; (c) `call-logs.spec.ts` company live-search "no options"; (d) `meetings.spec.ts` reschedule failure (3× HTTP 500 on invitee lookup); (e) `tasks.rbac.spec.ts` edit-modal hang (hardened, 0/5 reproductions); (f) HTTP 500 on meeting creation and Deals RBAC Task-permission timeout (pass in isolation, fail in suite).
+
+## Lead coverage work, 2026-10-30 (evidence for KI-52 to KI-54)
+
+- **KI-52 (read-only share):** lead 769200 (owner admin 32495), one rule 1459489 granting only `read` (checked by `GET /v1/share-rules/{id}` and the Sharing page). Restricted user (JWT user id 32496), fresh page load: Notes, Tasks, Meetings and Call Logs icons and the Notes card absent. Same token: `POST /v1/notes/relation` 200 (admin sees it), `DELETE /v1/notes/{id}` 200 for own and for the admin's note, `POST /v1/tasks` 200 (admin sees it); `POST /v1/meetings` 422 `01503001`, `POST /v1/call-logs/` 403 `02001006`. Controls: unshared lead 400 `007003`; lead shared with Note/Task/Meeting/Call allows all four.
+- **KI-53 (old shares):** of 17,316 share rules, 5 are "all records" rules and all point restricted → admin; the rest are single-record user-to-user rules (no team/role rules). The 2,806 admin leads visible to the restricted user carry exactly the permission mixes the share tests grant (none with delete). Deleting a lead leaves 0 rules for it.
+- **KI-54 (sessions):** both roles reported invalid within 20 s at the start of two runs; the restricted page rendered blank for 60 s; the next test recovered. Tokens from other helper sessions stayed valid, so a plain "newer login kills older token" does not explain it.
+- **KI-55 (meeting id, inconclusive, hardened):** "Meeting ID not captured" was not reproduced; `MeetingsPage.captureIdFromResponse` now matches only the create URL and L18/L20 prove the meeting by its unique title (Meetings regression 10/10 passed).
+- **KI-56 (resolved by removal, root cause not confirmed):** the L60 test "admin can add a pipeline to a lead that has none, which makes the Close Lead button appear" timed out after 10 s waiting for the first Pipeline dropdown option in the edit modal (`attachPipelineFromDetail`). Sandbox run 41066366856 and the rerun of 41169599837 on staging (06:18 UTC 2026-11-02, original attempt and retry, both at that wait). The lead had no pipeline (400 `002056`), Close Lead was absent and the modal opened. Not reproduced locally: 10/10 headed (2026-10-30), 3/3 headless (2026-11-02), menu open in about 0.4 s; the CI trace was never read. The `is-invalid__option` prefix theory was wrong (the failure stayed after the locator change). Decision 2026-11-02: test, `attachPipelineFromDetail`, `LeadApi.getLeadPipelineOf` and the unused `editFormGroup` locator removed.
+
+## KI-73 (closed 2026-11-25): call-log UI tests picked a random existing entity
+- **What:** `fillCreateForm(data)` without an owned name took a random existing lead/contact/deal. On staging 2026-11-25 two different random leads had no phone ("No options" at Phone Number), so CL10 stopped before its date step (the same session found CL10's time-zone bug, `src/utils/appTime.ts`).
+- **Fix:** CL3, CL6, CL8, CL9, CL10 and CL11 create run-owned entities first (`ensureOwnedLeadExists` is public, run-stamped last name, phone; owned contact for CL3; owned deal plus Associated Contact for CL6) and pass the name to `fillCreateForm`. The RBAC specs already did this.
+- **Evidence:** staging, `--workers=2 --retries=0`, 2026-11-25: CL2, CL6, CL7, CL8, CL9, CL10, CL11 passed; CL3 failed once on `POST /v1/call-logs/` 400 `000000` "Connection prematurely closed BEFORE response" (known gateway failure, request well formed), then passed on its own rerun (1.5 min, owned contact CLG1795580951025 Contact, phone +917331337019).
+
+### KI-72 — FIXED 2026-11-19: Task relation picked a record another shard then deleted (POST /v1/tasks/ 400 007005 / 007003)
+- Seen: sandbox 44533064234 (accf30e), tasks.rbac:74 (13:38:17Z) and tasks.spec:153 (14:24:16Z). Verified on staging 2026-11-19: tasks UI+RBAC 34/34, quotations.rbac 17/17, contacts.rbac:839/:572, tasks.spec:153.
+- Proof (007005): shard 5 picked contact "Shaun Jakubowski" at 13:38:05; shard 4's contacts.rbac:572 created it 13:37:17 and deleted it 13:38:11-13; the task POST got 400 `007005` "Contact not found". 007003 is the same for a lead (delete not seen in my logs).
+- Fix: `TasksPage.fillRelation` uses only run-owned records (`TaskRelationTargets`: one lead, deal, contact, company per account and worker, deleted by no test), found by name with a lookup watcher (leads/contacts by first name: the lookup queries `firstName:`).
+- Same run: the 429 pages came at the end of an all-worker stall (KI-71), not from retries. The Add dropdown reloads once on the 429 page; missed saves name "NEVER SENT" / "SENT but NO ANSWER"; a missed contact update is checked before a second save.
+- Left open (one line in [KNOWN_ISSUES_ACTIVE.md](../KNOWN_ISSUES_ACTIVE.md)): a limiter change is unproven; the quotations list-layout 429 is not recovered.
+
+### D14 assertion swallowed by a bare catch (KI-99) — 2026-12-10
+- **Symptom:** `deals.rbac.spec.ts` D14 ("restricted user cannot edit admin-owned deal via direct URL") could not fail on its edit-button check.
+- **Root cause:** `expect(editBtnVisible).toBe(false)` sat inside `try { ... } catch { /* redirected */ }`: a visible button threw, was caught and logged as "redirected".
+- **Fix:** only the wait for the details URL is soft (`safeWaitForURL(...).then(() => true, () => false)`); `await expect(editBtn).toBeHidden()` runs outside any try. New rule `no-assertion-in-swallowing-catch` in `check:conventions` (specs only; mutation-proved offline). The 15 other try/expect/catch blocks in `src/` are probes or retries (`return false`, reload and expect again, `lastError` rethrown) and were left.
+- **Revert:** n/a. **Commit:** see CHANGELOG 2026-12-10.

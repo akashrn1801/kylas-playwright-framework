@@ -86,7 +86,10 @@ concurrency:
 # keeps using its own separately-verified fixed 6-shard matrix
 # (run-formfields-tests below), untouched by this planner. Verified via real
 # `--list` runs before this shipped: zero formFields files ever appear in
-# this planner's own output. Full design/verification history:
+# this planner's own output. Since 2026-12-08 (ADR 0023 amendment) the planner sizes shards as
+# ceil(tests / SHARD_CAPACITY) and fills the files largest-first into the lightest shard; the old first-fit
+# packing left uneven shards (sandbox run 48043499497: 70/125/125/123/124/4). Capacity (SHARD_CAPACITY in
+# scripts/plan-shards.ts) is a sizing target, not a limit: a file is never split. Full design/verification history:
 # docs/known-issues/sharding-and-locks.md's dated 2026-09-29 "Dynamic per-module shard
 # planner" entry.
 jobs:
@@ -143,11 +146,11 @@ jobs:
         # --grep filter at all here (full-suite scope) — formFields is
         # excluded INSIDE the script via a hardcoded path-prefix check, so
         # no --grep-invert flag is needed on this call either.
-        run: npx ts-node scripts/plan-shards.ts
+        run: npx ts-node scripts/plan-shards.ts --split-stage-suites
 
   run-tests:
     name: playwright-ci (shard ${{ matrix.shard.shardId }}/${{ needs.plan.outputs.shard_total }})
-    needs: plan
+    needs: [plan, renew-session]
     runs-on: ${{ vars.RUNNER_IMAGE || 'ubuntu-24.04' }}
     # WHY 180 (2026-09-09): each shard now runs ~125 tests (~90 min
     # targeted), so 180 gives a real 2x margin over that while still failing
@@ -179,15 +182,29 @@ jobs:
         run: npm ci
 
       # WHY bounded (2026-10-08): run 37669596623 hung 3h in apt-get update here. Per-attempt
-      # timeout + 3 attempts live in the script; step timeout is the backstop.
+      # timeout + 2 attempts live in the script; step timeout is the backstop.
       - name: Install Playwright browsers
         timeout-minutes: 10
         run: bash .github/scripts/install-playwright-browsers.sh --with-deps
+
+      # WHY (ADR 0030, KI-93): every shard logs in from globalSetup at the same second, and staging answers 429 and 400 000004 "Database error" under
+      # such a burst. A fixed 20 s offset per shard id, NOT wrapping (shard 1 at 0 s, shard 2 at 20 s, ... shard 10 and above at 180 s), spreads the logins;
+      # it never decides pass or fail. The planner's shard count may grow: no shard waits more than 180 s.
+      - name: Stagger login start (shard ${{ matrix.shard.shardId }})
+        env:
+          SHARD_ID: ${{ matrix.shard.shardId }}
+        run: |
+          STEP=$(( SHARD_ID > 10 ? 9 : SHARD_ID - 1 ))
+          DELAY=$(( STEP * 20 ))
+          echo "Waiting ${DELAY}s so parallel jobs do not log in at the same moment"
+          sleep "$DELAY"
 
       - name: Run full suite (shard ${{ matrix.shard.shardId }}/${{ needs.plan.outputs.shard_total }})
         env:
           ENV: staging
           CI: true
+          # ADR 0022: fail at minute 1 (not warn) when the adopted session is shorter than the 4 h run window
+          SESSION_ENFORCE_WINDOW: '1'
           NAVIGATION_TIMEOUT: 120000
           STAGING_APP_URL: ${{ secrets.STAGING_APP_URL }}
           STAGING_API_BASE_URL: ${{ secrets.STAGING_API_BASE_URL }}
@@ -257,9 +274,22 @@ jobs:
       # so the merged HTML report built from these still has fully working
       # trace-viewer links with no need to also merge raw test-results/ dirs.
       - uses: actions/upload-artifact@v6
+        id: upload_blob_report
         if: always()
+        continue-on-error: true
         with:
           name: blob-report-stage-${{ matrix.shard.shardId }}
+          overwrite: true
+          path: blob-report/
+          retention-days: 3
+          if-no-files-found: warn
+      # Same upload again when the first one failed (a network timeout): blob-report-stage is a merge input, so if this one fails too the job fails.
+      - name: Retry upload of blob-report-stage-${{ matrix.shard.shardId }} (first attempt failed)
+        if: always() && steps.upload_blob_report.outcome == 'failure'
+        uses: actions/upload-artifact@v6
+        with:
+          name: blob-report-stage-${{ matrix.shard.shardId }}
+          overwrite: true
           path: blob-report/
           retention-days: 3
           if-no-files-found: warn
@@ -269,9 +299,22 @@ jobs:
       # already correct for THIS shard's own workers — it just needs
       # combining with the other shards' files, not regenerating.
       - uses: actions/upload-artifact@v6
+        id: upload_misc_errors
         if: always()
+        continue-on-error: true
         with:
           name: misc-errors-stage-${{ matrix.shard.shardId }}
+          overwrite: true
+          path: reports/staging/misc-errors.json
+          retention-days: 3
+          if-no-files-found: warn
+      # Same upload again when the first one failed (a network timeout): misc-errors-stage is a merge input, so if this one fails too the job fails.
+      - name: Retry upload of misc-errors-stage-${{ matrix.shard.shardId }} (first attempt failed)
+        if: always() && steps.upload_misc_errors.outcome == 'failure'
+        uses: actions/upload-artifact@v6
+        with:
+          name: misc-errors-stage-${{ matrix.shard.shardId }}
+          overwrite: true
           path: reports/staging/misc-errors.json
           retention-days: 3
           if-no-files-found: warn
@@ -282,12 +325,194 @@ jobs:
       # already self-contained (blob format embeds attachments) and doesn't
       # depend on this to display traces; this is a convenience fallback only.
       - uses: actions/upload-artifact@v6
+        id: upload_test_results
         if: always()
+        continue-on-error: true
         with:
           name: playwright-test-results-stage-${{ matrix.shard.shardId }}
+          overwrite: true
           path: test-results/
           if-no-files-found: ignore
           retention-days: 14
+
+      # WHY (2026-11-26, ADR 0019): this shard's capacity files (pre-run snapshot, post-run reading, gate error marker; a few KB) as their
+      # own tiny artifact, so merge-and-report can read them without app credentials and without downloading the large test-results/ above.
+      - uses: actions/upload-artifact@v6
+        id: upload_capacity
+        if: always()
+        continue-on-error: true
+        with:
+          name: capacity-stage-${{ matrix.shard.shardId }}
+          overwrite: true
+          path: test-results/capacity/
+          if-no-files-found: ignore
+          retention-days: 3
+
+  # WHY this job (Keyboard shortcuts stage, ADR 0021): the shortcuts tests (tests/ui/shortcuts, tests/rbac/shortcuts) are
+  # keyboard-driven and run alone, after the core shards and before formFields, instead of inside a core shard (plan-shards.ts
+  # --split-stage-suites packs as before, then removes these files, so every other test keeps its shard). Order: plan -> core
+  # shards -> THIS -> formFields -> reset -> merge. One job, no matrix, same flags as this workflow's core run-tests step
+  # (workers 2, timeout=120000, same env and reporters). `!cancelled()` is the same hard requirement as formFields': a failed, flaky or
+  # skipped core shard must never suppress this stage. Where the feature is not deployed the tests skip themselves (run-time
+  # detection, ADR 0021), so the job still runs and reports skipped tests. No rerun for this stage. It has the same attempt gate
+  # as sandbox.yml's formFields and shortcuts jobs (ADR 0015, see the gate step below): re-running one core shard re-runs this
+  # stage too, and a stage that already passed skips itself in seconds.
+  run-shortcuts-tests:
+    name: playwright-shortcuts
+    needs: [renew-session, run-tests]
+    if: ${{ !cancelled() && needs.renew-session.result == 'success' }}
+    runs-on: ${{ vars.RUNNER_IMAGE || 'ubuntu-24.04' }}
+    timeout-minutes: 180
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          token: ${{ secrets.PIPELINE_TOKEN }}
+
+      # WHY this gate (ADR 0015), the same one sandbox.yml's formFields jobs use: re-running one failed core shard ("Re-run failed
+      # jobs" / "Re-run job") also re-runs this job, because it `needs` run-tests. If this job (same name) passed its tests in an
+      # earlier attempt of this run, skip everything below in seconds: that attempt's blob-report-stage-shortcuts / misc-errors
+      # artifacts stay in the run and merge-and-report reads them. A job that failed or did not run earlier runs normally. The
+      # script never skips on doubt and never fails the job (.github/scripts/formfields-attempt-gate.sh). Nothing below uploads
+      # when skipped (the capacity upload only finds no files). The name in JOB_NAME must equal this job's `name:` above.
+      # DETECT_JOB_NAME is this workflow's first job (the gate's default is sandbox's "detect target + shard plan"), so that
+      # "Re-run all jobs" skips nothing. The gate finds the test step by the name prefix "Run formFields tests for " (hardcoded in
+      # formfields-attempt-gate.js, shared with the formFields jobs), so the test step below keeps that prefix although these are
+      # not formFields tests; with any other step name the gate would never skip. actions: read is for its GitHub API calls.
+      - name: Skip if the shortcuts stage already passed in an earlier attempt
+        id: gate
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.PIPELINE_TOKEN || github.token }}
+          JOB_NAME: playwright-shortcuts
+          ARTIFACT_NAME: blob-report-stage-shortcuts
+          LABEL: shortcuts
+          DETECT_JOB_NAME: compute shard plan
+        run: bash .github/scripts/formfields-attempt-gate.sh ff
+
+      - uses: actions/setup-node@v5
+        if: steps.gate.outputs.skip != 'true'
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        if: steps.gate.outputs.skip != 'true'
+        run: npm ci
+
+      - name: Install Playwright browsers
+        if: steps.gate.outputs.skip != 'true'
+        timeout-minutes: 10
+        run: bash .github/scripts/install-playwright-browsers.sh --with-deps
+
+      - name: Run formFields tests for shortcuts (the shortcuts stage, name kept for the attempt gate)
+        if: steps.gate.outputs.skip != 'true'
+        env:
+          ENV: staging
+          CI: true
+          # ADR 0022: fail at minute 1 (not warn) when the adopted session is shorter than the 4 h run window
+          SESSION_ENFORCE_WINDOW: '1'
+          NAVIGATION_TIMEOUT: 120000
+          STAGING_APP_URL: ${{ secrets.STAGING_APP_URL }}
+          STAGING_API_BASE_URL: ${{ secrets.STAGING_API_BASE_URL }}
+          STAGING_ADMIN_EMAIL: ${{ secrets.STAGING_ADMIN_EMAIL }}
+          STAGING_ADMIN_PASSWORD: ${{ secrets.STAGING_ADMIN_PASSWORD }}
+          STAGING_RESTRICTED_EMAIL: ${{ secrets.STAGING_RESTRICTED_EMAIL }}
+          STAGING_RESTRICTED_PASSWORD: ${{ secrets.STAGING_RESTRICTED_PASSWORD }}
+          QA_ADMIN_EMAIL: ${{ secrets.STAGING_ADMIN_EMAIL }}
+          QA_ADMIN_PASSWORD: ${{ secrets.STAGING_ADMIN_PASSWORD }}
+          QA_RESTRICTED_EMAIL: ${{ secrets.STAGING_RESTRICTED_EMAIL }}
+          QA_RESTRICTED_PASSWORD: ${{ secrets.STAGING_RESTRICTED_PASSWORD }}
+          PIPELINE_TOKEN: ${{ secrets.PIPELINE_TOKEN }}
+        run: |
+          # the stage's directories come from config/stageSuites.json, the file plan-shards.ts --split-stage-suites removes from the core shards
+          SHORTCUTS_DIRS=$(node -p "Object.values(require('./config/stageSuites.json')).flatMap((e) => [e.uiDir, e.rbacDir]).join(' ')")
+          if [ -z "$SHORTCUTS_DIRS" ]; then
+            echo "::error::config/stageSuites.json lists no shortcuts directory — cannot build the shortcuts stage target."
+            exit 1
+          fi
+          read -r -a SHORTCUTS_ARGS <<< "$SHORTCUTS_DIRS"
+          START_TIME=$(date +%s)
+          echo "⏱️  Started at: $(date '+%H:%M:%S')"
+          echo "Running: npx playwright test --project=chromium --workers=2 --timeout=120000 $SHORTCUTS_DIRS"
+          npx playwright test --project=chromium --workers=2 --timeout=120000 \
+            "${SHORTCUTS_ARGS[@]}" \
+            --reporter=blob,list,./src/reporters/MiscErrorReporter.ts
+          EXIT_CODE=$?
+          END_TIME=$(date +%s)
+          ELAPSED=$((END_TIME - START_TIME))
+          MINUTES=$((ELAPSED / 60))
+          SECONDS=$((ELAPSED % 60))
+          echo "✅ shortcuts total time: ${MINUTES}m ${SECONDS}s"
+          exit $EXIT_CODE
+
+      - uses: actions/upload-artifact@v6
+        id: upload_blob_report
+        if: always() && steps.gate.outputs.skip != 'true'
+        continue-on-error: true
+        with:
+          name: blob-report-stage-shortcuts
+          overwrite: true
+          path: blob-report/
+          retention-days: 3
+          if-no-files-found: warn
+      # Same upload again when the first one failed (a network timeout): blob-report-stage-shortcuts is a merge input, so if this one fails too the job fails.
+      - name: Retry upload of blob-report-stage-shortcuts (first attempt failed)
+        if: always() && steps.upload_blob_report.outcome == 'failure'
+        uses: actions/upload-artifact@v6
+        with:
+          name: blob-report-stage-shortcuts
+          overwrite: true
+          path: blob-report/
+          retention-days: 3
+          if-no-files-found: warn
+
+      - uses: actions/upload-artifact@v6
+        id: upload_misc_errors
+        if: always() && steps.gate.outputs.skip != 'true'
+        continue-on-error: true
+        with:
+          name: misc-errors-stage-shortcuts
+          overwrite: true
+          path: reports/staging/misc-errors.json
+          retention-days: 3
+          if-no-files-found: warn
+      # Same upload again when the first one failed (a network timeout): misc-errors-stage-shortcuts is a merge input, so if this one fails too the job fails.
+      - name: Retry upload of misc-errors-stage-shortcuts (first attempt failed)
+        if: always() && steps.upload_misc_errors.outcome == 'failure'
+        uses: actions/upload-artifact@v6
+        with:
+          name: misc-errors-stage-shortcuts
+          overwrite: true
+          path: reports/staging/misc-errors.json
+          retention-days: 3
+          if-no-files-found: warn
+
+      - uses: actions/upload-artifact@v6
+        id: upload_test_results
+        if: always() && steps.gate.outputs.skip != 'true'
+        continue-on-error: true
+        with:
+          name: playwright-test-results-stage-shortcuts
+          overwrite: true
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      # WHY (ADR 0019): the stage's capacity files (pre-run snapshot, post-run reading, gate error marker; a few KB) as their
+      # own tiny artifact, like every other test job.
+      - uses: actions/upload-artifact@v6
+        id: upload_capacity
+        if: always()
+        continue-on-error: true
+        with:
+          name: capacity-stage-shortcuts
+          overwrite: true
+          path: test-results/capacity/
+          if-no-files-found: ignore
+          retention-days: 3
 
   # WHY this job exists, separate from run-tests' own dynamic shard matrix
   # (2026-09-29): confirmed via real sandbox run 36520337903 that formFields'
@@ -321,8 +546,8 @@ jobs:
     # this job runs after run-tests finishes in ANY result — success, failure
     # or skipped — and is skipped only when a person cancels the workflow.
     # merge-and-report (below) still `needs` both tracks with `if: always()`.
-    needs: [run-tests]
-    if: ${{ !cancelled() }}
+    needs: [renew-session, run-tests, run-shortcuts-tests]
+    if: ${{ !cancelled() && needs.renew-session.result == 'success' }}
     runs-on: ${{ vars.RUNNER_IMAGE || 'ubuntu-24.04' }}
     # WHY 180 (2026-09-29): real measured per-entity total test time (this
     # entity's UI+RBAC files combined, first-attempt durations summed from
@@ -350,7 +575,7 @@ jobs:
         run: npm ci
 
       # WHY bounded (2026-10-08): run 37669596623 hung 3h in apt-get update here. Per-attempt
-      # timeout + 3 attempts live in the script; step timeout is the backstop.
+      # timeout + 2 attempts live in the script; step timeout is the backstop.
       - name: Install Playwright browsers
         timeout-minutes: 10
         run: bash .github/scripts/install-playwright-browsers.sh --with-deps
@@ -359,6 +584,8 @@ jobs:
         env:
           ENV: staging
           CI: true
+          # ADR 0022: fail at minute 1 (not warn) when the adopted session is shorter than the 4 h run window
+          SESSION_ENFORCE_WINDOW: '1'
           NAVIGATION_TIMEOUT: 120000
           STAGING_APP_URL: ${{ secrets.STAGING_APP_URL }}
           STAGING_API_BASE_URL: ${{ secrets.STAGING_API_BASE_URL }}
@@ -394,28 +621,70 @@ jobs:
           exit $EXIT_CODE
 
       - uses: actions/upload-artifact@v6
+        id: upload_blob_report
         if: always()
+        continue-on-error: true
         with:
           name: blob-report-stage-formfields-${{ matrix.entity }}
+          overwrite: true
+          path: blob-report/
+          retention-days: 3
+          if-no-files-found: warn
+      # Same upload again when the first one failed (a network timeout): blob-report-stage-formfields is a merge input, so if this one fails too the job fails.
+      - name: Retry upload of blob-report-stage-formfields-${{ matrix.entity }} (first attempt failed)
+        if: always() && steps.upload_blob_report.outcome == 'failure'
+        uses: actions/upload-artifact@v6
+        with:
+          name: blob-report-stage-formfields-${{ matrix.entity }}
+          overwrite: true
           path: blob-report/
           retention-days: 3
           if-no-files-found: warn
 
       - uses: actions/upload-artifact@v6
+        id: upload_misc_errors
         if: always()
+        continue-on-error: true
         with:
           name: misc-errors-stage-formfields-${{ matrix.entity }}
+          overwrite: true
+          path: reports/staging/misc-errors.json
+          retention-days: 3
+          if-no-files-found: warn
+      # Same upload again when the first one failed (a network timeout): misc-errors-stage-formfields is a merge input, so if this one fails too the job fails.
+      - name: Retry upload of misc-errors-stage-formfields-${{ matrix.entity }} (first attempt failed)
+        if: always() && steps.upload_misc_errors.outcome == 'failure'
+        uses: actions/upload-artifact@v6
+        with:
+          name: misc-errors-stage-formfields-${{ matrix.entity }}
+          overwrite: true
           path: reports/staging/misc-errors.json
           retention-days: 3
           if-no-files-found: warn
 
       - uses: actions/upload-artifact@v6
+        id: upload_test_results
         if: always()
+        continue-on-error: true
         with:
           name: playwright-test-results-stage-formfields-${{ matrix.entity }}
+          overwrite: true
           path: test-results/
           if-no-files-found: ignore
           retention-days: 14
+
+      # WHY (2026-11-26, ADR 0019): this shard's capacity files (pre-run snapshot, post-run reading, gate error marker; a few KB) as their
+      # own tiny artifact, so merge-and-report can read them without app credentials and without downloading the large test-results/ above.
+      - uses: actions/upload-artifact@v6
+        id: upload_capacity
+        if: always()
+        continue-on-error: true
+        with:
+          name: capacity-stage-formfields-${{ matrix.entity }}
+          overwrite: true
+          path: test-results/capacity/
+          if-no-files-found: ignore
+          retention-days: 3
 
   # WHY this job exists and how it is isolated from the verdict (ADR 0009): the
   # formFields tests clean up after themselves, but a killed/cancelled run or a
@@ -452,7 +721,7 @@ jobs:
         run: npm ci
 
       # WHY bounded (2026-10-08): run 37669596623 hung 3h in apt-get update here. Per-attempt
-      # timeout + 3 attempts live in the script; step timeout is the backstop.
+      # timeout + 2 attempts live in the script; step timeout is the backstop.
       - name: Install Playwright browsers
         timeout-minutes: 10
         run: bash .github/scripts/install-playwright-browsers.sh --with-deps
@@ -480,9 +749,12 @@ jobs:
           exit 0
 
       - uses: actions/upload-artifact@v6
+        id: upload_field_config_reset
         if: always()
+        continue-on-error: true
         with:
           name: field-config-reset-staging
+          overwrite: true
           path: reports/staging/field-config-reset.json
           retention-days: 3
           if-no-files-found: ignore
@@ -498,7 +770,7 @@ jobs:
   # EmailTemplate.ts regardless of this sharding change).
   merge-and-report:
     name: merge report + notify
-    needs: [plan, run-tests, run-formfields-tests, reset-field-config]
+    needs: [plan, renew-session, run-tests, run-shortcuts-tests, run-formfields-tests, reset-field-config]
     if: always()
     runs-on: ${{ vars.RUNNER_IMAGE || 'ubuntu-24.04' }}
     timeout-minutes: 30
@@ -507,6 +779,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          # E1 (2026-11-25): the notify step shows the feature branch's own head commit for a merge push; that commit is the merge's second parent, so the clone must hold the history
+          fetch-depth: 0
           token: ${{ secrets.PIPELINE_TOKEN }}
 
       - uses: actions/setup-node@v5
@@ -516,6 +790,11 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      # WHY (2026-12-03, ADR 0022): the renew-session job's result; when it failed every test job was skipped and the run is not
+      # "Incomplete" for an unknown reason (verify-shard-completeness.sh writes it as the cause, as in sandbox.yml).
+      - name: Pass the renew-session result to the completeness check
+        run: echo "RENEW_SESSION_RESULT=${{ needs.renew-session.result }}" >> "$GITHUB_ENV"
 
       - name: Download all shard blob reports
         uses: actions/download-artifact@v6
@@ -530,7 +809,7 @@ jobs:
       # entities. Writes reports/staging/shard-completeness.json for history:sync
       # and notify; always exits 0 so merge/notify/reset still run.
       - name: Verify all shards reported
-        run: bash .github/scripts/verify-shard-completeness.sh staging "${{ needs.plan.outputs.shard_total }}" 6
+        run: bash .github/scripts/verify-shard-completeness.sh staging "${{ needs.plan.outputs.shard_total }}" 6 1
 
       - name: Merge shard reports into one HTML/JSON report
         run: npx playwright merge-reports --config=merge.config.ts ./all-blob-reports
@@ -575,6 +854,26 @@ jobs:
           name: field-config-reset-staging
           path: reports/staging
 
+      # WHY (2026-12-03, ADR 0022): the renewal line and, on a failed renewal, its cause for the email. continue-on-error: a
+      # missing artifact only omits the line.
+      - name: Download session info (renewal line for the email)
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@v6
+        with:
+          name: session-info-stage
+          path: reports/staging
+
+      # WHY (2026-11-26, ADR 0019): the shards' capacity files for the email's "Account capacity" section (the earliest pre-run snapshot, the
+      # latest post-run reading). continue-on-error: a missing artifact only makes the email say "capacity data unavailable".
+      - name: Download per-shard capacity snapshots
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@v6
+        with:
+          pattern: capacity-stage-*
+          path: reports/staging/capacity
+
       - name: Send notification email
         if: always()
         env:
@@ -594,8 +893,67 @@ jobs:
         run: npm run notify || true
 
       - uses: actions/upload-artifact@v6
+        id: upload_playwright_report
         if: always()
+        continue-on-error: true
         with:
           name: playwright-report-stage
+          overwrite: true
           path: reports/playwright-report/
           retention-days: 14
+
+  # WHY this job (2026-12-03, ADR 0022): a login inside a live session returns the SAME token, so a shard that starts on a session
+  # a previous run (or a laptop) left behind has only what is left of it: qa 47025408944 and stage 47025905352 began with 72-82 min
+  # left, the app's refresh cascade hit at ~04:16Z and the shards failed there. Same job as sandbox.yml's renew-session (API only,
+  # scripts/renew-session.ts): a role with less than the window left gets ONE logout + a fresh login, so every shard and formFields
+  # job logs in from globalSetup onto a fresh 12 h session. Safe here only because the `kylas-staging` concurrency group lets one run
+  # of this account at a time (dev.yml is NOT in it and runs on QA: a dev smoke that fails with 001002 at a qa start is
+  # re-run, docs/KNOWN_ISSUES_ACTIVE.md). The window is 480 min, not the 240 min a shard needs: formFields starts up to ~3 h after
+  # the core shards, so a session renewed at 241 min would reach it with ~60. A failed renewal skips every test job and is named in
+  # the email (renew-session-failed.json + RENEW_SESSION_RESULT). Placed last in the file on purpose (keeps this block clear of the
+  # job blocks other branches edit).
+  renew-session:
+    name: renew session if under the run window
+    runs-on: ${{ vars.RUNNER_IMAGE || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          token: ${{ secrets.PIPELINE_TOKEN }}
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Renew the sessions when under the run window
+        env:
+          ENV: staging
+          CI: true
+          # 480 min = core shards (180) + formFields (180) + reset (35) + margin; see the WHY above
+          SESSION_MIN_REMAINING_FOR_RUN_MS: '28800000'
+          STAGING_APP_URL: ${{ secrets.STAGING_APP_URL }}
+          STAGING_API_BASE_URL: ${{ secrets.STAGING_API_BASE_URL }}
+          STAGING_ADMIN_EMAIL: ${{ secrets.STAGING_ADMIN_EMAIL }}
+          STAGING_ADMIN_PASSWORD: ${{ secrets.STAGING_ADMIN_PASSWORD }}
+          STAGING_RESTRICTED_EMAIL: ${{ secrets.STAGING_RESTRICTED_EMAIL }}
+          STAGING_RESTRICTED_PASSWORD: ${{ secrets.STAGING_RESTRICTED_PASSWORD }}
+        run: npx ts-node scripts/renew-session.ts
+
+      - uses: actions/upload-artifact@v6
+        id: upload_session_info
+        if: always()
+        continue-on-error: true
+        with:
+          name: session-info-stage
+          overwrite: true
+          path: |
+            reports/staging/session-info.json
+            reports/staging/renew-session-failed.json
+          if-no-files-found: ignore
+          retention-days: 7

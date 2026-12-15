@@ -1,5 +1,10 @@
 import { test, expect } from '../../src/fixtures/index';
-import { ContactsPage } from '../../src/modules/contacts/ContactsPage';
+import {
+  ContactsPage,
+  CONTACT_ROW_MENU,
+  CONTACT_BULK_BAR,
+  CONTACT_READ_ONLY_DETAIL_MENU,
+} from '../../src/modules/contacts/ContactsPage';
 import {
   generateContactData,
   generateAdminContactData,
@@ -7,13 +12,16 @@ import {
   generateRestrictedContactData,
   generateMinimalContactData,
 } from '../../src/data/factories/contactFactory';
+import { config } from '../../config/config';
 import { logger } from '../../src/utils/logger';
 import { TasksPage } from '../../src/modules/tasks/TasksPage';
 import { generateTaskData } from '../../src/data/factories/taskFactory';
 import { MeetingsPage } from '../../src/modules/meetings/MeetingsPage';
 import { CallLogsPage } from '../../src/modules/call-logs/CallLogsPage';
+import { waitForRecordAction } from '../../src/utils/recordActionsApi';
 import { generateCallLogData } from '../../src/data/factories/callLogFactory';
 import { CompaniesPage } from '../../src/modules/companies/CompaniesPage';
+import { NotesPage } from '../../src/modules/notes/NotesPage';
 import { generateCompanyData, generateSharedCompanyData } from '../../src/data/factories/companyFactory';
 
 test.describe('Contacts RBAC', () => {
@@ -38,6 +46,9 @@ test.describe('Contacts RBAC', () => {
     await contactsPage.goToContactsList();
     const contactId = await contactsPage.createContact(contactData);
     await contactsPage.assertContactCreated(contactData, contactId ?? undefined);
+    expect(contactId, 'The created contact id').not.toBeNull();
+    // Live 2026-12-08: the owner's row menu has no Reassign for a restricted user
+    await contactsPage.assertRowMenuAndBulkBar(contactData.firstName, contactId!, CONTACT_ROW_MENU.restrictedOwn, CONTACT_BULK_BAR.own);
     logger.success('CR2 passed');
   });
 
@@ -76,7 +87,10 @@ test.describe('Contacts RBAC', () => {
 
   // ── CR5 ───────────────────────────────────────────────────
 
-  test('@regression admin shares contact Read only restricted user sees only Clone in ellipsis not Delete Share Reassign', async ({
+  // WHY one test for the read-only share (merged with the old CR12, "no productivity icons"): both need the same shared contact. The exact
+  // sets were read live on staging (2026-12-08): the detail menu offers Add Deal and Clone (not only Clone); the list row offers Open in new
+  // tab, Clone and Send WA Message; the bulk bar Email, Whatsapp, Run Campaign and Export; the right panel shows none of the icons.
+  test('@regression admin shares contact Read only restricted user sees the exact read-only menus and no productivity icons', async ({
     adminPage,
     restrictedPage,
   }) => {
@@ -92,16 +106,17 @@ test.describe('Contacts RBAC', () => {
     // WHY: Share with Read only — no extra permissions
     await adminContactsPage.shareContact(restrictedUserName, []);
     await restrictedContactsPage.goToContactDetailsById(contactId!);
-    await restrictedContactsPage.openEllipsisMenu();
-    // WHY: Read only — restricted should NOT see Delete, Share, Reassign
-    await restrictedContactsPage.assertEllipsisOptionNotVisible('Delete');
-    await restrictedContactsPage.assertEllipsisOptionNotVisible('Share');
-    await restrictedContactsPage.assertEllipsisOptionNotVisible('Reassign');
-    // WHY: Read only — Clone and Add Deal should be visible
-    const cloneOption = restrictedPage.locator('.dropdown-menu.show a.dropdown-item').filter({ hasText: 'Clone' });
-    await expect(cloneOption).toBeVisible({ timeout: 5000 });
-    const addDealOption = restrictedPage.locator('.dropdown-menu.show a.dropdown-item').filter({ hasText: 'Add Deal' });
-    await expect(addDealOption).toBeVisible({ timeout: 5000 });
+    await restrictedContactsPage.assertDetailMenu(CONTACT_READ_ONLY_DETAIL_MENU);
+    await restrictedContactsPage.assertRightPanelIconNotVisible('Notes');
+    await restrictedContactsPage.assertRightPanelIconNotVisible('Tasks');
+    await restrictedContactsPage.assertRightPanelIconNotVisible('Meetings');
+    await restrictedContactsPage.assertRightPanelIconNotVisible('Call Logs');
+    await restrictedContactsPage.assertRowMenuAndBulkBar(
+      contactData.firstName,
+      contactId!,
+      CONTACT_ROW_MENU.readOnlyShare,
+      CONTACT_BULK_BAR.readOnlyShare
+    );
     logger.success('CR5 passed');
   });
 
@@ -157,20 +172,15 @@ test.describe('Contacts RBAC', () => {
     await adminContactsPage.shareContact(restrictedUserName, ['note']);
     await restrictedContactsPage.goToContactDetailsById(contactId!);
     await restrictedContactsPage.assertRightPanelIconVisible('Notes');
-    await restrictedContactsPage.clickRightPanelIcon('Notes');
-    // WHY: Click textarea first to activate CKEditor
-    await restrictedPage.locator('textarea.notes-textarea').click();
-    await restrictedPage.waitForTimeout(1000);
+    // B6: addNoteFromPanel opens the Notes panel, waits for it to settle (no skeleton rows), adds the note and
+    // asserts the Notes card count went up by one; the note's own text is then asserted (the old check only saw
+    // that the first `div.row.pt-2.pl-2.pr-2` was visible, which also matches a loading skeleton row)
     const noteText = `Test note from restricted user ${Date.now()}`;
-    await restrictedPage.getByRole('textbox', { name: 'Rich Text Editor, main' }).fill(noteText);
-    await restrictedPage.waitForTimeout(500);
-    await restrictedPage.getByText('Add', { exact: true }).click();
-    await restrictedPage.waitForTimeout(1500);
-    // WHY: Verify note row appears after adding
-    const noteRow = restrictedPage.locator('div.row.pt-2.pl-2.pr-2').first();
-    await expect(noteRow).toBeVisible({ timeout: 10000 });
-    const noteRowText = await noteRow.textContent();
-    logger.success(`Note added and verified: ${noteRowText?.trim().substring(0, 80)}`);
+    await restrictedContactsPage.clickRightPanelIcon('Notes');
+    const notes = new NotesPage(restrictedPage);
+    await notes.addOwnNote(noteText, 'Contacts');
+    await notes.expectNoteText(noteText);
+    logger.success(`Note added and verified: ${noteText}`);
     logger.success('CR7 passed');
   });
 
@@ -203,7 +213,7 @@ test.describe('Contacts RBAC', () => {
     logger.success(`Task created: ${taskId}`);
     // WHY: Click Tasks icon again to refresh task list and verify task appears
     await restrictedContactsPage.clickRightPanelIcon('Tasks');
-    await restrictedPage.waitForTimeout(1000);
+    // B6: no pause: the retrying expect below waits for the task row
     const taskLocator = restrictedPage.locator('.task-details-wrapper').getByText(taskData.name).first();
     await expect(taskLocator).toBeVisible({ timeout: 10000 });
     logger.success(`Task verified in list: ${taskData.name}`);
@@ -282,9 +292,7 @@ test.describe('Contacts RBAC', () => {
     const meetingPostPromise = restrictedPage
       .waitForResponse(
         (res) =>
-          res.url().includes('/v1/meetings') &&
-          !res.url().includes('/reports/') &&
-          res.request().method() === 'POST',
+          /^\/v1\/meetings\/?$/.test(new URL(res.url()).pathname) && res.request().method() === 'POST',
         { timeout: 15000 }
       )
       .then(async (res) => ({ status: res.status(), body: await res.json().catch(() => ({})) }))
@@ -302,6 +310,7 @@ test.describe('Contacts RBAC', () => {
     ).toBe(true);
 
     const response = await meetingPostPromise;
+    expect(response, 'The meeting POST (/v1/meetings) should have been sent and answered').not.toBeNull();
     expect(response?.status, 'Expected the meeting POST to return 422').toBe(422);
     expect(
       response?.body?.errorCode,
@@ -371,7 +380,7 @@ test.describe('Contacts RBAC', () => {
 
     await restrictedContactsPage.goToContactDetailsById(contactId!);
     await restrictedContactsPage.clickRightPanelIcon('Meetings');
-    await restrictedPage.waitForTimeout(1000);
+    // B6: no pause: the retrying expect below waits for the meeting row
     const meetingEntry = restrictedPage.locator('.meeting__title').filter({ hasText: meetingTitle });
     await expect(meetingEntry).toBeVisible({ timeout: 10000 });
     logger.success(`Meeting verified in contact panel: ${meetingTitle}`);
@@ -394,28 +403,25 @@ test.describe('Contacts RBAC', () => {
     await adminContactsPage.searchAndOpenContact(contactData.firstName, contactId ?? undefined);
     const restrictedUserName = await adminContactsPage.getLoggedInUserName('restricted');
     await adminContactsPage.shareContact(restrictedUserName, ['call']);
+    // B6: the share must have applied for the restricted user before Log a call opens
+    await waitForRecordAction(restrictedPage, 'contacts', contactId!, 'call');
     await restrictedContactsPage.goToContactDetailsById(contactId!);
     await restrictedContactsPage.assertRightPanelIconVisible('Call Logs');
     await restrictedContactsPage.clickRightPanelIcon('Call Logs');
+    const callLogsPage = new CallLogsPage(restrictedPage);
     // WHY: Reload page to ensure Log a call button is fully loaded
     await restrictedPage.reload({ waitUntil: 'domcontentloaded' });
-    await restrictedPage.waitForTimeout(2000);
-    await restrictedPage.locator('button.btn.btn-primary', { hasText: 'Log a call' }).click();
-    await restrictedPage.waitForTimeout(1000);
+    // B6: the page has its data (skeleton gone) and the button is usable before it is clicked
+    await callLogsPage.waitForNoLoadingSkeleton();
+    const logACallButton = restrictedPage.locator('button.btn.btn-primary', { hasText: 'Log a call' });
+    await expect(logACallButton).toBeEnabled({ timeout: config.timeouts.expect });
+    await logACallButton.click();
+    await restrictedPage.locator('#callLogModal').waitFor({ state: 'visible', timeout: config.timeouts.expect });
     // WHY: Remove aria-hidden so Playwright can interact with modal — same as Leads pattern
     await restrictedPage.evaluate('document.querySelector("#callLogModal")?.removeAttribute("aria-hidden")');
-    const callLogsPage = new CallLogsPage(restrictedPage);
     const callLogData = generateCallLogData({ outcome: 'Connected' });
-    await restrictedPage.waitForTimeout(500);
-    // WHY: Check if call type dropdown already open — select first option if so
-    const callTypeMenu = restrictedPage.locator('.is-invalid__menu');
-    const callTypeMenuVisible = await callTypeMenu.isVisible().catch(() => false);
-    if (callTypeMenuVisible) {
-      await callTypeMenu.locator('.is-invalid__option').first().click({ force: true });
-      await restrictedPage.waitForTimeout(300);
-    } else {
-      await callLogsPage.fillCallType(callLogData.callType);
-    }
+    // B6: the Type menu opens together with the form (Leads traces), so it is picked from there, never toggled shut
+    await callLogsPage.fillCallTypeFromPanel(callLogData.callType);
     await callLogsPage.fillOutcome('Connected');
     await callLogsPage.fillPhoneNumber();
     await callLogsPage.fillCallSummary(callLogData.callSummary);
@@ -428,7 +434,7 @@ test.describe('Contacts RBAC', () => {
     // WHY: Navigate back to contact detail and verify call log appears in Call Logs section
     await restrictedContactsPage.goToContactDetailsById(contactId!);
     await restrictedContactsPage.clickRightPanelIcon('Call Logs');
-    await restrictedPage.waitForTimeout(1000);
+    // B6: no pause: the retrying expect below waits for the call log row
     const callLogEntry = restrictedPage.locator('.call-log-info').first();
     await expect(callLogEntry).toBeVisible({ timeout: 10000 });
     logger.success('Call log verified in contact panel');
@@ -436,32 +442,6 @@ test.describe('Contacts RBAC', () => {
   });
 
   // ── CR11 removed — Quotation panel empty for restricted user (app behavior)
-
-    // ── CR12 ──────────────────────────────────────────────────
-
-  test('@regression admin shares contact Read only restricted user sees no productivity icons', async ({
-    adminPage,
-    restrictedPage,
-  }) => {
-    test.setTimeout(480000);
-    const adminContactsPage = new ContactsPage(adminPage);
-    const restrictedContactsPage = new ContactsPage(restrictedPage);
-    const contactData = generateSharedContactData();
-    await adminContactsPage.goToContactsList();
-    const contactId = await adminContactsPage.createContact(contactData);
-    expect(contactId).not.toBeNull();
-    await adminContactsPage.searchAndOpenContact(contactData.firstName, contactId ?? undefined);
-    const restrictedUserName = await adminContactsPage.getLoggedInUserName('restricted');
-    // WHY: Share with Read only — no extra permissions
-    await adminContactsPage.shareContact(restrictedUserName, []);
-    await restrictedContactsPage.goToContactDetailsById(contactId!);
-    // WHY: Read only — NO productivity icons should be visible
-    await restrictedContactsPage.assertRightPanelIconNotVisible('Notes');
-    await restrictedContactsPage.assertRightPanelIconNotVisible('Tasks');
-    await restrictedContactsPage.assertRightPanelIconNotVisible('Meetings');
-    await restrictedContactsPage.assertRightPanelIconNotVisible('Call Logs');
-    logger.success('CR12 passed');
-  });
 
   // ── CR13 ──────────────────────────────────────────────────
 
@@ -502,6 +482,10 @@ test.describe('Contacts RBAC', () => {
     // a bare/empty-permissions share.
     await adminCompaniesPage.goToCompanyDetailsById(companyId!);
     await adminCompaniesPage.shareCompany(restrictedUserName, ['meeting']);
+    // B6: the shares must have applied for the restricted user before the call (and the other three) are
+    // used: the contact needs `call`, its company needs read
+    await waitForRecordAction(restrictedPage, 'contacts', contactId!, 'call');
+    await waitForRecordAction(restrictedPage, 'companies', Number(companyId), 'read');
     await restrictedContactsPage.goToContactDetailsById(contactId!);
     // WHY: Verify all 4 icons visible (Notes, Tasks, Meetings, Call Logs)
     await restrictedContactsPage.assertRightPanelIconVisible('Notes');
@@ -510,14 +494,12 @@ test.describe('Contacts RBAC', () => {
     await restrictedContactsPage.assertRightPanelIconVisible('Call Logs');
 
     // WHY: Verify Note — click Notes icon, add note, verify note row appears
+    // B6: see CR7 (settled panel, count + the note's own text)
+    const noteText = `Note-${Date.now()}`;
     await restrictedContactsPage.clickRightPanelIcon('Notes');
-    await restrictedPage.locator('textarea.notes-textarea').click();
-    await restrictedPage.waitForTimeout(1000);
-    await restrictedPage.getByRole('textbox', { name: 'Rich Text Editor, main' }).fill(`Note-${Date.now()}`);
-    await restrictedPage.waitForTimeout(500);
-    await restrictedPage.getByText('Add', { exact: true }).click();
-    await restrictedPage.waitForTimeout(1500);
-    await expect(restrictedPage.locator('div.row.pt-2.pl-2.pr-2').first()).toBeVisible({ timeout: 10000 });
+    const notes = new NotesPage(restrictedPage);
+    await notes.addOwnNote(noteText, 'Contacts');
+    await notes.expectNoteText(noteText);
     logger.success('Note created and verified');
 
     // WHY: Verify Task — click Tasks icon, create quick task
@@ -530,8 +512,10 @@ test.describe('Contacts RBAC', () => {
     expect(taskId).not.toBeNull();
     logger.success(`Task created: ${taskId}`);
     // WHY: Reload page after task creation before moving to next operation
+    const callLogsPage = new CallLogsPage(restrictedPage);
     await restrictedPage.reload({ waitUntil: 'domcontentloaded' });
-    await restrictedPage.waitForTimeout(2000);
+    // B6: the reloaded page has its data (skeleton gone) before the next panel icon is used
+    await callLogsPage.waitForNoLoadingSkeleton();
 
     // WHY: Verify Meeting — click Meetings icon, then #addMeeting button to open form
     await restrictedContactsPage.clickRightPanelIcon('Meetings');
@@ -543,31 +527,24 @@ test.describe('Contacts RBAC', () => {
     // WHY: same entity-summary permission-propagation lag tolerance as CR9b
     // — the company here was also just shared moments earlier.
     const meetingId = await meetingsPage.saveMeetingRetryOnEntitySummaryLag();
-    if (meetingId) {
-      logger.success(`Meeting created: ${meetingId}`);
-    } else {
-      logger.warn('Meeting ID not captured — meeting still created successfully');
-    }
+    // B6: the old branch only warned when no id was captured and went on, an unverified "still created"
+    expect(meetingId, 'Meeting creation should succeed (company also shared)').not.toBeNull();
+    logger.success(`Meeting created: ${meetingId}`);
     // WHY: Navigate back to contact detail page after meeting creation
     await restrictedContactsPage.goToContactDetailsById(contactId!);
 
     // WHY: Verify Call — click Call Logs icon, log call
     await restrictedContactsPage.clickRightPanelIcon('Call Logs');
-    await restrictedPage.waitForTimeout(1000);
-    await restrictedPage.locator('button.btn.btn-primary', { hasText: 'Log a call' }).click();
-    await restrictedPage.waitForTimeout(1000);
+    // B6: the panel has its data (skeleton gone) and the button is usable before it is clicked
+    await callLogsPage.waitForNoLoadingSkeleton();
+    const logACallButton = restrictedPage.locator('button.btn.btn-primary', { hasText: 'Log a call' });
+    await expect(logACallButton).toBeEnabled({ timeout: config.timeouts.expect });
+    await logACallButton.click();
+    await restrictedPage.locator('#callLogModal').waitFor({ state: 'visible', timeout: config.timeouts.expect });
     await restrictedPage.evaluate('document.querySelector("#callLogModal")?.removeAttribute("aria-hidden")');
-    const callLogsPage = new CallLogsPage(restrictedPage);
     const callLogData = generateCallLogData({ outcome: 'Connected' });
-    await restrictedPage.waitForTimeout(800);
-    const callTypeMenu = restrictedPage.locator('.is-invalid__menu');
-    const callTypeMenuOpen = await callTypeMenu.isVisible().catch(() => false);
-    if (callTypeMenuOpen) {
-      await callTypeMenu.locator('.is-invalid__option').first().click({ force: true });
-      await restrictedPage.waitForTimeout(300);
-    } else {
-      await callLogsPage.fillCallType(callLogData.callType);
-    }
+    // B6: the Type menu opens together with the form (Leads traces), so it is picked from there, never toggled shut
+    await callLogsPage.fillCallTypeFromPanel(callLogData.callType);
     await callLogsPage.fillOutcome('Connected');
     await callLogsPage.fillPhoneNumber();
     await callLogsPage.fillCallSummary(callLogData.callSummary);
@@ -671,69 +648,20 @@ test.describe('Contacts RBAC', () => {
     const restrictedUserName = await adminContactsPage.getLoggedInUserName('restricted');
     await adminContactsPage.shareContact(restrictedUserName, ['note']);
     await restrictedContactsPage.goToContactDetailsById(contactId!);
-    // WHY the page object's Notes click, then the Notes card is scoped and its
-    // skeleton rows awaited before ANY count is read: opening the Notes panel
-    // fires GET /v1/notes/relation, and until it renders the card shows
-    // react-loading-skeleton placeholder rows that match the page-wide
-    // `div.row.pt-2.pl-2.pr-2` selector — a one-shot count() read them as notes
-    // (the confirmed root cause of this test's flake, and of CO9 / COR17 — see
-    // BasePage.notesPanel()). Counts are asserted with the retrying
-    // toHaveCount(), never a one-shot count() + toBe().
     await restrictedContactsPage.clickRightPanelIcon('Notes');
-    const { rows: noteRows, waitForSettled } = restrictedContactsPage.notesPanel();
-    await waitForSettled();
+    // The adds, the counts, the delete and the text checks all go through NotesPage (the one notes API); the own tab is "Contacts".
+    const notes = new NotesPage(restrictedPage);
     // WHY: Capture baseline before adding notes — entity may have pre-existing notes from prior runs
-    const baselineCount = await noteRows.count();
-    const richTextEditor = restrictedPage.getByRole('textbox', { name: 'Rich Text Editor, main' });
-    // WHY: Add first note — this note will be kept
-    await restrictedPage.locator('textarea.notes-textarea').click();
-    await richTextEditor.waitFor({ state: 'visible', timeout: 10000 });
-    await richTextEditor.fill('Note to keep');
-    await restrictedPage.getByText('Add', { exact: true }).click();
-    await waitForSettled();
-    await expect(noteRows, 'Note count should be baseline + 1 after the first add').toHaveCount(
-      baselineCount + 1,
-      { timeout: 10000 }
-    );
-    // WHY: Add second note — this note will be deleted
-    await restrictedPage.locator('textarea.notes-textarea').click();
-    await richTextEditor.waitFor({ state: 'visible', timeout: 10000 });
-    await richTextEditor.fill('Note to delete');
-    await restrictedPage.getByText('Add', { exact: true }).click();
-    await waitForSettled();
-    // WHY: Verify both new notes were added on top of baseline
-    await expect(noteRows, 'Note count should be baseline + 2 after the second add').toHaveCount(
-      baselineCount + 2,
-      { timeout: 10000 }
-    );
-    // WHY: Delete the first note (newest first display) — "Note to delete" was added last so appears first
-    await noteRows.first().locator('button[data-toggle="dropdown"]').click();
-    await restrictedPage
-      .locator('.dropdown-menu.show .dropdown-item')
-      .filter({ hasText: 'Delete' })
-      .click();
-    // WHY: Confirm delete in modal
-    const confirmDelete = restrictedPage.locator('button#confirm.btn-danger');
-    await confirmDelete.waitFor({ state: 'visible', timeout: 5000 });
-    await confirmDelete.click();
-    await waitForSettled();
-    // WHY: Verify count dropped by 1 relative to baseline
-    await expect(noteRows, 'Note count should be baseline + 1 after the delete').toHaveCount(
-      baselineCount + 1,
-      { timeout: 10000 }
-    );
-    // WHY: Note text lives in CKEditor iframes — skip the active editor iframe (title="Rich Text Editor, main")
-    // and use innerText (excludes hidden/removed nodes) to check only saved-note display iframes
-    const checkNoteText = async (text: string): Promise<boolean> =>
-      restrictedPage.evaluate((t) => {
-        for (const iframe of Array.from(document.querySelectorAll('iframe'))) {
-          if (iframe.title && iframe.title.includes('Rich Text Editor')) continue;
-          try { if (iframe.contentDocument?.body?.innerText?.includes(t)) return true; } catch {}
-        }
-        return false;
-      }, text);
-    expect(await checkNoteText('Note to delete')).toBe(false);
-    expect(await checkNoteText('Note to keep')).toBe(true);
+    const baselineCount = await notes.ownNoteCount('Contacts');
+    await notes.addOwnNote('Note to keep', 'Contacts');
+    // WHY: the second note is the one deleted ("newest first": it is listed first)
+    await notes.addOwnNote('Note to delete', 'Contacts');
+    await notes.expectOwnNoteCount('Contacts', baselineCount + 2, 'Note count should be baseline + 2 after the two adds');
+    await notes.deleteFirstOwnNote('Contacts');
+    await notes.expectOwnNoteCount('Contacts', baselineCount + 1, 'Note count should be baseline + 1 after deleting one note');
+    // WHY: the text proves WHICH note went (a count alone would also pass if the wrong one were removed)
+    await notes.expectNoteTextAbsent('Note to delete');
+    await notes.expectNoteText('Note to keep');
     logger.success('CR17 passed');
   });
 
@@ -743,7 +671,7 @@ test.describe('Contacts RBAC', () => {
 
   // ── CR19 ──────────────────────────────────────────────────
 
-  test('@prodSafe restricted user should navigate to contacts list page on production', async ({
+  test('@regression @prodSafe restricted user should navigate to contacts list page on production', async ({
     restrictedPage,
   }) => {
     const contactsPage = new ContactsPage(restrictedPage);
