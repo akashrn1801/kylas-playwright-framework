@@ -55,5 +55,11 @@ check(/Environment pressure/.test(t) && /6 answers with HTTP 429, 4 with a 5xx, 
 check(/API calls \(tests\)/.test(t) && /Login/.test(t) && /Setup \(globalSetup\)/.test(t) && /Browser \(page\)/.test(t) && /Shards with the most pressure/.test(t), 'P15 the card has the four layer rows and the shard table');
 check(/2 more 429 answers came from third-party hosts/.test(t), 'P16 the third-party 429s are named apart');
 check(Buffer.byteLength(EmailTemplate.compactStyles(html)) < 100 * 1024, 'P17 the email with the card stays under Gmail\'s 100 KB');
+// A list page that stayed blank for a whole wait (kind blank-app-page, run #274) is an environment event of its own
+const blankRun = summarizePressure([{ shard: 'staging-1', events: [{ kind: 'blank-app-page', outcome: 'failed', timestamp: '2026-12-10T18:38:23.000Z', layer: 'page', detail: 'Reports list: /sales/reports/leads/list' }] }]);
+check(blankRun.total.blankPages === 1 && blankRun.byLayer.page.blankPages === 1 && blankRun.byShard[0].counts.blankPages === 1, 'P18 a blank list page is counted on the page layer and on its shard');
+check(/a list page stayed blank for a whole wait 1 time/.test(blankRun.headline) && !/^none recorded/.test(blankRun.headline), 'P19 the headline names it, and a run with only that event is not "none recorded"', blankRun.headline);
+(r.ctx as { miscErrors?: unknown }).miscErrors = { ...((r.ctx as { miscErrors?: object }).miscErrors ?? {}), recoveryByShard: [{ shard: 'staging-1', events: [{ kind: 'blank-app-page', outcome: 'failed', timestamp: '2026-12-10T18:38:23.000Z', layer: 'page' }] }] } as never;
+check(/Blank/.test(text(new EmailTemplate().htmlReadable(r.ctx))), 'P20 the email card has a Blank column');
 process.stdout.write(`\n${total - failed}/${total} checks passed\n`);
 process.exit(failed === 0 ? 0 : 1);

@@ -13,6 +13,7 @@
  *   X1-X6  a list skeleton that clears after the old fixed 15 s bound: stretched by recent latency and by a call still in flight, bounded by the cap and the test clock (run #272 NT3)
  *   W1-W6  an Add form whose own read answered 429 and opened EMPTY: reopened, on the 429 ladder, never when filled, a named failure when it never clears (run #272)
  *   V1-V5  a react-select menu that is re-rendered shut while an attempt waits: every attempt reopens it only when it is closed (run #272, call-logs:756)
+ *   B1-B10 a list page the app never rendered anything on: fails by name after ONE full wait (not three), counted as an environment event; slow, 429, Forbidden, sign-in and transport-failure pages keep their recovery (run #274)
  * Run: npm run check:ui-resilience
  */
 process.env.ENV = 'qa';
@@ -103,6 +104,14 @@ class Probe extends BasePage {
   pickRandom(options: Locator, opts: MenuOpts): Promise<string> {
     return this.selectRandomOptionWithRetry(options, 'probe select', { force: true, ...opts });
   }
+  entityList(): Promise<void> {
+    return this.waitForEntityListPage((res) => /\/v1\/things-list/.test(res.url()), this.page.locator('.rt-table'), 'Probe');
+  }
+  /** the guard switched off: what waitForEntityListPage was before run #274 (the mutation for B2) */
+  entityListWithoutGuard(): Promise<void> {
+    this.readAppRenderedNothing = async () => ({ blank: false, why: 'guard switched off (mutation)' });
+    return this.entityList();
+  }
   rendered(locator: Locator, timeout = 12000): Promise<void> {
     return this.waitForRendered(locator, 'probe block', timeout);
   }
@@ -115,6 +124,8 @@ class Probe extends BasePage {
 let limitedLoads = 0; // how many of the next /list loads get a 429 from /v1/items
 let itemsStatus = 200;
 let hangPath = false;
+const blankLoads: Record<string, number> = {}; // page loads of /list-blank per mode
+let blankRateLimited = 0; // how many of the next /list-blank?mode=limited loads show the 429 page
 let nextFakeUserId = 100; // /v1/users/me of the fake app answers a new id each time, so the relation targets cache never hits
 const ks = { remaining429: 0, loadIs429: false, loads: 0, usersMe: 'ok' as 'ok' | '401', usersMeDelayMs: 0 }; // the fake shortcuts start-up
 const lookupModes: string[] = []; // what the next /v1/companies/lookup answers: 'ok' | 'premature' | 'other400'
@@ -357,6 +368,44 @@ const server = http.createServer((req, res) => {
     }
     res.writeHead(itemsStatus, { 'content-type': 'application/json' });
     res.end(itemsStatus === 200 ? '["a","b"]' : '{"code":"x"}');
+    return;
+  }
+  if (url === '/list-blank') {
+    const mode = new URL(req.url ?? '', 'http://x').searchParams.get('mode') ?? 'blank';
+    blankLoads[mode] = (blankLoads[mode] ?? 0) + 1;
+    res.writeHead(200, { 'content-type': 'text/html' });
+    const table = "document.body.insertAdjacentHTML('beforeend', '<table class=\"rt-table\"><tr><td>row</td></tr></table>');";
+    const script: Record<string, string> = {
+      // run #274: the app's start-up calls answer, then nothing is ever drawn
+      blank: "fetch('/v1/ui/apps/settings').catch(() => undefined);",
+      healthy: `fetch('/v1/things-list').then(() => { ${table} });`,
+      slow: `fetch('/v1/things-list?ms=2200').then(() => { ${table} });`,
+      forbidden: "document.body.innerHTML = '<h1>Forbidden</h1>'; fetch('/v1/ui/apps/settings').catch(() => undefined);",
+      broken: "fetch('/v1/things-broken').catch(() => undefined);",
+    };
+    if (mode === 'limited' && blankRateLimited > 0) {
+      blankRateLimited -= 1;
+      res.end(`<!doctype html><body><h1>Whoa! Too many requests at once!</h1><button onclick="location.reload()">Refresh</button></body>`);
+      return;
+    }
+    res.end(`<!doctype html><body><script>${script[mode === 'limited' ? 'healthy' : mode]}</script></body>`);
+    return;
+  }
+  if (url === '/v1/things-list') {
+    const ms = Number(new URL(req.url ?? '', 'http://x').searchParams.get('ms') ?? '0');
+    setTimeout(() => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('[]');
+    }, ms);
+    return;
+  }
+  if (url === '/v1/ui/apps/settings') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{}');
+    return;
+  }
+  if (url === '/v1/things-broken') {
+    req.socket.destroy(); // a transport failure (not an abort by the page)
     return;
   }
   if (url === '/v1/hang') {
@@ -1206,6 +1255,103 @@ async function main(): Promise<void> {
       check(/failed to select any of 1 options after 3 attempts/.test(message) && /could not|shows no options|waitFor|Timeout/.test(message) && Date.now() - t0 < 15000, 'V4 a menu that cannot be reopened fails by name after 3 bounded attempts', message.slice(0, 240));
       check((await clicks(page)) === 3, 'V4 it tried to reopen once per attempt, no more', String(await clicks(page)));
       await page.context().close();
+    }
+
+    // B1-B10: a list page the app never rendered anything on (run #274: 3 x 120 s per test, here with a 1.5 s navigation timeout)
+    {
+      const realNavigation = config.timeouts.navigation;
+      (config.timeouts as { navigation: number }).navigation = 1500;
+      const listEvents = (): Array<{ kind: string; outcome: string }> => events.filter((e) => e.kind === 'blank-app-page');
+      const openList = async (mode: string, query = ''): Promise<{ page: Page; probe: Probe }> => {
+        retryLedger.beginTest();
+        events.length = 0;
+        blankLoads[mode] = 0;
+        const page = await (await browser.newContext()).newPage();
+        const probe = new Probe(page);
+        await page.goto(`${base}/list-blank?mode=${mode}${query}`);
+        return { page, probe };
+      };
+      const run = async (fn: () => Promise<void>): Promise<{ message: string; ms: number }> => {
+        const t0 = Date.now();
+        let message = '';
+        try {
+          await fn();
+        } catch (error) {
+          message = String(error);
+        }
+        return { message, ms: Date.now() - t0 };
+      };
+      try {
+        // B1: the signature fails by name after the first wait, with the page state in the message, one page load only (no reload retry)
+        let { page, probe } = await openList('blank');
+        const blank = await run(() => probe.entityList());
+        check(/Probe list: the app rendered nothing for \d+ms/.test(blank.message) && /\[page state\]/.test(blank.message) && /\.rt-table=0/.test(blank.message), 'B1 the blank-page signature fails by name with the page state in the message', blank.message.slice(0, 300));
+        check(blank.ms < 3300 && blankLoads.blank === 1, 'B2 it fails after ONE wait (about 1.5 s here), and the table wait and the reload retry are not repeated (1 page load)', `${blank.ms} ms, loads ${blankLoads.blank}`);
+        check(listEvents().length === 1 && listEvents()[0].outcome === 'failed', 'B3 it is counted once as an environment event (kind blank-app-page)', JSON.stringify(events));
+        await page.context().close();
+
+        // B4: mutation: the guard switched off = the old code: three waits and a reload, no name
+        ({ page, probe } = await openList('blank'));
+        const old = await run(() => probe.entityListWithoutGuard());
+        check(old.ms >= 4200 && blankLoads.blank === 2 && !/rendered nothing/.test(old.message) && /list table should be visible/.test(old.message), 'B4 mutation: without the guard the same page takes 3 waits (about 4.5 s) and a reload, and fails unnamed', `${old.ms} ms, loads ${blankLoads.blank}, ${old.message.slice(0, 160)}`);
+        check(listEvents().length === 0, 'B4 mutation: and nothing is counted');
+        await page.context().close();
+
+        // B5: never a pass or a skip: the call rejects with an Error and nothing is annotated as skipped
+        ({ page, probe } = await openList('blank'));
+        let resolved = false;
+        let rejection: unknown = null;
+        try {
+          await probe.entityList();
+          resolved = true;
+        } catch (error) {
+          rejection = error;
+        }
+        check(!resolved && rejection instanceof Error, 'B5 the wait rejects with an Error: it is never a pass and never a skip');
+        await page.context().close();
+
+        // B6: a healthy list returns at once and is not counted
+        ({ page, probe } = await openList('healthy'));
+        const healthy = await run(() => probe.entityList());
+        check(healthy.message === '' && healthy.ms < 1400 && listEvents().length === 0, 'B6 a healthy list is untouched and not counted', `${healthy.ms} ms ${healthy.message.slice(0, 120)}`);
+        await page.context().close();
+
+        // B7: slow but answering: the call is still unanswered at the end of the first wait, so the existing wait runs on and the table arrives
+        ({ page, probe } = await openList('slow'));
+        const slow = await run(() => probe.entityList());
+        check(slow.message === '' && listEvents().length === 0 && (await page.locator('.rt-table').count()) === 1, 'B7 a slow but answering list keeps the existing wait and renders (no guard)', `${slow.ms} ms ${slow.message.slice(0, 160)}`);
+        await page.context().close();
+
+        // B8: the app's 429 page keeps its recovery (Refresh), then the list renders
+        blankRateLimited = 2;
+        ({ page, probe } = await openList('limited'));
+        const limited = await run(() => probe.entityList());
+        check(limited.message === '' && listEvents().length === 0 && (await page.locator('.rt-table').count()) === 1, 'B8 the 429 page is recovered by the existing refreshes and the list renders (no guard)', limited.message.slice(0, 200));
+        await page.context().close();
+
+        // B9: a Forbidden page and the sign-in page are not the signature: the old sequence still runs (reload and a second wait), never named "rendered nothing"
+        ({ page, probe } = await openList('forbidden'));
+        const forbidden = await run(() => probe.entityList());
+        check(!/rendered nothing/.test(forbidden.message) && blankLoads.forbidden === 2 && listEvents().length === 0, 'B9 a Forbidden page keeps the existing path (reload, second wait) and is not counted as blank', `loads ${blankLoads.forbidden} ${forbidden.message.slice(0, 120)}`);
+        await page.context().close();
+        retryLedger.beginTest();
+        events.length = 0;
+        blankLoads.signin = 0;
+        const signedOut = await (await browser.newContext()).newPage();
+        const signedOutProbe = new Probe(signedOut);
+        await signedOut.goto(`${base}/signIn`);
+        const signIn = await run(() => signedOutProbe.entityList());
+        check(!/rendered nothing/.test(signIn.message) && /list table should be visible/.test(signIn.message) && listEvents().length === 0, 'B9 the sign-in page keeps the existing path and is not counted as blank', signIn.message.slice(0, 160));
+        await signedOut.context().close();
+
+        // B10: a /v1/ call that failed at transport level (not an abort) is not the signature: the reload retry that may fix it still runs
+        ({ page, probe } = await openList('broken'));
+        const broken = await run(() => probe.entityList());
+        check(!/rendered nothing/.test(broken.message) && blankLoads.broken === 2 && listEvents().length === 0, 'B10 a transport failure keeps the existing reload retry and is not counted as blank', `loads ${blankLoads.broken} ${broken.message.slice(0, 120)}`);
+        await page.context().close();
+      } finally {
+        (config.timeouts as { navigation: number }).navigation = realNavigation;
+      }
     }
   } finally {
     await browser.close();
