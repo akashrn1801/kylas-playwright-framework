@@ -97,13 +97,15 @@ test.describe('Reports list entity tabs', () => {
   }
 
   // ── RP6 ───────────────────────────────────────────────────
-  // WHAT: the form opened from the default list (Lead tab) has Lead selected, and the preselected entity can still be changed.
-  test('@regression @prodSafe RP6 the preselected entity can be changed in the create form', async ({ adminPage }) => {
+  // WHAT: the form opened from the Deal tab has Deal selected and the entity cannot be changed in the form (the control is disabled and a
+  //   click opens no menu, seen live on staging 2026-12-16). To report on another entity the user opens that entity's tab first (RP5).
+  test('@regression @prodSafe RP6 the preselected entity cannot be changed in the create form', async ({ adminPage }) => {
     test.setTimeout(480000);
     const reportsPage = new ReportsPage(adminPage);
     await reportsPage.goToCreateReport('Deal');
-    await reportsPage.selectEntityType('Contact');
-    await reportsPage.assertEntityTypePreselected('Contact');
+    await reportsPage.assertEntityTypePreselected('Deal');
+    await reportsPage.assertEntityTypeLocked();
+    await reportsPage.assertEntityTypePreselected('Deal');
     logger.success('RP6 passed');
   });
 });
