@@ -1051,7 +1051,7 @@ test.describe('Reports', () => {
   // test ("mid-form switch") that was never actually written. Adding it
   // now closes that real gap rather than silently under-delivering on the
   // original plan.
-  test('@regression admin should switch entity type chart type and report type mid form and confirm dimension is cleared or preserved correctly', async ({
+  test('@regression admin should switch chart type and report type mid form and confirm dimension is cleared or preserved correctly', async ({
     adminPage,
   }) => {
     test.setTimeout(480000);
@@ -1060,23 +1060,18 @@ test.describe('Reports', () => {
     await reportsPage.selectDimension(0, 'Owner');
     await expect(reportsPage.getDimensionControlLocator(0)).toContainText('Owner');
 
-    // 1. Entity Type change: CONFIRMED destructive — clears Dimension back
-    // to its empty "Choose" placeholder.
-    await reportsPage.selectEntityType('Deal');
-    await expect(reportsPage.getDimensionControlLocator(0)).not.toContainText('Owner');
+    // (The Entity Type change that used to be step 1 is gone: since the entity-lock change the entity is fixed by the tab the form
+    // was opened from and cannot be changed in the form, see ReportsPage.goToCreateReport() and RP6.)
 
-    // 2. Chart Type change: CONFIRMED non-destructive — re-select a
-    // Dimension (Deal's own option list), then prove Chart Type leaves it
-    // alone.
-    await reportsPage.selectDimension(0, 'Owner');
-    await expect(reportsPage.getDimensionControlLocator(0)).toContainText('Owner');
+    // 1. Chart Type change: CONFIRMED non-destructive — the Dimension
+    // chosen above stays after the chart type changes.
     await reportsPage.selectChartTypeOnForm('Pie');
     await expect(reportsPage.getDimensionControlLocator(0)).toContainText('Owner');
 
-    // 3. Report Type (category) change: CONFIRMED destructive — same
-    // clearing behavior as Entity Type, despite Multi Dimensional's only
-    // structural difference being "allows more rows," not a different
-    // Dimension concept.
+    // 2. Report Type (category) change: CONFIRMED destructive — clears
+    // Dimension back to its empty "Choose" placeholder, despite Multi
+    // Dimensional's only structural difference being "allows more rows,"
+    // not a different Dimension concept.
     await reportsPage.selectCategory('Multi Dimensional');
     await expect(reportsPage.getDimensionControlLocator(0)).not.toContainText('Owner');
     logger.success('R37 passed');

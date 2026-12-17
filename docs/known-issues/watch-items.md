@@ -3,7 +3,7 @@
 > **Purpose:** Open or unverified items whose evidence is a one-time observation or a never-run CI/Jenkins path, moved from `docs/KNOWN_ISSUES_ACTIVE.md` to keep that file under its budget. IDs are unchanged; each is still tracked and listed in the pointer lines of the active file (some entries were shortened to conclusion + next check on 2026-12-07).
 > **Read when:** you touch the code, workflow or Jenkinsfile an entry names, or a CI/report failure looks like one of them.
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-12-15 @ 6d6cda9 (the commit sandbox #275 ran on; the later f454be1 only adds workflow files)
+> **Last verified:** 2026-12-16 @ 61918d8
 
 Older entries (KI-34 to KI-07, 2026-10 and 2026-11): [watch-items-2026-11.md](./watch-items-2026-11.md).
 
@@ -81,9 +81,10 @@ Closing one: move a ≤15-line summary to its resolved topic file and delete it 
 
 ### Reports create form (QA 2026-12-07): the entity comes from the tab it is opened from
 
-Verified live on all nine tabs (Lead, Deal, Contact, Company, Task, Meeting, Call log, Email, Quotation): "Create New Report" opens `/sales/reports/create` with Entity Type preset to the tab's entity; from the default list or by URL it shows Lead; the control stays changeable. The option click once hit "element was detached" (unexplained); restricted user not confirmed.
+Verified live on all nine tabs (Lead, Deal, Contact, Company, Task, Meeting, Call log, Email, Quotation): "Create New Report" opens `/sales/reports/create` with Entity Type preset to the tab's entity; from the default list or by URL it shows Lead. UPDATE 2026-12-16 (staging, admin and restricted): the control is now LOCKED (below). The option click once hit "element was detached" (unexplained); restricted user not confirmed.
 - Validation carousel (QA + staging 2026-12-07, 25 ms probes): "next" changes the counter first; ~130 ms later the app moves focus from the button to the field the message names and, for Dimensions, opens its invalid-state menu with a fixed full-viewport overlay (`css-1dsbpcp`) that swallows the next click (`reports.spec:556` failed 2/2 QA, 2/3 even with an instant menu check). `assertValidationCarouselContains` now awaits the button losing focus (`waitForCarouselFocusHandOff`) then `ensureNoOpenMenu()` (Escape). Callers: `reports.spec:581/588`, `reports.rbac:409`.
-- Fix: `ReportsPage.goToCreateReport(tab)` opens that tab's list and asserts the preselection (`assertEntityTypePreselected`); `fillReportForm` re-selects only when another entity shows. `ReportListTab` = creatable types + Email. Callers checked (reports, reports.rbac, dashboard UI and RBAC); the mid-form switch test keeps `selectEntityType('Deal')` on purpose. New: `reportEntityTabs.spec.ts` RP5 (one per tab) and RP6; they leave without saving.
+- Fix: `ReportsPage.goToCreateReport(tab)` opens that tab's list and asserts the preselection (`assertEntityTypePreselected`); `fillReportForm` now throws when the form is not on the data's entity (see the 2026-12-16 lock note). `ReportListTab` = creatable types + Email. Callers checked (reports, reports.rbac, dashboard UI and RBAC); `selectEntityType` is removed (the mid-form test no longer switches the entity). New: `reportEntityTabs.spec.ts` RP5 (one per tab) and RP6; they leave without saving.
+- **Entity lock (staging 2026-12-16, qa has it, prod does not yet):** opened from an entity tab, the create form shows that entity and locks it. Reports: Entity Type input `disabled=true`, control class `is-invalid__control--is-disabled`, click opens no menu (Chart Type beside it: enabled, menu opens); a plain Playwright click on it times out (pointer events ignored). Same on staging for the restricted user. Seen locked (screenshots) on Manage Pipelines, Canned Messages and Email Templates (greyed select); fixed entity (no choice) on Workflows, Picklist Dependencies and Custom Fields; Field Rules, Scoring Rules and Layouts show no entity field. Only Reports code selected an entity in a create form. Tests: RP6 asserts the lock (`assertEntityTypeLocked`); `skipIfQuotationEntityTypeUnavailable` checks the Quotation tab (the menu click failed 5/5 on QA, run 49532185739); the mid-form test dropped only its entity switch.
 
 ## Moved from KNOWN_ISSUES_ACTIVE.md on 2026-12-08 (verbatim, to keep that file inside 30k)
 
