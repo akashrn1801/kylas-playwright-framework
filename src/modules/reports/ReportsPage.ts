@@ -250,10 +250,9 @@ export class ReportsPage extends BasePage {
     this.page
       .locator('[id="report_12_input_category"]')
       .locator('xpath=ancestor::div[contains(@class,"is-invalid__control")]');
+  private readonly entityTypeInput = (): Locator => this.page.locator('[id="report_31_input_reportType"]');
   private readonly entityTypeControl = (): Locator =>
-    this.page
-      .locator('[id="report_31_input_reportType"]')
-      .locator('xpath=ancestor::div[contains(@class,"is-invalid__control")]');
+    this.entityTypeInput().locator('xpath=ancestor::div[contains(@class,"is-invalid__control")]');
   // the Entity Type control's value (the create form preselects the entity of the tab it was opened from)
   private readonly entityTypeValue = (): Locator => this.entityTypeControl().locator('.is-invalid__single-value');
   private readonly chartTypeControl = (): Locator =>
@@ -960,8 +959,9 @@ export class ReportsPage extends BasePage {
   // session, with no session-expiry cause; both times, reaching the same
   // page via the list page's own "Create New Report" button worked cleanly.
   // The create form takes its Entity Type from the list tab it is opened from (QA, seen live 2026-12-07 on all nine tabs: the control
-  // already shows that tab's entity; the control stays changeable; opened from the default list or by the /sales/reports/create URL it
-  // shows Lead). So an entity is chosen by opening ITS tab, not by selecting it in the form.
+  // already shows that tab's entity; opened from the default list or by the /sales/reports/create URL it shows Lead). Since the
+  // entity-lock change (staging, seen live 2026-12-16, admin and restricted) the control is also LOCKED: its input is `disabled` and its
+  // control has `is-invalid__control--is-disabled`, a click opens no menu. So an entity is chosen by opening ITS tab, never in the form.
   async goToCreateReport(entityType?: ReportListTab): Promise<void> {
     logger.info(`Opening Create Report form${entityType ? ` from the ${entityType} tab` : ''}`);
     await this.goToReportsList(entityType);
@@ -978,6 +978,20 @@ export class ReportsPage extends BasePage {
     await this.withSessionExpiryRecovery(() =>
       expect(this.entityTypeValue(), `The create form should open with "${entityType}" preselected`).toHaveText(entityType, { timeout: config.timeouts.expect })
     );
+  }
+
+  // WHAT: the Entity Type control cannot be changed in the create form. HOW: the control carries the disabled class and its input is
+  // disabled (seen live on staging 2026-12-16); a click must open no menu. The click is `force`d past Playwright's actionability check on
+  // purpose: a plain click on this control times out because the control ignores pointer events, which is the lock, not a flake.
+  async assertEntityTypeLocked(): Promise<void> {
+    await this.withSessionExpiryRecovery(async () => {
+      await expect(this.entityTypeControl(), 'The Entity Type control should carry the disabled class').toHaveClass(/is-invalid__control--is-disabled/, {
+        timeout: config.timeouts.expect,
+      });
+      await expect(this.entityTypeInput(), 'The Entity Type input should be disabled').toBeDisabled({ timeout: config.timeouts.expect });
+    });
+    await this.entityTypeControl().click({ force: true, timeout: config.timeouts.expect });
+    await expect(this.page.locator('.is-invalid__menu'), 'Clicking the locked Entity Type control should open no menu').toHaveCount(0);
   }
 
   async goToReportDetails(reportId: string): Promise<void> {
@@ -1002,40 +1016,34 @@ export class ReportsPage extends BasePage {
     await this.selectExactFromIsInvalidMenu(this.categoryControl(), category, 'Report Type (category)');
   }
 
-  async selectEntityType(entityType: ReportEntityType): Promise<void> {
-    await this.selectExactFromIsInvalidMenu(this.entityTypeControl(), entityType, 'Entity Type (reportType)');
-  }
-
   // WHY this wrapper exists (2026-09-09, same pattern as
   // BasePage.skipDedicatedCustomFieldTestIfAbsent() / each module's own
   // skipIfCustomFieldsAbsent() — Rule 7): the Reports "Quotation" entity
-  // type is confirmed deployed to QA only as of this date, NOT yet to
-  // stage/prod — confirmed directly, not assumed: qa run 34333426206
-  // passed both Quotation-entity-type report tests cleanly (2.4m/2.5m,
-  // first attempt), while main run 34357689027 (ENV=prod) failed both
-  // with `.is-invalid__menu` timing out waiting for an "Quotation" option
-  // that genuinely does not exist in that environment's dropdown yet — a
-  // real config/deployment gap, not a flake or a locator bug. A LIVE
-  // presence check is used deliberately instead of a static
-  // `config.env === 'qa'` string check: it is self-healing — once
-  // Quotation reporting ships to stage/prod, this check finds the option
-  // present and stops skipping automatically, with zero code changes
-  // required anywhere. Must be called BEFORE any test-data creation (not
-  // after `verifyRunCountForEntity()` starts) so a skip on an
-  // undeployed environment doesn't leave orphaned Quotation records
-  // behind. Safe to delete this call site entirely once the team is
-  // confident Quotation reporting is live everywhere — not required for
-  // correctness, since the check is a no-op the moment the option exists.
+  // type was deployed to QA only at that date, NOT to stage/prod — confirmed
+  // directly: main run 34357689027 (ENV=prod) failed both Quotation tests
+  // with `.is-invalid__menu` timing out waiting for a "Quotation" option that
+  // genuinely did not exist there, a real deployment gap, not a flake. A LIVE
+  // presence check is used instead of a static `config.env` check: it is
+  // self-healing, once Quotation reporting ships the check stops skipping
+  // with zero code changes. Must be called BEFORE any test-data creation so
+  // a skip on an undeployed environment leaves no orphaned Quotation records.
+  // WHY the Quotation TAB, not the Entity Type menu (2026-12-16): the create
+  // form's Entity Type is locked to the tab it was opened from (see
+  // goToCreateReport()), so its menu cannot be opened any more (the click
+  // failed 5/5 on QA, run 49532185739). The Reports list has one tab per
+  // available entity, so the tab's presence is the same fact. The Lead tab is
+  // awaited first so that "no Quotation tab" is read from a rendered tab strip.
   async skipIfQuotationEntityTypeUnavailable(): Promise<void> {
-    await this.goToCreateReport();
-    const options = await this.getIsInvalidMenuOptionTexts(
-      this.entityTypeControl(),
-      'Entity Type (reportType)'
+    await this.goToReportsList();
+    await this.withSessionExpiryRecovery(() =>
+      expect(this.listTab('Lead'), 'The Reports tab strip should render before the Quotation tab is checked').toBeVisible({
+        timeout: config.timeouts.expect,
+      })
     );
-    const available = options.some((opt) => opt.trim() === 'Quotation');
+    const available = (await this.listTab('Quotation').count()) > 0;
     test.skip(
       !available,
-      'Quotation report entity type not yet deployed to this environment (confirmed QA-only as of 2026-09-09) — skipping until it ships to stage/prod; see docs/known-issues/ci-pipelines.md'
+      'Quotation reports are not deployed to this environment (no Quotation tab on the Reports list), skipping until it ships; see docs/known-issues/ci-pipelines.md'
     );
   }
 
@@ -1369,9 +1377,14 @@ export class ReportsPage extends BasePage {
     // unnecessary interaction (and the destructive dimension-clear it would
     // trigger) when the caller's data already matches the default — every
     // create form loads with reportType='Lead'/category='One Dimensional'.
-    // Also skipped when the form already shows the entity (opened from that entity's tab): re-selecting is not needed.
-    if ((await this.entityTypeValue().innerText()).trim() !== data.reportType) {
-      await this.selectEntityType(data.reportType);
+    // The entity is locked in the form (see goToCreateReport()), so it cannot be selected here: the form must already be on
+    // data.reportType, i.e. it was opened from that entity's tab. A mismatch is a caller error and fails loudly.
+    const shownEntity = (await this.entityTypeValue().innerText()).trim();
+    if (shownEntity !== data.reportType) {
+      throw new Error(
+        `fillReportForm: the form shows entity "${shownEntity}" but the data is for "${data.reportType}". The Entity Type is locked in the ` +
+          `create form; open it from the "${data.reportType}" tab with goToCreateReport('${data.reportType}') (createReport() does).`
+      );
     }
     if (data.category !== 'One Dimensional') {
       await this.selectCategory(data.category);
