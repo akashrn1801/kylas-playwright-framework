@@ -78,7 +78,8 @@ async function assertInlineErrorPresent(
   try {
     await page.assertNoFormErrors(context);
   } catch (error) {
-    if (error instanceof Error && error.message.startsWith('Validation errors found in')) {
+    // includes(), not startsWith(): assertNoFormErrors prefixes "Backend rejected the save: ..." when a failed write was seen
+    if (error instanceof Error && error.message.includes('Validation errors found in')) {
       errorPresent = true;
     } else {
       throw error;
@@ -261,7 +262,7 @@ productsTest.describe('Form Field Limits — RBAC › Products & Services', () =
       await psPage.assertNoFormErrors(context);
       return false;
     } catch (error) {
-      if (error instanceof Error && error.message.startsWith('Validation errors found in')) {
+      if (error instanceof Error && error.message.includes('Validation errors found in')) {
         return true;
       }
       throw error;

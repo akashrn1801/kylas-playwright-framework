@@ -9,6 +9,10 @@
     {
       "code": "029003",
       "note": "Invalid contact/company id: Kylas RBAC enforcement, also seen when a just-created record is not yet visible. Never used as evidence of a cause."
+    },
+    {
+      "code": "01001036",
+      "note": "PUT /v1/deals/{id} answered 404 \"you don't have enough permissions to access the associated Contact\": seen when a restricted owner cannot read a contact that is already on the deal (sandbox 45122485029, deals.rbac; staging probe 2026-11-23 as the restricted user: [new] 404, [old,new] 200, [] 200). A hint to check that the deal's existing contacts are shared with the acting user, not a verdict; never used as evidence of a cause."
     }
   ],
   "signatures": [
@@ -27,7 +31,7 @@
       "minTests": 1,
       "minModules": 1,
       "kiRef": "KI-43",
-      "kiFile": "docs/KNOWN_ISSUES_ACTIVE.md",
+      "kiFile": "docs/known-issues/watch-items.md",
       "added": "2026-10-15",
       "confirmed": false,
       "why": "The error text itself says the TCP connection was refused, so no application or test logic is involved. One test is enough because the text is explicit. KI-43 is the closest environment entry; there is no dedicated one."
@@ -52,7 +56,7 @@
       "minTests": 2,
       "minModules": 1,
       "kiRef": "KI-43",
-      "kiFile": "docs/KNOWN_ISSUES_ACTIVE.md",
+      "kiFile": "docs/known-issues/watch-items.md",
       "added": "2026-10-15",
       "confirmed": false,
       "why": "Gateway errors mean the upstream service was unreachable or overloaded. Two tests are required because a captured 5xx is not proven to be the request that failed the test; one stray 502 should not label a failure."
@@ -78,7 +82,7 @@
       "minTests": 8,
       "minModules": 2,
       "kiRef": "KI-43",
-      "kiFile": "docs/KNOWN_ISSUES_ACTIVE.md",
+      "kiFile": "docs/known-issues/watch-items.md",
       "added": "2026-10-15",
       "confirmed": true,
       "askKylasTeam": {
@@ -87,6 +91,28 @@
         "observed": "2026-10-15"
       },
       "why": "Sandbox 38690038228 had about 75 failed or flaky tests that were a react-select or list search missing a record. The classifier cannot see that the record was just created, so the breadth rule carries the weight: 8 is above the 3 flaky tests seen in a whole healthy run (stage 37953246450, main 38396600241) and well below the 37+ lookup-miss tests in the bad run; 2 modules rules out one broken page."
+    },
+    {
+      "id": "app-429-rate-limit",
+      "title": "The app answered HTTP 429 or showed its rate-limit page",
+      "label": "environment-suspected",
+      "errorPatterns": [
+        "ForbiddenHome after start-up 429s",
+        "\\bHTTP 429\\b",
+        "rate-limit page \\(\"Too many requests at once\"\\)"
+      ],
+      "errorPatternNotes": [
+        "the app showed its Forbidden home page after its start-up API calls were answered with HTTP 429",
+        "an API call was answered with HTTP 429 (the Kylas rate limiter)",
+        "the app showed its own rate-limit page (\"Too many requests at once\")"
+      ],
+      "minTests": 1,
+      "minModules": 1,
+      "kiRef": "KI-83",
+      "kiFile": "docs/KNOWN_ISSUES_ACTIVE.md",
+      "added": "2026-12-09",
+      "confirmed": false,
+      "why": "The error text itself names the backend's rate limiter (HTTP 429 or the app's rate-limit page), so no test logic is involved; one test is enough. Evidence: sandbox run #268 (2026-12-08), KS13b: \"The app showed ForbiddenHome after start-up 429s (/v1/entities/label 429, /v1/users/me/settings 429, /v1/users/me/permissions 429) on all 3 of 3 attempts\", classified unclassified until now."
     },
     {
       "id": "reports-500-01403004",
@@ -191,6 +217,42 @@
       "added": "2026-10-28",
       "confirmed": false,
       "why": "QA run 40477938102 (2026-10-27, traces read 2026-10-28): HTTP 400 code 000000 \"Failed to resolve 'sd-sales' / 'sd-marketplace' / 'sd-rule' / 'sd-order-management' and search domain query for configured domains failed as well\" on POST /v1/contacts/ (09:18 UTC), GET /v1/marketplace/apps/actions, POST /v1/rules/search/action-logs and GET /v1/quotations/layout/create (11:26 UTC), and \"Connection prematurely closed BEFORE response\" on GET /v1/quotations/layout/list (10:57 UTC). The error text names an internal service lookup, so no test or page logic is involved. The text only reaches the failure message since the create flows and the Quotations layout wait began including the response message, so it cannot match older runs. Two tests are required because one captured message is not proven to be the request that failed the test; one module is enough because the text is explicit."
+    },
+    {
+      "id": "account-plan-limit",
+      "title": "Kylas plan limit reached (\"Upgrade your plan\" shown)",
+      "label": "environment-suspected",
+      "errorPatterns": [
+        "Kylas showed '[^']*' \\(account plan limit reached\\)"
+      ],
+      "errorPatternNotes": [
+        "Kylas showed its \"Upgrade your plan\" modal because the account hit a plan limit (BasePage names it in the failure text)"
+      ],
+      "minTests": 1,
+      "minModules": 1,
+      "kiRef": "KI-76",
+      "kiFile": "docs/KNOWN_ISSUES_ACTIVE.md",
+      "added": "2026-11-26",
+      "confirmed": false,
+      "why": "The failure text itself says the app showed its plan-upgrade modal, so one test is enough and no test logic is involved. Reported 2026-11-26: after Add, Kylas showed the modal and 57 tests failed with a bare locator-not-found. Not reproduced live (the modal's selectors are unverified), so confirmed stays false."
+    },
+    {
+      "id": "known-bug-now-passes",
+      "title": "A test marked test.fail() passed: the known bug it documents is fixed",
+      "label": "known-bug-fixed",
+      "errorPatterns": [
+        "Expected to fail, but passed"
+      ],
+      "errorPatternNotes": [
+        "Playwright's own message for a test.fail() test that passed: the Kylas bug it documents (for example BLR2, KI-75) is fixed, so remove test.fail() and close the KI entry"
+      ],
+      "minTests": 1,
+      "minModules": 1,
+      "kiRef": "KI-75",
+      "kiFile": "docs/KNOWN_ISSUES_ACTIVE.md",
+      "added": "2026-11-26",
+      "confirmed": false,
+      "why": "Playwright's message names no environment or application cause: the test was expected to fail and did not. One test is enough. Matrix scenario 68 (BLR2 passing), not yet seen in a real run."
     }
   ]
 }

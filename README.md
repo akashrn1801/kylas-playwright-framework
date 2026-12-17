@@ -3,43 +3,46 @@
 > **Purpose:** Human onboarding for the Kylas Sales CRM end-to-end test framework: what it is, how to set it up, run it and where everything else is documented.
 > **Read when:** You are new to the repo, setting up a machine, or looking for the right deeper document.
 > **Size budget:** 40k chars (hard cap 60k)
-> **Last verified:** 2026-10-27 @ a9f5372
+> **Last verified:** 2026-12-09 @ ddfa037
 
 End-to-end tests for **Kylas Sales CRM**, built on Playwright and TypeScript (strict). Tests are split into functional UI specs and RBAC specs (role-based access: a full-access admin user and a limited "restricted" user exercise the same feature). CI runs on GitHub Actions and Jenkins across a branch ladder, with a custom email summary and run-history ledger.
 
 Current suite size (generated; do not edit by hand):
 
 <!-- GEN:suite-totals:START -->
-**932 tests** in **35 spec files** (UI 509 · RBAC 423)
+**1056 tests** in **41 spec files** (UI 623 · RBAC 433)
 <!-- GEN:suite-totals:END -->
 
 <!-- GEN:module-table:START -->
 | Module | UI tests | RBAC tests | Total |
 |---|---:|---:|---:|
-| Call-logs | 30 | 28 | 58 |
-| Companies | 23 | 26 | 49 |
+| Billing | 6 | 2 | 8 |
+| Call-logs | 31 | 28 | 59 |
+| Companies | 24 | 25 | 49 |
 | Companies — Field Limits | 39 | 31 | 70 |
-| Contacts | 23 | 23 | 46 |
+| Contacts | 24 | 22 | 46 |
 | Contacts — Field Limits | 42 | 28 | 70 |
 | Dashboard | 34 | 29 | 63 |
-| Deals | 26 | 30 | 56 |
+| Deals | 28 | 29 | 57 |
 | Deals — Field Limits | 39 | 31 | 70 |
-| Leads | 25 | 31 | 56 |
+| Leads | 40 | 39 | 79 |
 | Leads — Field Limits | 42 | 25 | 67 |
-| Meetings | 19 | 12 | 31 |
-| ProductsAndServices | 9 | 7 | 16 |
+| Meetings | 22 | 12 | 34 |
+| Notes | 9 | — | 9 |
+| ProductsAndServices | 10 | 7 | 17 |
 | ProductsAndServices — Field Limits | 39 | 31 | 70 |
-| Quotations | 24 | 17 | 41 |
-| Reports | 38 | 27 | 65 |
-| Tasks | 18 | 16 | 34 |
+| Quotations | 26 | 17 | 43 |
+| Reports | 52 | 27 | 79 |
+| Shortcuts | 54 | 3 | 57 |
+| Tasks | 23 | 16 | 39 |
 | Tasks — Field Limits | 39 | 31 | 70 |
-| **Total** | **509** | **423** | **932** |
+| **Total** | **623** | **433** | **1056** |
 <!-- GEN:module-table:END -->
 
 Tag counts:
 
 <!-- GEN:tag-counts:START -->
-`@smoke` 51 · `@regression` 898 · `@prodSafe` 55
+`@smoke` 54 · `@regression` 1038 · `@prodSafe` 75
 <!-- GEN:tag-counts:END -->
 
 Module names in the table come from `deriveModuleFromFile()` (the same labels the notification email uses). Login's spec lives in `tests/ui/dashboard/` and is counted under Dashboard.
@@ -64,7 +67,7 @@ Create `.env` in the repo root. `.env.example` exists locally but is **gitignore
 | `<PREFIX>_RESTRICTED_EMAIL`, `<PREFIX>_RESTRICTED_PASSWORD` | yes | limited-access "User 1", used by every RBAC test |
 | `<PREFIX>_API_BASE_URL` | effectively yes | not enforced at startup, but login and API calls need it |
 
-Optional: `WORKERS`, `RETRY_COUNT`, `HEADLESS`, `BROWSER`, `NAVIGATION_TIMEOUT`, `EXPECT_TIMEOUT`, `DEFAULT_TIMEOUT`, SMTP settings for `notify`, `NOTIFY_ENABLED=false` to disable `notify`. Never commit `.env`; never paste credentials into logs or docs.
+Optional: `WORKERS`, `RETRY_COUNT`, `HEADLESS`, `BROWSER`, `NAVIGATION_TIMEOUT`, `EXPECT_TIMEOUT`, `DEFAULT_TIMEOUT`, SMTP settings for `notify`, `NOTIFY_ENABLED=false` to disable `notify`, `SHORTCUTS_FEATURE=on|off` to force the Keyboard shortcuts tests on or off instead of the run-time detection (ADR 0021). Never commit `.env`; never paste credentials into logs or docs.
 
 First run to confirm setup: `ENV=qa npm run test:meetings` (writes `src/auth/storageStates/<env>/`, gitignored). Sessions expire; if auth looks stale, `rm -rf src/auth/storageStates/qa/`.
 
@@ -93,6 +96,8 @@ ENV=qa npx playwright test --grep "admin should create a new lead" --project=chr
 ENV=staging npx playwright test --grep "@smoke" --project=chromium --workers=2
 npx playwright test --project=chromium --list           # discovery only, no app access
 ```
+
+**Test data is kept.** Tests never delete anything as set-up or tidy-up (as always; only the tests of a delete feature delete, and the Keyboard shortcuts tests, which delete their own leads in `finally`, ADR 0021); every record a Leads test creates is logged as `CREATED <type> <id> — <url>` and shown as a `created …` annotation in the report. To delete the registered records after each test, set `CLEANUP_TEST_DATA=1` (only IDs a test registered; Leads fixtures `leadCleanup`/`shareRuleCleanup`, ADR 0013), e.g. `CLEANUP_TEST_DATA=1 ENV=qa npx playwright test tests/ui/leads/leads.spec.ts --project=chromium`.
 
 Locally four browser projects are configured; pass `--project=chromium` to pick one. CI uses chromium only. Reports: `npm run report:playwright`, `npm run report:allure`; `npm run clean` removes outputs.
 

@@ -1,5 +1,5 @@
 import { test, expect } from '../../../src/fixtures/index';
-import { MeetingsPage } from '../../../src/modules/meetings/MeetingsPage';
+import { MeetingsPage, MEETING_ROW_MENU } from '../../../src/modules/meetings/MeetingsPage';
 import { LeadsPage } from '../../../src/modules/leads/LeadsPage';
 import { DealsPage } from '../../../src/modules/deals/DealsPage';
 import { ContactsPage } from '../../../src/modules/contacts/ContactsPage';
@@ -136,12 +136,13 @@ test.describe('Meetings', () => {
     await meetingsPage.goToMeetingsList();
     const rescheduleMeetingId = await meetingsPage.createMeeting(meetingData, 'Admin');
     await meetingsPage.assertMeetingInList(meetingData.title, rescheduleMeetingId);
-    await meetingsPage.rescheduleMeeting(meetingData.title);
+    const outcome = await meetingsPage.rescheduleMeeting(meetingData.title, rescheduleMeetingId);
     await meetingsPage.assertMeetingInList(meetingData.title, rescheduleMeetingId);
+    await meetingsPage.assertMeetingRescheduled(rescheduleMeetingId, outcome);
     logger.success('M5 passed');
   });
 
-  test('@prodSafe meetings list page should be accessible', async ({ adminPage }) => {
+  test('@regression @prodSafe meetings list page should be accessible', async ({ adminPage }) => {
     const meetingsPage = new MeetingsPage(adminPage);
 
     await meetingsPage.goToMeetingsList();
@@ -151,7 +152,7 @@ test.describe('Meetings', () => {
 
   // ── Test: prodSafe — GPS address field works ─────────────────────────────
 
-  test('@prodSafe meetings Add form GPS address field should work', async ({ adminPage }) => {
+  test('@regression @prodSafe meetings Add form GPS address field should work', async ({ adminPage }) => {
     test.setTimeout(120000);
 
     const meetingsPage = new MeetingsPage(adminPage);
@@ -167,63 +168,52 @@ test.describe('Meetings', () => {
     const gpsBtn = adminPage.getByText('Get GPS Address');
     await gpsBtn.waitFor({ state: 'visible', timeout: 10000 });
     await gpsBtn.click();
-    await adminPage.waitForTimeout(1500);
 
-    // Check if Field Sales addon trial modal appeared
-    const addonDialog =
-      (await adminPage
-        .locator('.trial-feature__title')
-        .isVisible()
-        .catch(() => false)) ||
-      (await adminPage
-        .locator('text=Field Sales is now available')
-        .isVisible()
-        .catch(() => false));
+    // B6: the click opens EITHER the Field Sales add-on trial dialog OR the GPS search input; wait for
+    // whichever appears (replaces a 1.5 s pause plus two instant isVisible() probes)
+    const addonTitle = adminPage.locator('.trial-feature__title');
+    const gpsSearchInput = adminPage.getByPlaceholder('Search for area, street name');
+    await expect(
+      addonTitle.or(gpsSearchInput).first(),
+      'Get GPS Address should open the add-on dialog or the GPS search input'
+    ).toBeVisible({ timeout: 10000 });
+    const addonDialog = await addonTitle.isVisible();
+    const locationInput = adminPage.locator('[id="1_81_input_location"]');
+
     if (addonDialog) {
       // Dismiss by clicking I'll do it later
       await adminPage.locator('button.btn.link-primary', { hasText: "I'll do it later" }).click();
-      await adminPage.waitForTimeout(500);
+      await expect(addonTitle, 'The Field Sales add-on dialog should close after dismissing').toBeHidden({
+        timeout: 10000,
+      });
       logger.warn('Field Sales addon trial modal dismissed');
-    }
-
-    if (addonDialog) {
       // Addon not available — verify manual address works instead
       logger.info('Field Sales addon not available — testing manual address input');
-      await adminPage.locator('[id="1_81_input_location"]').fill('123 Test Street, Mumbai, India');
-      const locationValue = await adminPage.locator('[id="1_81_input_location"]').inputValue();
-      if (!locationValue) throw new Error('Manual address input failed');
-      logger.success(`Manual address entered: ${locationValue}`);
+      await locationInput.fill('123 Test Street, Mumbai, India');
     } else {
       // GPS available — type to get predictions
-      const gpsSearchInput = adminPage.getByPlaceholder('Search for area, street name');
       await gpsSearchInput.fill('Pune');
-      await adminPage.waitForTimeout(1500);
-
-      const predictionsVisible = await adminPage
-        .locator('.autocomplete-prediction')
-        .first()
-        .isVisible()
+      const firstPrediction = adminPage.locator('.autocomplete-prediction').first();
+      const predictionsVisible = await firstPrediction
+        .waitFor({ state: 'visible', timeout: 10000 })
+        .then(() => true)
         .catch(() => false);
       if (predictionsVisible) {
-        await adminPage.locator('.autocomplete-prediction').first().click();
-        await adminPage.waitForTimeout(500);
-        // Verify location field has value
-        const locationValue = await adminPage
-          .locator('[id="1_81_input_location"]')
-          .inputValue()
-          .catch(() => '');
-        logger.success(`GPS address selected: ${locationValue}`);
+        await firstPrediction.click();
       } else {
         // No predictions — fall back to manual
         logger.warn('No GPS predictions — using manual address');
-        await adminPage.locator('[id="1_81_input_location"]').fill('Pune, Maharashtra, India');
-        logger.success('Manual address fallback used');
+        await locationInput.fill('Pune, Maharashtra, India');
       }
     }
+    // the location field holds a value in EVERY branch (it used to be only logged, or not read at all)
+    await expect(locationInput, 'The location field should hold an address').not.toHaveValue('', {
+      timeout: 10000,
+    });
+    logger.success(`Location set: ${await locationInput.inputValue()}`);
 
-    // Close form without saving
-    await adminPage.keyboard.press('Escape');
-    await adminPage.waitForTimeout(500);
+    // Close form without saving (the header close button: Escape does not close this form), and require it gone
+    await meetingsPage.closeAddForm();
     logger.success('GPS address test completed');
     logger.success('M7 passed');
   });
@@ -635,12 +625,83 @@ test.describe('Meetings', () => {
 
     await meetingsPage.toggleHideEmptyFields();
 
-    const descriptionLabelCountAfter = await adminPage.getByText('Description', { exact: true }).count();
-    expect(
-      descriptionLabelCountAfter,
+    await expect(
+      adminPage.getByText('Description', { exact: true }),
       'Description field label presence must be unaffected by the Hide Empty Fields toggle'
-    ).toBe(descriptionLabelCountBefore);
+    ).toHaveCount(descriptionLabelCountBefore);
 
     logger.success('M26 passed');
+  });
+
+  // ── M27 ────────────────────────────────────────────────────────────────────
+  // WHAT: deleting a meeting from its row menu asks for confirmation, answers DELETE /v1/meetings/<id> 200 and the meeting is gone.
+  // HOW: its own fresh meeting; "gone" = its `?id=` URL shows "No meetings found" (assertMeetingNotInList), never a list search.
+  test('@regression admin should delete a meeting through the row menu and find it gone', async ({ adminPage }) => {
+    test.setTimeout(480000);
+
+    const meetingsPage = new MeetingsPage(adminPage);
+    const data = generateMeetingData();
+
+    await meetingsPage.goToMeetingsList();
+    const meetingId = await meetingsPage.createMeeting(data, 'Admin');
+    expect(meetingId, 'The new meeting id must be captured').not.toBeNull();
+    await meetingsPage.assertMeetingInList(data.title, meetingId);
+
+    await meetingsPage.deleteMeeting(data.title, meetingId as number);
+    await meetingsPage.assertMeetingNotInList(data.title, meetingId);
+
+    logger.success('M27 passed');
+  });
+
+  // ── M28 ────────────────────────────────────────────────────────────────────
+  // WHAT: a scheduled meeting's row menu lists all seven actions; once conducted the menu loses Cancel and Mark as Conducted and the
+  //   Internals tab records who conducted it (Cancelled By/At stay empty).
+  test('@regression admin should see the row menu and Internals of a conducted meeting', async ({ adminPage }) => {
+    test.setTimeout(480000);
+
+    const meetingsPage = new MeetingsPage(adminPage);
+    const data = generateMeetingData();
+
+    await meetingsPage.goToMeetingsList();
+    const meetingId = await meetingsPage.createMeeting(data, 'Admin');
+    await meetingsPage.assertMeetingInList(data.title, meetingId);
+    await meetingsPage.assertRowMenu(data.title, MEETING_ROW_MENU.scheduled);
+
+    await meetingsPage.openMeetingFromList(data.title);
+    await meetingsPage.markAsConducted();
+    await meetingsPage.assertMeetingStatus('Conducted');
+    await meetingsPage.assertRowMenu(data.title, MEETING_ROW_MENU.conducted);
+
+    await meetingsPage.assertMeetingInternalsField('conductedBy', 'filled', 'Conducted By');
+    await meetingsPage.assertMeetingInternalsField('conductedAt', 'filled', 'Conducted At');
+    await meetingsPage.assertMeetingInternalsField('cancelledBy', 'empty', 'Cancelled By');
+    await meetingsPage.assertMeetingInternalsField('cancelledAt', 'empty', 'Cancelled At');
+
+    logger.success('M28 passed');
+  });
+
+  // ── M29 ────────────────────────────────────────────────────────────────────
+  // WHAT: a cancelled meeting's row menu is only Share, Clone, Delete and its Internals record who cancelled it.
+  test('@regression admin should see the row menu and Internals of a cancelled meeting', async ({ adminPage }) => {
+    test.setTimeout(480000);
+
+    const meetingsPage = new MeetingsPage(adminPage);
+    const data = generateMeetingData();
+
+    await meetingsPage.goToMeetingsList();
+    const meetingId = await meetingsPage.createMeeting(data, 'Admin');
+    await meetingsPage.assertMeetingInList(data.title, meetingId);
+
+    await meetingsPage.openMeetingFromList(data.title);
+    await meetingsPage.cancelMeeting();
+    await meetingsPage.assertMeetingStatus('Cancelled');
+    await meetingsPage.assertRowMenu(data.title, MEETING_ROW_MENU.cancelled);
+
+    await meetingsPage.assertMeetingInternalsField('cancelledBy', 'filled', 'Cancelled By');
+    await meetingsPage.assertMeetingInternalsField('cancelledAt', 'filled', 'Cancelled At');
+    await meetingsPage.assertMeetingInternalsField('conductedBy', 'empty', 'Conducted By');
+    await meetingsPage.assertMeetingInternalsField('conductedAt', 'empty', 'Conducted At');
+
+    logger.success('M29 passed');
   });
 });

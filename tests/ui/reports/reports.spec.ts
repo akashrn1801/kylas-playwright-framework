@@ -82,7 +82,7 @@ test.describe('Reports', () => {
     };
   }
 
-  test('@smoke @prodSafe reports list page should load successfully', async ({ adminPage }) => {
+  test('@smoke @regression @prodSafe reports list page should load successfully', async ({ adminPage }) => {
     const reportsPage = new ReportsPage(adminPage);
     await reportsPage.goToReportsList();
     await reportsPage.assertReportsListLoaded();
@@ -109,7 +109,8 @@ test.describe('Reports', () => {
 
     const { id, name } = await reportsPage.createReport(reportData);
     await reportsPage.assertReportSaved(id);
-    await reportsPage.assertReportVisibleInList(name);
+    // the Reports list shows one entity type per tab (Lead is the default): a Deal report is listed under the Deal tab
+    await reportsPage.assertReportVisibleInList(name, reportData.reportType);
     logger.success('R3 passed');
   });
 
@@ -569,12 +570,9 @@ test.describe('Reports', () => {
     // confirmed methodology: "determined precisely by removing fields one
     // at a time," never all at once.
 
-    // Step 1: everything empty — confirmed live (2026-08-21) the Save
-    // button is genuinely HTML-disabled while Name is empty (Kylas gates
-    // Save on Name alone), so there is no click-then-inline-error flow to
-    // exercise here — the disabled state itself IS the "Name is required"
-    // signal.
-    await reportsPage.assertSaveButtonDisabled();
+    // Step 1: everything empty — QA 2026-12-07: Save is enabled (it was HTML-disabled on 2026-08-21) and clicking it sends nothing and shows
+    // the validation: "/3" messages, the first "Report  Name is a required field".
+    await reportsPage.assertSaveRejectedWhileFormIsEmpty();
 
     // Step 2: Name filled, Dimensions/Metrics still empty — Dimensions
     // remains independently required.
@@ -786,7 +784,7 @@ test.describe('Reports', () => {
     const { id, name } = await reportsPage.createReport(generateReportData({ reportType: 'Lead' }));
 
     await reportsPage.deleteReport(id);
-    await reportsPage.assertReportNotVisibleInList(name);
+    await reportsPage.assertReportNotVisibleInList(name, 'Lead');
     logger.success('R30 passed');
   });
 
@@ -853,8 +851,7 @@ test.describe('Reports', () => {
     const reportsPage = new ReportsPage(adminPage);
 
     for (const entityType of ['Lead', 'Deal', 'Company', 'Call log'] as const) {
-      await reportsPage.goToCreateReport();
-      await reportsPage.selectEntityType(entityType);
+      await reportsPage.goToCreateReport(entityType);
       await reportsPage.selectDimension(0, REPORT_OWNER_DIMENSION_BY_ENTITY[entityType]);
       await reportsPage.selectMetric(0, REPORT_COUNT_METRIC_BY_ENTITY[entityType]);
       const response = await reportsPage.assertReportApiEndpointForEntityType(entityType);
@@ -1014,7 +1011,10 @@ test.describe('Reports', () => {
     expect(leadId).not.toBeNull();
     const windowEnd = new Date();
 
-    const { reportId, reportTotal: beforeTotal } = await reportsPage.verifyRunCountForEntity(
+    // Round 3 (2026-12-10, sandbox run #272: API 5, report 7, API 4 with the two API reads 47 s apart): the baseline is now strict and tight.
+    // verifyRunCountForEntity() creates the report; then the API count of the padded window is read just before and just after a report read,
+    // back to back, until the two API reads are equal and the report equals them (at most 5 tries). A mismatch fails by name with every reading.
+    const { reportId } = await reportsPage.verifyRunCountForEntity(
       'Lead',
       windowStart,
       windowEnd,
@@ -1022,17 +1022,28 @@ test.describe('Reports', () => {
       undefined,
       true
     );
+    const { reportTotal: beforeTotal } = await reportsPage.readReportTotalAgainstStableApi(reportId, 'Lead', windowStart, windowEnd);
     expect(beforeTotal).toBeGreaterThan(0);
 
     await leadsPage.searchAndOpenLead(leadData.firstName, leadId ?? undefined);
     await leadsPage.deleteLead();
 
-    const afterTotal = await reportsPage.waitForReportTotalBelow(reportId, beforeTotal, 'Lead');
+    // WHY not `afterTotal < beforeTotal` any more (2026-11-04): this window has no filter, so concurrent tests' leads
+    // move the total too and made it fail twice in the 2026-11-03 sandbox run; see waitForReportTotalToMatchApi().
+    // The report must lie within the live API count of the same window (read before and after the report), which
+    // excludes the deleted lead; a report that still counted it would stay above the high bound. (Failure is raised
+    // by waitForReportTotalToMatchApi() itself, by name, with both API reads.)
+    const { reportTotal: afterTotal, apiLow, apiHigh } = await reportsPage.waitForReportTotalToMatchApi(
+      reportId,
+      'Lead',
+      windowStart,
+      windowEnd
+    );
     expect(
       afterTotal,
       'Report total should reflect the deleted lead no longer counting, using the narrow window alone (no filters)'
-    ).toBeLessThan(beforeTotal);
-    logger.success('R65 passed');
+    ).toBeLessThanOrEqual(apiHigh);
+    logger.success(`R65 passed (before ${beforeTotal}, after ${afterTotal} within API [${apiLow}, ${apiHigh}])`);
   });
 
   // WHY this test exists at all: found missing during a final numbering
@@ -1040,7 +1051,7 @@ test.describe('Reports', () => {
   // test ("mid-form switch") that was never actually written. Adding it
   // now closes that real gap rather than silently under-delivering on the
   // original plan.
-  test('@regression admin should switch entity type chart type and report type mid form and confirm dimension is cleared or preserved correctly', async ({
+  test('@regression admin should switch chart type and report type mid form and confirm dimension is cleared or preserved correctly', async ({
     adminPage,
   }) => {
     test.setTimeout(480000);
@@ -1049,23 +1060,18 @@ test.describe('Reports', () => {
     await reportsPage.selectDimension(0, 'Owner');
     await expect(reportsPage.getDimensionControlLocator(0)).toContainText('Owner');
 
-    // 1. Entity Type change: CONFIRMED destructive — clears Dimension back
-    // to its empty "Choose" placeholder.
-    await reportsPage.selectEntityType('Deal');
-    await expect(reportsPage.getDimensionControlLocator(0)).not.toContainText('Owner');
+    // (The Entity Type change that used to be step 1 is gone: since the entity-lock change the entity is fixed by the tab the form
+    // was opened from and cannot be changed in the form, see ReportsPage.goToCreateReport() and RP6.)
 
-    // 2. Chart Type change: CONFIRMED non-destructive — re-select a
-    // Dimension (Deal's own option list), then prove Chart Type leaves it
-    // alone.
-    await reportsPage.selectDimension(0, 'Owner');
-    await expect(reportsPage.getDimensionControlLocator(0)).toContainText('Owner');
+    // 1. Chart Type change: CONFIRMED non-destructive — the Dimension
+    // chosen above stays after the chart type changes.
     await reportsPage.selectChartTypeOnForm('Pie');
     await expect(reportsPage.getDimensionControlLocator(0)).toContainText('Owner');
 
-    // 3. Report Type (category) change: CONFIRMED destructive — same
-    // clearing behavior as Entity Type, despite Multi Dimensional's only
-    // structural difference being "allows more rows," not a different
-    // Dimension concept.
+    // 2. Report Type (category) change: CONFIRMED destructive — clears
+    // Dimension back to its empty "Choose" placeholder, despite Multi
+    // Dimensional's only structural difference being "allows more rows,"
+    // not a different Dimension concept.
     await reportsPage.selectCategory('Multi Dimensional');
     await expect(reportsPage.getDimensionControlLocator(0)).not.toContainText('Owner');
     logger.success('R37 passed');

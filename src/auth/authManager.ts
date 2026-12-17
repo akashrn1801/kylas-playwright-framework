@@ -1,9 +1,24 @@
+import { dismissCtrlKAnnouncement, ensureIntroSeen, installIntroPopupGuard, readIntroSeen } from '../utils/announcementPopup';
 import { Browser, BrowserContext, Page } from '@playwright/test';
 import { config, buildApiUrl } from '../../config/config';
 import { logger } from '../utils/logger';
-import { safeWaitForURL } from '../utils/navigation';
+import { retryTransient } from '../utils/pressure';
+import { RATE_LIMIT_LADDER_MS, describeRepeats, looksLikeTransportError } from '../utils/transientPolicy';
+import { withLoginSlot } from './loginGate';
+import { replaceSessionIfRejected } from './rejectedSession';
+import { putSessionIntoPage, saveGuardedStorageState, saveGuardedStorageStateOrThrow } from './stateGuard';
+import { accessTokenFromStoredToken, readAccessTokenFromStateFile, tokenAcceptedByApi } from './sessionCheck';
 import * as fs from 'fs';
 import * as path from 'path';
+import {
+  APP_REFRESH_TRIGGER_MS,
+  getTokenLifetimeMs,
+  getTokenRemainingMs,
+  proactiveRefreshBufferMs,
+  storedSessionNeedsRefresh,
+} from './sessionLifetime';
+
+export { getTokenRemainingMs };
 
 export type UserRole = 'admin' | 'restricted';
 
@@ -164,57 +179,7 @@ export class AuthManager {
     }
   }
 
-  private async isSessionValid(stateFile: string): Promise<boolean> {
-    let context: BrowserContext | null = null;
-
-    try {
-      context = await this.browser.newContext({
-        storageState: stateFile,
-      });
-
-      const page = await context.newPage();
-
-      logger.info('Validating existing session');
-
-      await page.goto(config.appUrl, {
-        waitUntil: 'commit',
-        timeout: 30000,
-      });
-
-      try {
-        // WHY: migrated 2026-07-19 to safeWaitForURL() — this was a bare
-        // waitForURL() defaulting to 'load'. This method is called from
-        // getContextForRole() on every cache-miss (see that method's own
-        // call site) — CI evidence (2026-07-19, sandbox run 29673393047,
-        // commit a91270f) shows 58 "Test timeout of 120000ms exceeded while
-        // setting up 'adminPage'/'restrictedPage'" fixture failures with a
-        // clean signal (zero backend-connectivity noise in the same run),
-        // strongly implicating this exact call: a 'load' hang here can
-        // falsely report a valid session as invalid, forcing a full
-        // re-login under file-lock contention that can cascade past the
-        // 120s fixture-setup budget.
-        await safeWaitForURL(page, /sales\//, 10000);
-      } catch {
-        logger.warn('Did not redirect to sales page');
-        return false;
-      }
-
-      const currentUrl = page.url();
-
-      logger.info(`Session validation URL: ${currentUrl}`);
-
-      return currentUrl.includes('/sales/');
-    } catch (error) {
-      logger.warn(`Session validation failed: ${String(error)}`);
-      return false;
-    } finally {
-      if (context) {
-        await context.close();
-      }
-    }
-  }
-
-  async loginAndSaveState(role: UserRole): Promise<void> {
+  async loginAndSaveState(role: UserRole, options: { ignoreFreshness?: boolean } = {}): Promise<void> {
     // WHY: Fast path for same-process concurrent callers (e.g. adminPage +
     // restrictedPage fixtures both requesting a login in the same worker) —
     // this Map does NOT protect against a different worker process doing the
@@ -229,19 +194,26 @@ export class AuthManager {
       return;
     }
 
+    const requestedAt = Date.now();
     const loginPromise = this.withFileLock(role, async () => {
       // WHY: Re-check under the cross-process lock — another worker may have
       // completed login (and written a fresh state file) while we were
       // waiting to acquire the lock, making our own login redundant.
       const stateFile = this.getStorageStateFile(role);
-      if (fs.existsSync(stateFile) && !process.env.CI) {
+      if (fs.existsSync(stateFile)) {
         const stats = fs.statSync(stateFile);
-        if (Date.now() - stats.mtimeMs < 60 * 60 * 1000) {
+        // ADR 0017 (B5): in CI too, a state file written AFTER this caller started waiting was made by another
+        // worker's login or recovery, so this login would only repeat it (11 jobs x 2 roles used to log in one
+        // after the other). Locally the older 1 h freshness rule still applies.
+        const writtenWhileWaiting = stats.mtimeMs >= requestedAt;
+        // ADR 0022: a state the backend has just rejected is not "fresh" however recently it was written (ignoreFreshness)
+        const freshLocally = !process.env.CI && !options.ignoreFreshness && Date.now() - stats.mtimeMs < 60 * 60 * 1000;
+        if (writtenWhileWaiting || freshLocally) {
           logger.info(`Login skipped — fresh state file found under lock for: ${role}`);
           return;
         }
       }
-      await this._doLogin(role);
+      await withLoginSlot(this.storageStatePath, `login ${role}`, () => this._doLogin(role));
     });
 
     AuthManager.loginInProgress.set(role, loginPromise);
@@ -264,45 +236,60 @@ export class AuthManager {
   // same admin.json/restricted.json file. fs.mkdirSync is atomic on POSIX
   // (it either creates the directory or throws EEXIST), making it the
   // simplest cross-process mutex available without adding a dependency.
+  // ADR 0017 (B5): the lock is stale by the HOLDER's age, never by how long a waiter has waited. It used to be
+  // removed after 30 s of waiting although a holder legitimately spends longer (it queues for a login slot, up
+  // to 3 min, then logs in), which let a second login run next to the first. A holder older than the
+  // longest legitimate hold (slot wait + login) belongs to a crashed process.
   private async withFileLock<T>(role: UserRole, fn: () => Promise<T>): Promise<T> {
     const lockPath = this.getLockPath(role);
-    const maxWait = 30000; // 30s max wait for another process to release the lock
+    const holderFile = path.join(lockPath, 'holder.txt');
+    const staleAfterMs = 5 * 60 * 1000;
     const interval = 500;
-    let waited = 0;
+    let loggedWait = false;
 
     while (true) {
       try {
         fs.mkdirSync(lockPath);
+        try {
+          fs.writeFileSync(holderFile, `pid=${process.pid} role=${role} since=${new Date().toISOString()}`);
+        } catch {
+          /* the holder note is informational */
+        }
         break; // Lock acquired
       } catch (e: unknown) {
         if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
 
-        if (waited >= maxWait) {
-          // WHY: Stale lock from a crashed process — remove and give it one
-          // more full wait cycle before considering it stale again.
-          logger.warn(`Stale lock detected for role: ${role} — removing and retrying`);
-          try {
-            fs.rmdirSync(lockPath);
-          } catch {
-            /* another process already removed it */
-          }
-          waited = 0;
+        let ageMs = 0;
+        try {
+          ageMs = Date.now() - fs.statSync(lockPath).mtimeMs;
+        } catch {
+          continue; // released meanwhile
+        }
+        if (ageMs > staleAfterMs) {
+          logger.warn(`Stale lock for role ${role}: held ${Math.round(ageMs / 1000)}s (${this.describeLockHolder(holderFile)}) — removing it`);
+          fs.rmSync(lockPath, { recursive: true, force: true });
           continue;
         }
-
+        if (!loggedWait) {
+          logger.info(`Waiting for the ${role} login lock (${this.describeLockHolder(holderFile)})`);
+          loggedWait = true;
+        }
         await new Promise((resolve) => setTimeout(resolve, interval));
-        waited += interval;
       }
     }
 
     try {
       return await fn();
     } finally {
-      try {
-        fs.rmdirSync(lockPath);
-      } catch {
-        /* already removed or never created */
-      }
+      fs.rmSync(lockPath, { recursive: true, force: true });
+    }
+  }
+
+  private describeLockHolder(holderFile: string): string {
+    try {
+      return fs.readFileSync(holderFile, 'utf8').trim();
+    } catch {
+      return 'holder unknown';
     }
   }
 
@@ -366,6 +353,8 @@ export class AuthManager {
       logger.info(`Login successful for role: ${role}`);
 
       await this.dismissPopupIfPresent(page);
+      // 2026-11-27: Kylas's Ctrl K announcement shows a few seconds after login in every environment; dismissed before the state is saved so it carries it; when it did not show in time, ensureIntroSeen() writes the user into `seen` itself (ADR 0020).
+      await ensureIntroSeen(page, `login ${role}`, 8000);
 
       const stateFile = this.getStorageStateFile(role);
 
@@ -373,13 +362,9 @@ export class AuthManager {
       // multiple CI workers, writing directly to the shared stateFile risks
       // another worker reading it mid-write (truncated/corrupt JSON). Rename
       // is atomic on POSIX filesystems since both paths share the same directory.
-      const tmpStateFile = `${stateFile}.tmp.${process.pid}`;
-
-      await context.storageState({
-        path: tmpStateFile,
-      });
-
-      fs.renameSync(tmpStateFile, stateFile);
+      // ADR 0017 (2026-11-16): the guard writes the same temp-then-rename, and only for a page that is signed in
+      // and holds the app's user keys; otherwise it throws by name and the old file stays.
+      await saveGuardedStorageStateOrThrow(page, stateFile, `login ${role}`, 15000, { requireIntroSeen: true });
 
       logger.info(`Storage state saved: ${stateFile}`);
     } catch (error) {
@@ -404,35 +389,19 @@ export class AuthManager {
     }
   }
 
-  async getContextForRole(role: UserRole): Promise<BrowserContext> {
+  async getContextForRole(role: UserRole, options: { introPopupGuard?: boolean } = {}): Promise<BrowserContext> {
     this.validateAppUrl();
 
     const stateFile = this.getStorageStateFile(role);
 
     if (fs.existsSync(stateFile)) {
-      // WHY: Check in-memory cache first — if we validated this role within
-      // SESSION_CACHE_MS, skip the full browser navigation check entirely.
-      // This prevents 35 extra browser launches for a 35-test suite.
-      const lastValidatedAt = AuthManager.lastValidated.get(role) ?? 0;
-      const cacheAge = Date.now() - lastValidatedAt;
-
-      if (cacheAge < AuthManager.SESSION_CACHE_MS) {
-        logger.info(
-          `Session cache hit for role: ${role} (age: ${Math.round(cacheAge / 1000)}s) — skipping validation`
-        );
-      } else {
-        logger.info(`Existing storage state found for role: ${role}`);
-        const valid = await this.isSessionValid(stateFile);
-
-        if (!valid) {
-          logger.warn(`Session expired or invalid for role: ${role}`);
-          await this.loginAndSaveState(role);
-        } else {
-          logger.info(`Session is still valid for role: ${role}`);
-        }
-        // WHY: Update cache timestamp after successful validation or re-login
-        AuthManager.lastValidated.set(role, Date.now());
-      }
+      // ADR 0016 (S1): the worker trusts the saved state. globalSetup validated it once per role
+      // with one authenticated API call; opening the app in a browser per worker (the old
+      // isSessionValid) falsely reported "expired" for all workers at once and made them
+      // re-login together. A real expiry is still handled: a 401 or a /signIn redirect clears
+      // the state file (fixtures/index.ts), so the next call lands in the branch below.
+      logger.info(`Using storage state validated by globalSetup for role: ${role}`);
+      AuthManager.lastValidated.set(role, Date.now());
     } else {
       logger.warn(`No storage state found for role: ${role}. Logging in fresh.`);
       await this.loginAndSaveState(role);
@@ -441,13 +410,64 @@ export class AuthManager {
 
     logger.info(`Creating authenticated browser context for role: ${role}`);
 
-    return await this.browser.newContext({
+    const context = await this.browser.newContext({
       storageState: stateFile,
       viewport: {
         width: 1920,
         height: 1080,
       },
     });
+    // KI-78: safety net for every page of this context; the tests of the pop-up itself opt out (introPopupGuard: false).
+    if (options.introPopupGuard !== false) installIntroPopupGuard(context);
+    return context;
+  }
+
+  /**
+   * A context whose saved session exists and still has enough lifetime for a short job, logging in first when the
+   * file is missing (another worker or a recovery cleared it) or the token is close to expiry. For worker-scoped
+   * hooks (afterAll cleanup) that used to read the state file by path and failed with ENOENT.
+   */
+  async getContextWithUsableSession(role: UserRole, options: { introPopupGuard?: boolean } = {}): Promise<BrowserContext> {
+    this.validateAppUrl();
+    const stateFile = this.getStorageStateFile(role);
+    if (storedSessionNeedsRefresh(stateFile)) {
+      logger.warn(`Saved session for role ${role} is missing or close to expiry — logging in before creating the context`);
+      await this.loginAndSaveState(role);
+      AuthManager.lastValidated.set(role, Date.now());
+    }
+    const context = await this.browser.newContext({ storageState: stateFile, viewport: { width: 1920, height: 1080 } });
+    if (options.introPopupGuard !== false) installIntroPopupGuard(context);
+    return context;
+  }
+
+  // ADR 0017 (B5): the shared state file is replaced only when the BACKEND rejects the stored token (ADR 0022: by a fresh
+  // login, never unlinked). A single 401 (one endpoint refusing, a permission answer) or one page's sign-out used to delete
+  // the file for every worker, and each of them then logged in again. One check per role at a time; if the check cannot be made, the file
+  // stays (a page that really is signed out recovers through its own fixture/recovery path).
+  private static readonly rejectionChecks = new Map<UserRole, Promise<boolean>>();
+
+  async clearStorageStateIfRejected(role: UserRole, trigger: string): Promise<boolean> {
+    const running = AuthManager.rejectionChecks.get(role);
+    if (running) return running;
+    // ADR 0022 (c1): the file is replaced by a fresh login, never unlinked (see rejectedSession.ts)
+    const check = replaceSessionIfRejected({
+      role,
+      trigger,
+      readAccessToken: () => readAccessTokenFromStateFile(this.getStorageStateFile(role)),
+      isAccepted: (token) => tokenAcceptedByApi(role, token),
+      login: () => {
+        AuthManager.lastValidated.delete(role);
+        return this.loginAndSaveState(role, { ignoreFreshness: true });
+      },
+    })
+      .then((outcome) => {
+        if (outcome !== 'replaced' && outcome !== 'replaced-same-token') return false;
+        AuthManager.lastValidated.delete(role);
+        return true;
+      })
+      .finally(() => AuthManager.rejectionChecks.delete(role));
+    AuthManager.rejectionChecks.set(role, check);
+    return check;
   }
 
   async clearStorageState(role: UserRole): Promise<void> {
@@ -505,6 +525,8 @@ export class AuthManager {
     return buildApiUrl('/users/login');
   }
 
+  // KI-78: this login is API-only (`page.request`), so no page is shown and the Ctrl K intro cannot appear here; the
+  // dismissal and the `seen` check for the state it feeds are in reauthenticatePage(), right before the save.
   private async loginHeadless(role: UserRole, page: Page): Promise<string> {
     const credentials = this.getCredentials(role);
     if (!credentials.email || !credentials.password) {
@@ -532,19 +554,62 @@ export class AuthManager {
     // getLoginUrl() normalizes so this is correct regardless of which shape a
     // given environment's config happens to have, instead of re-relying on a
     // convention that has already silently drifted once between local and CI.
-    const response = await page.request.put(this.getLoginUrl(), {
-      data: { email: credentials.email, password: credentials.password, rememberMe: false },
-    });
-    if (!response.ok()) {
+    // ADR 0016 / ADR 0014 §1: only a transport error, 429 or 5xx is retried (bounded, 3 tries);
+    // any other 4xx is definitive and fails naming status, code and message. The one exception is the
+    // exact login 400 {"code":"000004","message":"Database error"} (ADR 0017: idempotent, 2 extra tries).
+    // ADR 0030: the shared policy (transientPolicy.ts) paces the repeats (backoff with jitter, Retry-After, budgets, counted as
+    // layer "login"); it knows the login's one extra transient answer, 400 000004 "Database error" (ADR 0017). Any other 4xx is final.
+    let token: string | undefined;
+    let lastStatus: number | null = null;
+    let lastBody = '';
+    let repeats = '';
+    const loginUrlPath = '/users/login';
+    try {
+      const result = await retryTransient<string | undefined>(
+        'login',
+        `PUT ${loginUrlPath} (${role})`,
+        'login',
+        async () => {
+          const attempt = await withLoginSlot(this.storageStatePath, `headless login ${role}`, async () => {
+            const response = await page.request.put(this.getLoginUrl(), {
+              data: { email: credentials.email, password: credentials.password, rememberMe: false },
+            });
+            const status = response.status();
+            const bodyText = await response.text();
+            lastStatus = status;
+            lastBody = bodyText;
+            let tokenValue: string | undefined;
+            if (response.ok()) {
+              tokenValue = (JSON.parse(bodyText) as { token?: string }).token;
+              if (!tokenValue) throw new Error(`Headless login for role ${role} returned no token in the response body`);
+            }
+            return { tokenValue, status, bodyText, retryAfter: response.headers()['retry-after'] };
+          });
+          return {
+            value: attempt.tokenValue,
+            outcome: { status: attempt.status, body: attempt.bodyText, retryAfter: attempt.retryAfter },
+          };
+        },
+        {
+          // only a dropped or unanswered request counts as "no response"; the "no token" error above and a lock failure are real errors
+          isTransportError: looksLikeTransportError,
+        }
+      );
+      token = result.value;
+      repeats = describeRepeats(result.attempts, result.waitedMs, result.gaveUp);
+    } catch (error) {
+      if (lastStatus !== null) throw error;
+      throw new Error(`Headless login failed for role ${role}: no response (${String(error)})`);
+    }
+    if (!token) {
       throw new Error(
-        `Headless login failed for role ${role}: HTTP ${response.status()} from ${this.getLoginUrl()}`
+        `Headless login failed for role ${role}: HTTP ${lastStatus} from ${this.getLoginUrl()}. Response: ${lastBody.slice(0, 300)}${repeats}`
       );
     }
-    const body = (await response.json()) as { token?: string };
-    if (!body.token) {
-      throw new Error(`Headless login for role ${role} returned no token in the response body`);
+    if (!token) {
+      throw new Error(`Headless login for role ${role} returned no token`);
     }
-    return body.token;
+    return token;
   }
 
   // WHY mid-test session recovery lives here (2026-07-09 investigation,
@@ -565,21 +630,67 @@ export class AuthManager {
   // same file _doLogin() does and is just as exposed to the same concurrent-
   // worker race) so the NEXT test's fixture setup doesn't redundantly
   // re-login for a session that's already fresh.
-  async reauthenticatePage(page: Page, role: UserRole): Promise<void> {
-    logger.warn(`Mid-test session expiry for role ${role} — re-authenticating headlessly (no UI navigation)`);
+  async reauthenticatePage(page: Page, role: UserRole): Promise<string> {
+    const staleStored = await page.evaluate(() => window.localStorage.getItem('token')).catch(() => null);
 
-    const token = await this.loginHeadless(role, page);
-    await page.evaluate((t) => window.localStorage.setItem('token', t), token);
+    // ADR 0017 (2026-11-16): ONE refresher per role. Every login/refresh by this user must go through this lock,
+    // and the first thing done under it is to look at the saved state: a refresher that finished while we waited
+    // already produced a token the others only have to adopt (re-logging in is harmless for the backend, but a
+    // token/refresh call anywhere revokes the others, and four workers re-authenticating in one window were
+    // the 17:03Z cascade).
+    return this.withFileLock(role, async () => {
+      const adopted = await this.adoptNewerSavedToken(page, role, staleStored);
+      if (adopted) return adopted;
 
-    await this.withFileLock(role, async () => {
-      const stateFile = this.getStorageStateFile(role);
-      const tmpStateFile = `${stateFile}.tmp.${process.pid}`;
-      await page.context().storageState({ path: tmpStateFile });
-      fs.renameSync(tmpStateFile, stateFile);
+      logger.warn(`Mid-test session expiry for role ${role} — re-authenticating headlessly (no UI navigation)`);
+      const token = await this.loginHeadless(role, page);
+      await putSessionIntoPage(page, token, this.getStorageStateFile(role), `re-auth ${role}`);
+
+      // KI-78: the saved state must keep the user in `kylas.keyboardShortcuts.seen`. A page already marked seen needs no
+      // wait; an unmarked app page gets the 8 s dismissal AuthManager's UI login uses; a page on /signIn cannot show the
+      // pop-up. A page that is still unmarked is refused by the save below (the old file, which has it, stays).
+      const intro = await readIntroSeen(page).catch(() => null);
+      if (!intro?.seen) await dismissCtrlKAnnouncement(page, isSignInUrl(page.url()) ? 0 : 8000);
+      const saved = await saveGuardedStorageState(page, this.getStorageStateFile(role), `re-auth ${role}`, 0, { requireIntroSeen: true });
+      if (saved.saved) {
+        logger.info(`Headless re-authentication complete for role: ${role}`);
+      } else {
+        // The new token works in this page, but this page is not a whole session (signed out): keep the old file
+        // so no worker adopts a state without the user keys; the next re-auth adopts or logs in again.
+        logger.warn(`Re-authentication for role ${role}: shared state NOT updated — ${saved.reason}`);
+      }
+      AuthManager.lastValidated.set(role, Date.now());
+      return token;
     });
-    AuthManager.lastValidated.set(role, Date.now());
+  }
 
-    logger.info(`Headless re-authentication complete for role: ${role}`);
+  /**
+   * Under the role lock: when the saved state holds a different, still-accepted token with enough life left than
+   * the one this page failed with, put that token into the page and return it (no login, no refresh). Null
+   * when there is nothing to adopt.
+   */
+  private async adoptNewerSavedToken(page: Page, role: UserRole, staleStored: string | null): Promise<string | null> {
+    try {
+      const stateFile = this.getStorageStateFile(role);
+      const state = JSON.parse(fs.readFileSync(stateFile, 'utf8')) as {
+        origins?: Array<{ localStorage?: Array<{ name: string; value: string }> }>;
+      };
+      const savedStored = state.origins
+        ?.flatMap((origin) => origin.localStorage ?? [])
+        .find((item) => item.name === 'token')?.value;
+      if (!savedStored || savedStored === staleStored) return null;
+      const remaining = getTokenRemainingMs(savedStored);
+      if (remaining === null || remaining <= proactiveRefreshBufferMs(getTokenLifetimeMs(savedStored))) return null;
+      const accessToken = accessTokenFromStoredToken(savedStored);
+      if (!accessToken || !(await tokenAcceptedByApi(role, accessToken))) return null;
+      await putSessionIntoPage(page, savedStored, stateFile, `adopt ${role}`);
+      AuthManager.lastValidated.set(role, Date.now());
+      logger.info(`Session for role ${role}: adopted the token another worker already refreshed (no login)`);
+      return savedStored;
+    } catch (error) {
+      logger.warn(`Session for role ${role}: could not adopt the saved token (${String(error).slice(0, 120)}) — logging in`);
+      return null;
+    }
   }
 
   // WHY this exists (2026-07-30, defensive hardening — root cause NOT fully
@@ -628,26 +739,29 @@ export class AuthManager {
       );
     }
 
-    await this.navigateToLoginPage(page);
+    // The slot covers the UI login only and is released before the per-role file lock below:
+    // loginAndSaveState takes lock then slot, so holding a slot while waiting for the lock could deadlock.
+    await withLoginSlot(this.storageStatePath, `UI re-login ${role}`, async () => {
+      await this.navigateToLoginPage(page);
 
-    const emailInput = page.locator('#input_email');
-    await emailInput.clear();
-    await emailInput.fill(credentials.email);
+      const emailInput = page.locator('#input_email');
+      await emailInput.clear();
+      await emailInput.fill(credentials.email);
 
-    const passwordInput = page.locator('#input_password');
-    await passwordInput.clear();
-    await passwordInput.fill(credentials.password);
+      const passwordInput = page.locator('#input_password');
+      await passwordInput.clear();
+      await passwordInput.fill(credentials.password);
 
-    await page.locator('#loginBtn:not([disabled])').waitFor({ state: 'visible', timeout: 15000 });
-    await page.locator('#loginBtn').click();
-    await page.waitForURL(/sales\//, { timeout: 90000, waitUntil: 'domcontentloaded' });
-    await this.dismissPopupIfPresent(page);
+      await page.locator('#loginBtn:not([disabled])').waitFor({ state: 'visible', timeout: 15000 });
+      await page.locator('#loginBtn').click();
+      await page.waitForURL(/sales\//, { timeout: 90000, waitUntil: 'domcontentloaded' });
+      await this.dismissPopupIfPresent(page);
+      // 2026-11-27: Kylas's Ctrl K announcement shows a few seconds after login in every environment; dismissed before the state is saved so it carries it.
+      await ensureIntroSeen(page, `UI re-auth ${role}`, 8000);
+    });
 
     await this.withFileLock(role, async () => {
-      const stateFile = this.getStorageStateFile(role);
-      const tmpStateFile = `${stateFile}.tmp.${process.pid}`;
-      await page.context().storageState({ path: tmpStateFile });
-      fs.renameSync(tmpStateFile, stateFile);
+      await saveGuardedStorageStateOrThrow(page, this.getStorageStateFile(role), `UI re-auth ${role}`, 15000, { requireIntroSeen: true });
     });
     AuthManager.lastValidated.set(role, Date.now());
 
@@ -681,52 +795,21 @@ export class AuthManager {
       );
       return;
     }
-    if (remainingMs > PROACTIVE_REFRESH_BUFFER_MS) {
+    const bufferMs = proactiveRefreshBufferMs(getTokenLifetimeMs(rawToken));
+    if (remainingMs > bufferMs) {
       logger.debug(
-        `ensureFreshSession: token for role ${role} has ${Math.round(remainingMs / 1000)}s remaining — no proactive refresh needed`
+        `ensureFreshSession: token for role ${role} has ${Math.round(remainingMs / 1000)}s remaining (needs more than ${Math.round(bufferMs / 1000)}s) — no proactive refresh needed`
       );
       return;
     }
     logger.info(
-      `ensureFreshSession: token for role ${role} has only ${Math.round(remainingMs / 1000)}s remaining — proactively refreshing before the test starts`
+      `ensureFreshSession: token for role ${role} has only ${Math.round(remainingMs / 1000)}s remaining (needs more than ${Math.round(bufferMs / 1000)}s: the app signs out ~${APP_REFRESH_TRIGGER_MS / 60000} min before expiry) — proactively refreshing before the test starts`
     );
     await this.reauthenticatePage(page, role);
   }
 }
 
-// WHY this exists (2026-07-23, for AuthManager.ensureFreshSession() above):
-// confirmed live via real network capture that the JWT stored in
-// localStorage.token embeds its own absolute expiry as a ms-epoch timestamp
-// at payload.data.expiry (decoded from a real token: expiresIn 37569s
-// [~10.4h], expiry a concrete ms-epoch value) — reading it costs nothing (no
-// network call), which is what makes a cheap, unconditional proactive check
-// at the start of every test practical.
-export function getTokenRemainingMs(rawToken: string): number | null {
-  try {
-    const payloadSegment = rawToken.split('.')[1];
-    if (!payloadSegment) return null;
-    const payload = JSON.parse(Buffer.from(payloadSegment, 'base64').toString('utf-8')) as {
-      data?: { expiry?: number };
-    };
-    const expiry = payload.data?.expiry;
-    if (typeof expiry !== 'number') return null;
-    return expiry - Date.now();
-  } catch {
-    return null;
-  }
-}
 
-// WHY 10 minutes, not an arbitrary small number: this session's own full-
-// suite heartbeat/timing data (both the live stage run and historical logs
-// inspected while building the heartbeat tooling) shows individual test
-// durations up to ~2.1 minutes for the heaviest NORMAL (non-failure) flows
-// — failure-inflated durations (a test waiting out a session-expiry timeout)
-// don't count, since those are exactly what this mechanism prevents. 10
-// minutes gives comfortable (~5x) margin over the heaviest observed normal
-// test, while remaining a tiny fraction (~1.6%) of the token's own ~10.4h
-// lifetime — refreshing early costs one extra ~300ms-1s headless login
-// call, negligible next to the cost of a mid-test expiry.
-const PROACTIVE_REFRESH_BUFFER_MS = 10 * 60 * 1000;
 
 // ── Mid-test session recovery ────────────────────────────────────────────────
 // WHY a module-level registry, not a constructor param on BasePage: every
@@ -744,6 +827,16 @@ export function registerPageForRecovery(
   authManager: AuthManager
 ): void {
   pageRecoveryRegistry.set(page, { authManager, role });
+}
+
+/**
+ * Gives `to` the session-recovery registration of `from` (same role, same AuthManager). For a helper page opened on the same context (a flow that builds records on a
+ * page of its own, such as TaskRelationTargets): without it the helper has no recovery at all, so a sign-out in the middle of a 75-160 s build fails it
+ * (sandbox run #273, deals.rbac:212: the app signed the restricted user out inside buildTargets and nothing recovered). No-op when `from` is not registered.
+ */
+export function inheritRecoveryRegistration(from: Page, to: Page): void {
+  const ctx = pageRecoveryRegistry.get(from);
+  if (ctx) pageRecoveryRegistry.set(to, ctx);
 }
 
 // WHY this exists (added 2026-07-20, found via deliberate stress-testing of
@@ -838,19 +931,59 @@ export async function isRateLimitedPage(page: Page): Promise<boolean> {
 // reload only if the button itself can't be found/clicked (e.g. the error
 // boundary rendered something even more degenerate than the confirmed-live
 // shape) — never silently does nothing.
-export async function tryRecoverFromRateLimit(page: Page): Promise<void> {
-  logger.warn(
-    '[authManager] Rate-limited page detected ("Too many requests at once") — clicking Refresh and retrying'
+export async function tryRecoverFromRateLimit(page: Page): Promise<RateLimitPageRecovery> {
+  // ADR 0030 (docs/BACKEND_CALL_AUDIT.md C1): this was ONE Refresh click followed at once by the caller's retry, into the same limiter
+  // window. Now up to RATE_LIMIT_PAGE_ATTEMPTS refreshes, each followed by a stability check (the app shows a skeleton first and
+  // the 429 page returns a second later when the read fails again), with a growing pause between them from the shared policy
+  // (counted as layer "page", inside the per-test budget). Still limited at the end: it throws, naming the refreshes and the wait.
+  logger.warn('[authManager] Rate-limited page detected ("Too many requests at once") — refreshing with backoff');
+  const result = await retryTransient<boolean>(
+    'page',
+    `refresh of the 429 page (${new URL(page.url()).pathname})`,
+    'read',
+    async () => {
+      const refreshButton = page.getByRole('button', { name: 'Refresh', exact: true });
+      const clicked = await refreshButton
+        .click({ timeout: 5000 })
+        .then(() => true)
+        .catch(() => false);
+      if (!clicked) {
+        logger.warn('[authManager] Could not click the app\'s own Refresh button — falling back to a hard page reload');
+        await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
+      }
+      const stable = await staysOutOfRateLimitPage(page, RATE_LIMIT_PAGE.settleMs);
+      return { value: stable, outcome: { status: stable ? 200 : 429 } };
+    },
+    { maxAttempts: RATE_LIMIT_PAGE.attempts, waitTableMs: RATE_LIMIT_PAGE.waitTableMs }
   );
-  const refreshButton = page.getByRole('button', { name: 'Refresh', exact: true });
-  const clicked = await refreshButton
-    .click({ timeout: 5000 })
-    .then(() => true)
-    .catch(() => false);
-  if (!clicked) {
-    logger.warn('[authManager] Could not click the app\'s own Refresh button — falling back to a hard page reload');
-    await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
+  if (!result.value) {
+    throw new Error(
+      `The app still showed its rate-limit page ("Too many requests at once") after ${result.attempts} refresh${result.attempts === 1 ? '' : 'es'} and ${Math.round(result.waitedMs / 1000)} s waited` +
+        `${result.gaveUp ? ` (${result.gaveUp})` : ''}: backend 429, not a missing element`
+    );
   }
+  return { refreshes: result.attempts, waitedMs: result.waitedMs };
+}
+
+export interface RateLimitPageRecovery {
+  refreshes: number;
+  waitedMs: number;
+}
+/**
+ * Refreshes of the 429 page per recovery, the pauses between them (the shared ladder: RATE_LIMIT_LADDER_MS, 73 s of pauses over 8 refreshes) and the stability
+ * window. Why the ladder is this long: see its comment in transientPolicy.ts (the limiter window is a fixed 60 s; run #273 recovered leads.rbac:1653 only on the last
+ * of 7 refreshes). Bounded: the per-test wait budget and the test's own clock (no wait starts that would leave less than 20 s of its timeout) stop it earlier.
+ */
+export const RATE_LIMIT_PAGE = { attempts: RATE_LIMIT_LADDER_MS.length + 1, waitTableMs: [...RATE_LIMIT_LADDER_MS], settleMs: 3000 };
+
+// True when the 429 page does not come back within `windowMs` of polling (the page may show a skeleton first, then fail its read again).
+async function staysOutOfRateLimitPage(page: Page, windowMs: number): Promise<boolean> {
+  const until = Date.now() + windowMs;
+  while (Date.now() < until) {
+    if (await isRateLimitedPage(page).catch(() => false)) return false;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  return !(await isRateLimitedPage(page).catch(() => false));
 }
 
 // WHY this second, genuinely different bad-app-state check exists
@@ -1021,7 +1154,7 @@ export async function tryRecoverSessionForPage(page: Page, returnUrl: string): P
   }
   const { authManager, role } = ctx;
 
-  await authManager.reauthenticatePage(page, role);
+  const swappedToken = await authManager.reauthenticatePage(page, role);
 
   // WHY this retry exists (2026-07-20, found via deliberate reproduction of
   // Gap 2's fix, not a guess): when expiry is detected mid-interaction
@@ -1061,9 +1194,18 @@ export async function tryRecoverSessionForPage(page: Page, returnUrl: string): P
     // headless recovery above report success while the app still redirects
     // back to signIn moments later. Try a qualitatively different recovery
     // — a real, full UI-driven login — exactly once before giving up.
+    // ADR 0017 (B5), diagnostic for the open "did not stick" follow-up (not reproduced on QA: a fresh token, and
+    // a token-only restore after a sign-out clear, both stuck): say whether the backend accepts the token that was
+    // just issued and what the app left in localStorage, so the next occurrence names its cause.
+    const swappedAccess = accessTokenFromStoredToken(swappedToken);
+    const accepted = swappedAccess
+      ? await tokenAcceptedByApi(role, swappedAccess).then(String, (e: unknown) => `check failed: ${String(e).split('\n')[0]}`)
+      : 'no access token in the login response';
+    const keysLeft = await page.evaluate(() => Object.keys(window.localStorage).join(',')).catch(() => 'unreadable');
     logger.warn(
       `Session recovery for role ${role} via headless re-auth did not stick — still on ` +
         `${page.url()} after re-authenticating and navigating back to ${returnUrl}. ` +
+        `Backend accepts the token just issued: ${accepted}; localStorage keys now: ${keysLeft}. ` +
         `Escalating to a full UI-driven re-login before giving up.`
     );
     await authManager.reauthenticatePageViaUI(page, role);

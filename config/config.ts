@@ -2,6 +2,7 @@ import * as dotenv from 'dotenv';
 dotenv.config();
 
 type Environment = 'qa' | 'staging' | 'prod';
+export type ShortcutsMode = 'auto' | 'on' | 'off';
 const ENV = (process.env.ENV || 'qa') as Environment;
 
 function requireEnv(key: string): string {
@@ -43,10 +44,49 @@ export const config = {
       role: 'restricted',
     },
   },
+  // WHY off by default: tests keep what they create and QA is cleaned in one go later. CLEANUP_TEST_DATA=1
+  // makes the opt-in cleanup fixtures (leadCleanup, shareRuleCleanup) delete the records they were given.
+  cleanupTestData: process.env.CLEANUP_TEST_DATA === '1',
   timeouts: {
     default: Number(process.env.DEFAULT_TIMEOUT) || 30000,
     navigation: Number(process.env.NAVIGATION_TIMEOUT) || 60000,
     expect: Number(process.env.EXPECT_TIMEOUT) || 10000,
+  },
+  // ADR 0017: a login inside a live session returns the SAME token and expiry, so a session with less than
+  // `minRemainingForRunMs` left cannot be extended by logging in again. globalSetup then fails by name (local),
+  // or only warns (CI). `renewSession` (SESSION_RENEW=1, local only, never CI) does DELETE /v1/tokens/logout and a
+  // fresh login instead; that revokes the token for EVERY holder of the account (CI, other laptops).
+  auth: {
+    minRemainingForRunMs: Number(process.env.SESSION_MIN_REMAINING_FOR_RUN_MS) || 4 * 60 * 60 * 1000,
+    renewSession: process.env.SESSION_RENEW === '1',
+  },
+  // Billing (Account capacity): per-environment thresholds and the plan each environment is expected to be on.
+  // WHY the thresholds are per environment: QA and staging run on a shared, uncleaned data set, so "records left" is the
+  // early warning; prod gets its own knob (BILLING_RECORDS_WARN_BELOW) once its real headroom is known. Custom Fields
+  // warn under 10 left and never stop a run. `expectedPlan` is the plan NAME as /v1/tenants/usage reports it: Elevate on
+  // every environment (prod's was confirmed by the team, 2026-11-26); PROD_EXPECTED_PLAN overrides it if prod moves plan.
+  billing: {
+    recordsWarnBelow: {
+      qa: 10000,
+      staging: 10000,
+      prod: Number(process.env.BILLING_RECORDS_WARN_BELOW) || 10000,
+    },
+    customFieldsWarnBelow: 10,
+    expectedPlan: {
+      qa: 'Elevate',
+      staging: 'Elevate',
+      prod: process.env.PROD_EXPECTED_PLAN || 'Elevate',
+    },
+  },
+  // Keyboard shortcuts (the Ctrl K command palette, the "?" sheet, g/c chords). 'auto' on every environment: the tests probe the
+  // app once per worker (src/modules/shortcuts/shortcutsFeature.ts) and skip with a reason where the feature is not deployed.
+  // 'on' / 'off' would pin an environment; the normal way to force is SHORTCUTS_FEATURE=on|off (shortcutsOverride below).
+  shortcuts: {
+    mode: {
+      qa: 'auto',
+      staging: 'auto',
+      prod: 'auto',
+    } as Record<Environment, ShortcutsMode>,
   },
   browser: {
     name: process.env.BROWSER || 'chromium',
@@ -85,7 +125,9 @@ export const config = {
   },
   execution: {
     workers: Number(process.env.WORKERS) || 2,
-    retryCount: Number(process.env.RETRY_COUNT) || 1,
+    // RETRY_COUNT=0 is honoured (measurement runs: every failure is a first-attempt failure);
+    // unset or non-numeric keeps the default of 1. CI never sets it to 0.
+    retryCount: process.env.RETRY_COUNT !== undefined && process.env.RETRY_COUNT !== '' && Number.isInteger(Number(process.env.RETRY_COUNT)) && Number(process.env.RETRY_COUNT) >= 0 ? Number(process.env.RETRY_COUNT) : 1,
   },
 };
 
@@ -133,4 +175,20 @@ export function buildApiUrl(path: string): string {
   }
   const suffix = path.startsWith('/') ? path : `/${path}`;
   return `${base}/v1${suffix}`;
+}
+
+/**
+ * SHORTCUTS_FEATURE=on|off: forces the Keyboard shortcuts tests on (no probe) or off (skipped), for forcing only. Unset or empty:
+ * null, the mode in config.shortcuts decides. Any other value throws: a misspelt override must not silently mean "auto".
+ */
+export function shortcutsOverride(): 'on' | 'off' | null {
+  const raw = (process.env.SHORTCUTS_FEATURE ?? '').trim().toLowerCase();
+  if (raw === '') return null;
+  if (raw === 'on' || raw === 'off') return raw;
+  throw new Error(`SHORTCUTS_FEATURE must be "on" or "off" (or unset), got "${process.env.SHORTCUTS_FEATURE}"`);
+}
+
+/** The mode the Keyboard shortcuts tests run under: the override when set, else the environment's mode ('auto' everywhere). */
+export function shortcutsMode(): ShortcutsMode {
+  return shortcutsOverride() ?? config.shortcuts.mode[config.env];
 }

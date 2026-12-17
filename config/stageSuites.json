@@ -1,0 +1,7 @@
+{
+  "shortcuts": {
+    "description": "Keyboard shortcuts module (ADR 0021): runs as its own CI stage after the core shards, instead of inside a core shard. Read by scripts/plan-shards.ts only with --split-stage-suites (opt-in; Jenkins never passes it). Not a shared-config suite: it holds no account-wide state, so it must not be listed in sharedConfigSuites.json.",
+    "uiDir": "tests/ui/shortcuts",
+    "rbacDir": "tests/rbac/shortcuts"
+  }
+}

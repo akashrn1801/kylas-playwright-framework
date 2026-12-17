@@ -114,10 +114,14 @@ function needsFixtures(file: string): boolean {
 
 function filterMatches(filter: string, file: string): boolean {
   const posix = file.split(path.sep).join('/');
+  // QA 2026-12-07 (group B, products.rbac:161 run as `<file>:161`): Playwright's `file:line[:col]` filter carries a line suffix that
+  // is not part of the path, so `...productsAndServices.rbac.spec.ts:161` matched NO spec, the fixtures were skipped (the unsafe
+  // direction named in this file's header) and the test failed with "no fixture file found". The suffix is stripped before matching.
+  const pathPart = filter.replace(/:\d+(?::\d+)?$/, '');
   try {
-    return new RegExp(filter, 'i').test(posix);
+    return new RegExp(pathPart, 'i').test(posix);
   } catch {
-    return posix.toLowerCase().includes(filter.toLowerCase());
+    return posix.toLowerCase().includes(pathPart.toLowerCase());
   }
 }
 

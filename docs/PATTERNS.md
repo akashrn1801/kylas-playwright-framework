@@ -3,7 +3,7 @@
 > **Purpose:** Short numbered do/don't rules for recurring shapes in this codebase. Each points at the real implementing method — code lives in source, not here.
 > **Read when:** Before writing any interaction, locator, wait, factory, RBAC test or shared-state feature; or when a symptom looks like a known race.
 > **Size budget:** 40k chars (hard cap 60k)
-> **Last verified:** 2026-10-06 @ 1bd03cc
+> **Last verified:** 2026-12-10 @ b59b763
 
 The standing rules themselves are one-liners in [CLAUDE.md](../CLAUDE.md). This file holds their mechanics. Structure/background: [ARCHITECTURE.md](./ARCHITECTURE.md). Terms: [GLOSSARY.md](./GLOSSARY.md). Rule IDs below are `P<n>`.
 
@@ -153,3 +153,25 @@ The standing rules themselves are one-liners in [CLAUDE.md](../CLAUDE.md). This 
 **P59. Lead `fillEditForm()` is intentionally narrower than Contact's.** Lead edit does not re-fill Timezone/Country/Professional; extending it is an open maintainer decision.
 
 **P60. Quotations.** `assertQuotationInList()` search is fuzzy OR-matching capped at 10 — can false-positive on the never-cleaned dataset (open). Quotation report entity type may not exist on stage/prod — presence-check.
+
+## Sleep removal checklist (B6 lessons)
+
+Check each item before replacing a `waitForTimeout`. Each lesson comes from CallLogs (55 sleeps to 0, 2026-11-16).
+
+1. Wait on DATA, not a visible button: list response + skeleton gone + rows rendered (`CallLogsPage.navigateAndAwaitCallLogsData()`, `waitForNoLoadingSkeleton()`).
+2. Never count rows/fields before the form is ready (layout + entity GET + a key field has its value), e.g. `QuotationsPage.waitForEditFormReady()`.
+3. Wait for a control to be ENABLED before clicking; dependent fields enable after the previous pick (`CallLogsPage.openDropdownById()`).
+4. react-select: wait for the menu to be closed before reopening; never toggle an open menu (a re-open is a mousedown that closes an open menu).
+5. Multi-select: pick only unselected options; assert checked count = pre-selected + new (`selectRandomFromMultiReactSelect()`).
+6. Negative checks: assert a positive control first (the page/data is loaded), then the absence.
+7. Eventual consistency (search index, permissions): bounded poll on the real API condition, never fixed wait + retry; put the precondition in the flow that changes access (`waitForRecordAction()` / `pollRecordActions()` in `src/utils/recordActionsApi.ts`).
+8. A toast disappearing is a timer, not a signal.
+9. Confirm the signal in a trace before using it (right element, right request).
+10. When removing a sleep, check the step still really acts/asserts (no vacuous test, no silent skip); report any found (CL10 never opened its calendar; custom-field helpers skip a missing field).
+11. Retry only transport/429/5xx (ADR 0014), never on message text.
+12. Small groups, `--max-failures=1 --retries=0`, root cause from the trace before any change.
+13. Assert with the web-first form that retries (`toHaveCount`, `toHaveText`, `toContainText`, `toHaveValue`, `toBeChecked`, `expect.poll`), never `expect(await x.count())` or a one-shot read kept in a variable (`no-one-shot-read-in-assertion`, `// poll-ok:` for a deliberate one; run #272 `tasks.spec.ts:481`).
+14. Never put an `expect` inside a `try` whose `catch` does not rethrow: wait softly inside, assert outside (`no-assertion-in-swallowing-catch`, KI-99).
+15. An Add/Create form that opens EMPTY (its own read answered 429) is closed and opened again, then on the 429 ladder: `BasePage.openFormWithRecovery()`; a react-select attempt that finds the menu shut reopens it only when it is closed (`selectRandomOptionWithRetry` `reopen`); a list skeleton waits for the call that fills it (`waitForListLoaded()`, latency-aware, bounded by the test clock).
+16. A Leads list that shows the board (Kanban) view because the context cached another test's view change is recovered by clearing `kylasStorage.user.preferredSmartlist` and reloading (`recoverFromCachedBoardView`), never by writing the account's view; a report total is compared with the API count only across back-to-back reads that did not move (`readReportAgainstStableApi`).
+17. A wait for a response the page makes right after a navigation looks at the page's own record first (`responseSinceNavigation`), never only at a `waitForResponse` armed after the navigation; a wait that starts on a sign-in page recovers the session first (`waitForRendered`); a fixed wait on something filled by a call still in flight extends while it is in flight (`waitWhileCallsInFlight`). Slow, once-per-worker setup belongs in a fixture with its own timeout (`relationTargetsReady`), not in the test's clock.

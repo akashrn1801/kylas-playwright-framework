@@ -17,7 +17,7 @@ import { test, expect, withCompanyFormFieldLock } from './companyFormFieldLock';
 // specific tests cannot reintroduce the original cross-worker config-
 // mutation race this lock exists to prevent.
 import { test as baseTest } from '../../../src/fixtures/index';
-import { Page } from '@playwright/test';
+import { BrowserContext, Page } from '@playwright/test';
 import { CompaniesPage } from '../../../src/modules/companies/CompaniesPage';
 import {
   FormFieldsConfigPage,
@@ -43,8 +43,7 @@ import {
 } from '../../../src/data/factories/companyFactory';
 import { faker } from '@faker-js/faker';
 import { logger } from '../../../src/utils/logger';
-import { config } from '../../../config/config';
-import * as path from 'path';
+import { AuthManager } from '../../../src/auth/authManager';
 
 // WHY this is the Company rollout of the Form Field Limit feature — the
 // SAME reusable architecture already proven for Lead and Contact (see
@@ -174,7 +173,8 @@ async function hasInlineFormError(companiesPage: CompaniesPage, context: string)
     await companiesPage.assertNoFormErrors(context);
     return false;
   } catch (error) {
-    if (error instanceof Error && error.message.startsWith('Validation errors found in')) {
+    // includes(), not startsWith(): assertNoFormErrors prefixes "Backend rejected the save: ..." when a failed write was seen
+    if (error instanceof Error && error.message.includes('Validation errors found in')) {
       return true;
     }
     throw error;
@@ -396,21 +396,18 @@ test.describe('Company Field Limits', () => {
     // -eventually-fire timeout-budget mismatch. Sized generously above the
     // known ~480000ms worst case, not a guess.
     test.setTimeout(600000);
-    const adminStorageStatePath = path.join(
-      __dirname,
-      '../../../src/auth/storageStates',
-      config.env,
-      'admin.json'
-    );
-    const context = await browser.newContext({ storageState: adminStorageStatePath });
-    const page = await context.newPage();
+    // ADR 0016: the context comes from AuthManager, inside the try. The old raw read of the state file threw ENOENT
+    // outside the try (sandbox run 41825279669, P&S) when a session recovery had cleared it, failing the hook.
+    let context: BrowserContext | null = null;
     try {
+      context = await new AuthManager(browser).getContextWithUsableSession('admin');
+      const page = await context.newPage();
       await withCompanyFormFieldLock(() => clearAllFieldConfigurations(page));
       logger.success('afterAll safety-net cleanup completed');
     } catch (error) {
       logger.warn(`afterAll safety-net cleanup failed (non-fatal): ${String(error)}`);
     } finally {
-      await context.close();
+      await context?.close();
     }
   });
 

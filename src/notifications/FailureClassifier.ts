@@ -26,6 +26,8 @@ export type SuspectedCause =
   | 'environment-suspected'
   | 'application-bug-suspected'
   | 'test-or-code-suspected'
+  // A test.fail() test PASSED: the product bug it documents is fixed, so the marker must go. A fact, not a guess (2026-11-26).
+  | 'known-bug-fixed'
   | 'flaky'
   | 'unclassified';
 
@@ -33,6 +35,7 @@ export const SUSPECTED_CAUSES: SuspectedCause[] = [
   'environment-suspected',
   'application-bug-suspected',
   'test-or-code-suspected',
+  'known-bug-fixed',
   'flaky',
   'unclassified',
 ];
@@ -98,6 +101,8 @@ export interface CauseAssessment {
   // matches one) — the summary and banner count by it.
   signatureId?: string;
   kiRef?: string;
+  // Flaky test that passed only on the rerun shard (not on an in-job retry): worded "recovered on rerun".
+  recoveredOnRerun?: boolean;
 }
 
 export interface FailureCauseInput {
@@ -123,6 +128,9 @@ export interface DominantSignature {
   retryCount: number;
   failedTotal: number;
   retryTotal: number;
+  // The part of retryCount / retryTotal that recovered on the rerun shard rather than on an in-job retry (ADR 0015).
+  rerunCount: number;
+  rerunTotal: number;
   confirmed: boolean;
   added: string;
   askKylasTeam?: AskKylasTeam;
@@ -133,6 +141,7 @@ export interface CauseSummary {
   // total = failedTotal + retryTotal (retryTotal = the flaky count); shown by the summary line and banner.
   failedTotal: number;
   retryTotal: number;
+  rerunTotal: number;
   counts: Record<SuspectedCause, number>;
   dominant?: DominantSignature;
   incompleteRun: boolean;
@@ -144,14 +153,14 @@ export function parseSignatureRegistry(raw: unknown): SignatureRegistry {
   if (!o || typeof o !== 'object' || !Array.isArray(o.signatures) || !Array.isArray(o.ambiguousCodes)) {
     throw new Error('failure signature registry: expected { version, ambiguousCodes[], signatures[] }');
   }
-  const labels = new Set(['environment-suspected', 'application-bug-suspected']);
+  const labels = new Set(['environment-suspected', 'application-bug-suspected', 'known-bug-fixed']);
   const ids = new Set<string>();
   for (const s of o.signatures) {
     const where = `signature "${String((s as FailureSignature)?.id)}"`;
     if (!s || typeof s.id !== 'string' || !s.id) throw new Error('failure signature registry: entry without id');
     if (ids.has(s.id)) throw new Error(`failure signature registry: duplicate id ${s.id}`);
     ids.add(s.id);
-    if (!labels.has(s.label)) throw new Error(`${where}: label must be environment-suspected or application-bug-suspected`);
+    if (!labels.has(s.label)) throw new Error(`${where}: label must be environment-suspected, application-bug-suspected or known-bug-fixed`);
     if (!(s.errorPatterns?.length || s.misc)) throw new Error(`${where}: needs errorPatterns or misc`);
     for (const p of s.errorPatterns ?? []) new RegExp(p, 'i'); // throws on a bad pattern
     if (s.errorPatterns?.length) {
@@ -188,6 +197,14 @@ interface SignatureHit {
   how: string;
 }
 
+/**
+ * A test that failed because two counts disagree ("report shows 7, API shows 6"). A captured HTTP error in the same attempt is only CO-OCCURRING with it: nothing
+ * shows that request produced the missing or extra record (sandbox #268: an unrelated HTTP 500 was named as the cause), so a captured response never labels it.
+ */
+export function isCountMismatch(text: string): boolean {
+  return /report shows \d+[^\n]*API shows/i.test(text) || /\bshows \d+ but the API shows\b/i.test(text);
+}
+
 function matchSignature(sig: FailureSignature, input: FailureCauseInput): SignatureHit | null {
   const text = failureText(input.test);
   const patterns = sig.errorPatterns ?? [];
@@ -196,7 +213,7 @@ function matchSignature(sig: FailureSignature, input: FailureCauseInput): Signat
     if (new RegExp(patterns[i], 'i').test(text)) return { how: `the error text shows ${sig.errorPatternNotes?.[i] ?? 'a registered pattern'}` };
   }
   const m = sig.misc;
-  if (m) {
+  if (m && !isCountMismatch(text)) {
     const urlRe = m.urlPattern ? new RegExp(m.urlPattern, 'i') : null;
     const bodyRe = m.bodyPattern ? new RegExp(m.bodyPattern, 'i') : null;
     const hit = input.related.find(
@@ -228,22 +245,34 @@ interface Spread {
   tests: number;
   failedTests: number;
   retryTests: number;
+  rerunTests: number;
   modules: Set<string>;
 }
-const newSpread = (): Spread => ({ tests: 0, failedTests: 0, retryTests: 0, modules: new Set<string>() });
+const newSpread = (): Spread => ({ tests: 0, failedTests: 0, retryTests: 0, rerunTests: 0, modules: new Set<string>() });
 
 const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-/** "N failed outright, M passed on retry" (a zero side is left out) — the one wording the cards, banner and summary share. */
-export function splitText(failed: number, retry: number): string {
+/**
+ * A test that is unstable but did not end failed: flaky (passed on an in-job retry) or passed on the rerun shard (ADR 0015,
+ * amended 2026-11-24: its status is then 'passed'). Failure analysis treats both alike.
+ */
+export const isFlakyLike = (t: { status: string; passedOnRerun?: boolean }): boolean => t.status === 'flaky' || t.passedOnRerun === true;
+
+/**
+ * "N failed outright, M passed on retry, K passed only on the rerun" (a zero part is left out) — the one wording the cards,
+ * banner and summary share. `retry` counts ALL flaky tests; `rerun` is the part of them that passed only on the rerun
+ * shard, so "passed on retry" is retry - rerun. With rerun = 0 the text is exactly the pre-rerun one.
+ */
+export function splitText(failed: number, retry: number, rerun = 0): string {
   const parts: string[] = [];
   if (failed > 0) parts.push(`${failed} failed outright`);
-  if (retry > 0) parts.push(`${retry} passed on retry`);
+  if (retry - rerun > 0) parts.push(`${retry - rerun} passed on retry`);
+  if (rerun > 0) parts.push(`${rerun} passed only on the rerun`);
   return parts.join(', ');
 }
 
 function breadthText(s: Spread): string {
-  return `${plural(s.tests, 'test')} across ${plural(s.modules.size, 'module')} ${s.tests === 1 ? 'shares' : 'share'} it (${splitText(s.failedTests, s.retryTests)})`;
+  return `${plural(s.tests, 'test')} across ${plural(s.modules.size, 'module')} ${s.tests === 1 ? 'shares' : 'share'} it (${splitText(s.failedTests, s.retryTests, s.rerunTests)})`;
 }
 
 function hasNetworkError(related: MiscError[]): boolean {
@@ -270,7 +299,10 @@ export function assessCauses(
       m.set(sig.id, hit);
       const s = spread.get(sig.id) ?? newSpread();
       s.tests += 1;
-      if (f.test.status === 'flaky') s.retryTests += 1;
+      if (isFlakyLike(f.test)) {
+        s.retryTests += 1;
+        if (f.test.recoveredOnRerun) s.rerunTests += 1;
+      }
       else s.failedTests += 1;
       s.modules.add(deriveModuleFromFile(f.test.file).name);
       spread.set(sig.id, s);
@@ -283,6 +315,20 @@ export function assessCauses(
     const t = f.test;
     const evidence: string[] = [];
     const myHits = hits.get(t) ?? new Map<string, SignatureHit>();
+
+    // A count mismatch with an HTTP error captured in the same attempt: say they co-occurred, never that one caused the other.
+    if (isCountMismatch(failureText(t))) {
+      const co = f.related.find((e) => typeof e.statusCode === 'number' && e.statusCode >= 400);
+      if (co) {
+        let pathOnly = co.url ?? '(no url)';
+        try {
+          pathOnly = new URL(pathOnly).pathname;
+        } catch {
+          /* keep as is */
+        }
+        evidence.push(`an HTTP ${co.statusCode} on ${co.method ?? 'GET'} ${redactSensitiveText(pathOnly)} was captured in the same attempt: it co-occurred with the count mismatch, nothing shows it caused it`);
+      }
+    }
 
     // Note ambiguous codes so a reader sees them, but never use them as evidence.
     for (const e of f.related) {
@@ -307,20 +353,20 @@ export function assessCauses(
         }
       } else {
         unmet.push(
-          `matches "${sig.title}" but only ${s.tests} test(s) in ${s.modules.size} module(s) this run (needs ${sig.minTests} test(s) in ${sig.minModules} module(s))`
+          `matches "${sig.title}" but only ${plural(s.tests, 'test')} in ${plural(s.modules.size, 'module')} this run (needs ${plural(sig.minTests, 'test')} in ${plural(sig.minModules, 'module')})`
         );
       }
     }
 
     let assessment: CauseAssessment;
-    if (t.status === 'flaky') {
-      const lines = [`passed on retry (${t.retries} retry${t.retries === 1 ? '' : 's'}) — flaky this run`, ...evidence];
+    if (isFlakyLike(t)) {
+      const lines = [t.recoveredOnRerun ? `passed only on the rerun (failed ${t.retries} time${t.retries === 1 ? '' : 's'} first) — unstable this run` : `passed on retry (${t.retries} retry${t.retries === 1 ? '' : 's'}) — flaky this run`, ...evidence];
       if (chosen) {
         const s = spread.get(chosen.sig.id)!;
         lines.push(`failing attempt matched ${chosen.sig.id} — ${chosen.sig.title}: ${chosen.hit.how}; ${breadthText(s)}; see ${chosen.sig.kiRef}`);
       }
       lines.push(...unmet);
-      assessment = { label: 'flaky', evidence: lines, signatureId: chosen?.sig.id, kiRef: chosen?.sig.kiRef };
+      assessment = { label: 'flaky', evidence: lines, signatureId: chosen?.sig.id, kiRef: chosen?.sig.kiRef, ...(t.recoveredOnRerun ? { recoveredOnRerun: true } : {}) };
     } else if (chosen) {
       const s = spread.get(chosen.sig.id)!;
       const lines = [`${chosen.sig.id} — ${chosen.sig.title}: ${chosen.hit.how}; ${breadthText(s)}; see ${chosen.sig.kiRef}`, ...evidence];
@@ -370,7 +416,7 @@ export function assessCauses(
       if (a.label !== 'test-or-code-suspected') continue;
       a.label = 'unclassified';
       a.evidence.unshift(
-        `not labelled test/code: ${dominant.count} of ${dominant.total} failures this run share the environment signature "${dominant.title}" (${splitText(dominant.failedCount, dominant.retryCount)}), so a locator/assertion miss is not attributed to the test code without more evidence`
+        `not labelled test/code: ${dominant.count} of ${dominant.total} failures this run share the environment signature "${dominant.title}" (${splitText(dominant.failedCount, dominant.retryCount, dominant.rerunCount)}), so a locator/assertion miss is not attributed to the test code without more evidence`
       );
     }
   }
@@ -380,16 +426,21 @@ export function assessCauses(
 function dominantEnvironmentSignature(assessments: Iterable<CauseAssessment>, registry: SignatureRegistry): DominantSignature | undefined {
   // WHY failed and retry are split: a flaky test passed on retry, but its failing attempt still counts toward the
   // signature's breadth. The banner must show both so it agrees with the summary line (which lists flaky separately).
-  const bySignature = new Map<string, { failed: number; retry: number }>();
+  const bySignature = new Map<string, { failed: number; retry: number; rerun: number }>();
   let failedTotal = 0;
   let retryTotal = 0;
+  let rerunTotal = 0;
   for (const a of assessments) {
-    if (a.label === 'flaky') retryTotal += 1;
-    else failedTotal += 1;
+    if (a.label === 'flaky') {
+      retryTotal += 1;
+      if (a.recoveredOnRerun) rerunTotal += 1;
+    } else failedTotal += 1;
     if (a.signatureId) {
-      const c = bySignature.get(a.signatureId) ?? { failed: 0, retry: 0 };
-      if (a.label === 'flaky') c.retry += 1;
-      else c.failed += 1;
+      const c = bySignature.get(a.signatureId) ?? { failed: 0, retry: 0, rerun: 0 };
+      if (a.label === 'flaky') {
+        c.retry += 1;
+        if (a.recoveredOnRerun) c.rerun += 1;
+      } else c.failed += 1;
       bySignature.set(a.signatureId, c);
     }
   }
@@ -397,7 +448,7 @@ function dominantEnvironmentSignature(assessments: Iterable<CauseAssessment>, re
   let dominant: DominantSignature | undefined;
   for (const sig of registry.signatures) {
     if (sig.label !== 'environment-suspected') continue;
-    const split = bySignature.get(sig.id) ?? { failed: 0, retry: 0 };
+    const split = bySignature.get(sig.id) ?? { failed: 0, retry: 0, rerun: 0 };
     const count = split.failed + split.retry;
     if (total > 0 && count >= sig.minTests && count / total >= DOMINANT_SHARE && (!dominant || count > dominant.count)) {
       dominant = {
@@ -408,8 +459,10 @@ function dominantEnvironmentSignature(assessments: Iterable<CauseAssessment>, re
         total,
         failedCount: split.failed,
         retryCount: split.retry,
+        rerunCount: split.rerun,
         failedTotal,
         retryTotal,
+        rerunTotal,
         confirmed: sig.confirmed,
         added: sig.added,
         askKylasTeam: sig.confirmed ? sig.askKylasTeam : undefined,
@@ -430,9 +483,10 @@ export function summarizeCauses(
     'environment-suspected': 0,
     'application-bug-suspected': 0,
     'test-or-code-suspected': 0,
+    'known-bug-fixed': 0,
     flaky: 0,
     unclassified: 0,
   };
   for (const a of list) counts[a.label] += 1;
-  return { total: list.length, failedTotal: list.length - counts.flaky, retryTotal: counts.flaky, counts, dominant: dominantEnvironmentSignature(list, registry), incompleteRun: isIncompleteRun(shardCompleteness) };
+  return { total: list.length, failedTotal: list.length - counts.flaky, retryTotal: counts.flaky, rerunTotal: list.filter((a) => a.recoveredOnRerun).length, counts, dominant: dominantEnvironmentSignature(list, registry), incompleteRun: isIncompleteRun(shardCompleteness) };
 }
