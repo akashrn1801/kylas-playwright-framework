@@ -58,7 +58,8 @@ check(one !== null && one > 0 && three === one * 3, `real --list: --repeat-each=
 check(one !== null && all !== null && all >= one, `real --list: no --project counts every configured project (${all} >= ${one} for chromium)`);
 
 // ADR 0022: a short session in CI warns by default and fails at minute 1 only for a job that sets SESSION_ENFORCE_WINDOW=1
-// (qa, stage and sandbox shard + formFields + shortcuts stage steps: 9 steps; sandbox's rerun-failed step and every other workflow stay warn-only).
+// (qa, stage and sandbox shard + formFields + shortcuts stage steps: 9 steps; the rerun-failed step of qa and stage enforces its own 75 min window, see check-ci-uploads.ts rule W7;
+// sandbox's rerun-failed step and every other workflow stay warn-only).
 const shortSession = { role: 'admin', endIso: '2026-12-03T04:28:25.883Z', minutesLeft: 72, windowMin: 240 };
 const warned = ciShortSessionVerdict({ ...shortSession, enforce: false });
 const failedVerdict = ciShortSessionVerdict({ ...shortSession, enforce: true });

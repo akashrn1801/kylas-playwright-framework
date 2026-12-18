@@ -6,8 +6,10 @@ name: CI — manual rerun of failed and flaky tests
 # `playwright-report-*` artifact (the merged results.json), not from its 3-day blob reports. The run's history record
 # is REPLACED (same build number), the same way a GitHub re-run attempt replaces its earlier one.
 #
-# Supported source runs: those that uploaded a `run-meta-*` artifact (today only sandbox.yml, run with the rerun
-# support of ADR 0015); anything older fails fast with a clear message instead of guessing the shard completeness.
+# Supported source runs: those that uploaded a `run-meta-*` artifact (sandbox.yml, and qa.yml / stage.yml since 2026-12-18, ADR 0015;
+# a run made before that has none); anything older fails fast with a clear message instead of guessing the shard completeness.
+# Retention: the run's `playwright-report-*` is kept 14 days in qa, stage and (since 2026-12-18) sandbox (it was 7 there, so a
+# sandbox run older than a week could not be rerun by hand), and `run-meta-*` 14 days.
 # The workflow appears in the Actions tab once it is on the default branch (dev); to try it earlier, dispatch it
 # from the branch that holds it (it must be the same commit as the run's tests: checked below).
 on:
