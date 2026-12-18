@@ -1,8 +1,8 @@
 # Changelog Archive 7
 
 > **Purpose:** Verbatim changelog entries moved on 2026-12-07 out of [CHANGELOG_ARCHIVE.md](./CHANGELOG_ARCHIVE.md), [CHANGELOG_ARCHIVE_2.md](./CHANGELOG_ARCHIVE_2.md) and [CHANGELOG_ARCHIVE_3.md](./CHANGELOG_ARCHIVE_3.md), which were at or above 80% of their budgets. Nothing is summarised or edited (the `<!-- ref-ok -->` markers travel with their lines).
-> **Read when:** you need the full wording of a change dated 2026-11-16 to 2026-11-26 (from the first archive), 2026-11-25 to 2026-11-25 (from archive 3) or the one 2026-11-23 entry (from archive 2); also eight 2026-12-07 entries (notes tests, reports create form, shortcuts) rotated out of CHANGELOG.md on 2026-12-18.
-> **Size budget:** 20k chars (hard cap 60k)
+> **Read when:** you need the full wording of any 2026-12-07 change (eleven entries moved out of CHANGELOG.md on 2026-12-18: notes tests, reports, leads.rbac, shortcuts) or of a change dated 2026-11-16 to 2026-11-26 (from the first archive), 2026-11-25 to 2026-11-25 (from archive 3) or the one 2026-11-23 entry (from archive 2).
+> **Size budget:** 30k chars (hard cap 60k)
 > **Last verified:** 2026-12-18 @ 82f6c83
 
 Newest first within each section, same format as [../CHANGELOG.md](../CHANGELOG.md).
@@ -31,7 +31,11 @@ Newest first within each section, same format as [../CHANGELOG.md](../CHANGELOG.
 
 - 2026-11-23 — fix: deals.rbac "admin reassigns deal to restricted user" (sandbox 45122485029 :1194, failed in the run and the rerun): the restricted owner cannot read the deal's original contact, so Add Contact sent the new contact alone and `PUT /v1/deals/{id}` answered 404 01001036 (staging probe as the restricted user: `[new]` 404, `[old,new]` 200, `[]` 200, `[new]` after the old contact is gone 200; the deal's company was not the cause). The test now shares the original contact AFTER the "not auto-shared by the reassign" assertion, and asserts the new contact is on the deal (`DealsPage.getAssociatedContactNames`) instead of baseline + 1: this form's Add Contact replaces the contact list (both users saw only the new contact afterwards). Passed once on staging with `--retries=0`; a hidden stored contact blocking Add Contact for its owner may be an app limitation (not tracked here)
 
-## From CHANGELOG.md (rotated 2026-12-18, eight 2026-12-07 entries)
+## From CHANGELOG.md (the 2026-12-07 entries, rotated 2026-12-18)
+
+- 2026-12-07 — fix(leads.rbac): L70's expected row-menu list of the restricted user's own lead gains "Trigger Sequence" (the app added it to the row menu on QA and staging; the detail menu in the same test already listed it) (uncommitted)
+- 2026-12-07 — fix(reports): the validation-carousel walk waits for the app's focus hand-off ("next" loses focus ~130 ms after the counter changes, then the Dimensions menu and its full-viewport overlay open) before closing any open menu; `reports.spec:556` was 2/2 red on QA, 2/3 on staging with an instant check (uncommitted)
+- 2026-12-07 — fix(notes tests): `NotesPage.selectTasksTab()` presence-checks `POST /v1/notes/tasks/related/search`; staging answers 404 NOT_FOUND (KI-85), so NT5 skips there with a log line and NT3 omits its Tasks empty-state check (annotation) instead of passing on the 404's "No notes found"; QA runs both for real (uncommitted)
 - 2026-12-07 — fix(notes tests): `LeadApi.createMeetingOnLead` repeats the POST on 422/01503001 only (3 attempts, 0.5 s then 1 s, logs "recovered from 01503001"); owner exception to ADR 0014, KI-84; failure log line kept (uncommitted)
 - 2026-12-07 — fix(reports, QA redesign): the create form takes its entity from the list tab it is opened from; `goToCreateReport(tab)` opens the tab and asserts the preselection, `fillReportForm` no longer re-selects it; list helpers take the entity's tab; Call log heading reads "Call log Reports", an empty search shows "No rows found"; new RP1-RP6 tab tests (no data left by RP5/RP6) (uncommitted)
 - 2026-12-07 — fix(notes, QA redesign): the 13 QA notes failures were a deliberate app change (a parent's Notes card is a tab group over `article.note-item`; a child's notes are a collapsed accordion). `BasePage.notesPanel(ownTab)` / `addNoteInOpenPanel(noteText, ownTab)` select the entity's own tab, wait for enabled tabs and no `.note-skeleton__item`, count `article.note-item`; `deleteFirstNote()` uses the row's trash button and inline prompt; `TasksPage.assertNoteAdded` and `CallLogsPage.assertNoteVisible` use the accordion toggle and refresh. QA 14/14 (13 + deals.rbac:558, 1 worker). Callers and ripple in watch-items.md
