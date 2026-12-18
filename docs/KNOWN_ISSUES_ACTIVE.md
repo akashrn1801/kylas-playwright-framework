@@ -3,13 +3,18 @@
 > **Purpose:** The only list of OPEN problems in this repo — one short entry each. Resolved history lives in [known-issues/](./known-issues/README.md); real Kylas product bugs are tracked outside this repo.
 > **Read when:** triaging a failure ("is this already known?"), picking up follow-up work, or closing/adding an issue at the end of a task (Definition of Done step 3).
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-12-15 @ 6d6cda9 (the commit sandbox #275 ran on; the later f454be1 only adds workflow files)
+> **Last verified:** 2026-12-18 @ 82f6c83
 
 **Rules.** Open items only. Entry ≤ 8 lines: Status · Since · What · Evidence / next check · History link. IDs (`KI-nn`) are stable — never renumber. When an item is closed, move a ≤15-line summary to its topic file (template in [CONTRIBUTING_TESTS.md](./CONTRIBUTING_TESTS.md#size-policy)) and delete the entry here. Status: **open** (confirmed, not fixed) · **inconclusive** (investigated, no root cause; do not re-close without new evidence) · **unverified** (carried over, not re-checked against the repo on the date above).
 
 ---
 
 ## A. Failing / flaky tests
+
+### KI-103 — The task relation targets take 290-345 s to build on a fresh worker under load, documented 75-160 s (2026-12-18, class d + load)
+- **Status:** open, not changed (shared code) · **Since:** seen staging 2026-12-18, run-count tests, 4 workers, `--trace on`, `--repeat-each=3`
+- **What:** `ensureTaskRelationTargetsForRole` creates about six records one after the other through their full forms (two contacts about 70-95 s each, a company, a deal, a lead, a meeting); fixture `relationTargetsReady` took 326 s and 330 s in two traces. Backend answers were fast (median about 120 ms, none over 1 s, no 429/5xx in the browser traces), each UI step took 2-5 s. No repeated search or retry found in our code.
+- **Next check:** time the build on an otherwise idle machine; if still over 160 s, consider building independent records in parallel (touches Tasks, Deals, Meetings consumers: rule 9) or creating them by API.
 
 ### KI-98 — Staging 429/5xx under load: retry policy proved offline, sandbox #272 on 2fba162 passed 1048 (class b, 2026-12-09)
 - **Status:** hardened, ladder proven offline only · **Since:** 2026-12-09 · **What/limits:** [ADR 0030](./adr/0030-transient-retry-policy-and-load-shaping.md), audit [BACKEND_CALL_AUDIT.md](./BACKEND_CALL_AUDIT.md); the Notes/Reports 0-element cause is open.

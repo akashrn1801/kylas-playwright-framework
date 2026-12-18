@@ -22,6 +22,7 @@ import { QuotationsPage } from '../../../src/modules/quotations/QuotationsPage';
 import { generateQuotationData } from '../../../src/data/factories/quotationFactory';
 import { CallLogsPage } from '../../../src/modules/call-logs/CallLogsPage';
 import { generateCallLogData } from '../../../src/data/factories/callLogFactory';
+import { getTaskRelationTargets } from '../../../src/modules/tasks/TaskRelationTargets';
 import { logger } from '../../../src/utils/logger';
 
 // WHY label prefix 'R' — the first label assigned to this brand-new module,
@@ -46,9 +47,12 @@ test.describe('Reports', () => {
     const quotationsPage = new QuotationsPage(page);
     const callLogsPage = new CallLogsPage(page);
     return {
+      // The run-count checks only need a record of this entity to exist in the window, so the Lead is saved with the form's required fields only
+      // (`minimal`, the existing option): the full form is about 35 UI steps and a lead create took 170-260 s of the 480 s in the staging run of
+      // 2026-12-18 (4 workers, trace on), two of them per test.
       Lead: async () => {
         await leadsPage.goToLeadsList();
-        await leadsPage.createLead(generateLeadData());
+        await leadsPage.createLead(generateLeadData(), { minimal: true });
       },
       Deal: async () => {
         await dealsPage.goToDealsList();
@@ -76,8 +80,15 @@ test.describe('Reports', () => {
         await quotationsPage.goToQuotationsList();
         await quotationsPage.createQuotation(generateQuotationData());
       },
+      // The call log is logged on the admin's run-owned contact (TaskRelationTargets, built once by the fixture, with a phone), never on a record
+      // created for it: the random-entity path created an owned contact, and for a Deal also an owned deal, through their full forms before each call
+      // log (60-120 s each in the staging run of 2026-12-18, up to 4 creates per test). What the check verifies, the number of call logs, is the same.
       'Call log': async () => {
-        await callLogsPage.createCallLog(generateCallLogData());
+        const { contact } = await getTaskRelationTargets(page);
+        // openLogACallForm reloads the page it is on and waits for the call-logs list search, so the list must be open first (the owned-record path
+        // it replaced always ended in goToCallLogsList(); without it the first run on a fresh page waited 60 s on the dashboard, staging 2026-12-18)
+        await callLogsPage.goToCallLogsList();
+        await callLogsPage.createCallLog(generateCallLogData({ entityType: 'Contact', includeAssociatedDeal: false }), { selectedEntityName: contact });
       },
     };
   }
@@ -158,6 +169,11 @@ test.describe('Reports', () => {
   // the one Reports never wanted: one entity type's failure silently hiding
   // every other entity type's own independent pass/fail signal.
   test.describe('run-count verification per entity type', () => {
+    // The Deal, Task, Meeting and Call log creators need the admin's task relation targets (TaskRelationTargets), which take 75-160 s to build on a fresh
+    // worker. A fixture with its own timeout builds them before the test clock starts (staging 2026-12-18: the Call log test spent about 290 s of its
+    // 480 s on the build and timed out; same fixture as deals.rbac.spec.ts).
+    test.use({ relationTargetRoles: ['admin'] });
+
     let windowStart: Date;
 
     test.beforeAll(() => {

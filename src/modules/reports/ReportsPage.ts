@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import { BasePage } from '../../core/BasePage';
 import { config, buildApiUrl } from '../../../config/config';
 import { logger } from '../../utils/logger';
+import { observePressure } from '../../utils/pressure';
 import { ReportApi } from '../../utils/reportApi';
 import {
   ReportData,
@@ -136,6 +137,17 @@ export interface RunCountVerificationResult {
 
 // the list's tabs: the creatable entity types plus Email (a tab and a form option, but out of scope for report creation, see reportFactory.ts)
 export type ReportListTab = ReportEntityType | 'Email';
+
+/**
+ * The report page's own config read (`GET /v1/reports/config/<plural>`) answered an error. Seen live on staging 2026-12-18 (sandbox-like run, Meeting report
+ * 48124, second reload: 400): the page then shows "Something is broken here" and never asks for the report data, so a wait for that data cannot end well.
+ * Reproduced in a browser of its own by answering that one call with 400 (no data call fired; the next plain load answered 200 and 200 again).
+ */
+class ReportConfigReadFailed extends Error {
+  constructor(readonly status: number, url: string) {
+    super(`the report page's config read answered HTTP ${status} (${url.replace(/^.*sling-dev\.com/, '')}), so the app showed its error screen and fired no report data call`);
+  }
+}
 
 /** The report's time picker has no seconds: its window starts at HH:MM:00 of the minute it was given. Returns a copy of `date` with seconds and milliseconds zeroed. */
 export function floorToReportMinute(date: Date): Date {
@@ -1453,7 +1465,7 @@ export class ReportsPage extends BasePage {
 
   // ── Reports list entity tabs (QA 2026-12-07, verified live) ──
   // `div.nav.nav-tabs.header-tabs[role="tablist"]` holding `a.nav-link[role="tab"]` (href "#", no ids, no test ids, no aria-selected: the
-  // selected tab carries the class `active`). Order: Lead, Deal, Contact, Company, Task, Meeting, Call log, Email, Quotation; Lead is the
+  // selected tab carries the class `active`). Order (changed 2026-12-18, staging): Lead, Deal, Contact, Company, Call log, Meeting, Task, Quotation, Email; Lead is the
   // default. Each tab has its own URL, its own heading ("<Name> Reports") and its own search (`reportType` = lead, deal, contact, company,
   // task, meeting, call, email, quotation). A search that matches nothing shows `.no-data-component` "No results found!".
   private readonly listTabs = (): Locator => this.page.getByRole('tablist').getByRole('tab');
@@ -1882,20 +1894,38 @@ export class ReportsPage extends BasePage {
           'see REPORT_SAVE_API_ENDPOINT_PLURAL_CONFIRMED\'s own comment.'
       );
     }
-    return this.page
+    // The data call only follows a config read that answered 2xx (live, staging 2026-12-18: 8 of 8 plain loads fired both; with the config read
+    // answered 400 the page showed "Something is broken here" and fired no data call). So the same wait also watches that read: a failed one ends
+    // the wait at once with ReportConfigReadFailed, never after the full navigation timeout.
+    const dataResponse = this.page
       .waitForResponse(
         (res) =>
           res.url().match(new RegExp(`/v3/reports/${plural}(?:\\?.*)?$`)) !== null &&
           res.request().method() === 'POST',
         { timeout: config.timeouts.navigation }
       )
-      .then(async (res) => this.sumReportDataResponse(await res.json()))
-      .catch((e) => {
-        throw new Error(
-          `armReportDataResponseCapture(${entityType}): failed to capture/parse the real ` +
-            `/v3/reports/${plural} response: ${String(e)}`
-        );
+      .then(async (res) => this.sumReportDataResponse(await res.json()));
+    const configFailed = this.page
+      .waitForResponse(
+        (res) =>
+          res.url().match(new RegExp(`/v1/reports/config/${plural}(?:\\?.*)?$`)) !== null &&
+          res.request().method() === 'GET' &&
+          res.status() >= 400,
+        { timeout: config.timeouts.navigation }
+      )
+      .then((res) => {
+        throw new ReportConfigReadFailed(res.status(), res.url());
       });
+    const captured = Promise.race([dataResponse, configFailed]).catch((e) => {
+      if (e instanceof ReportConfigReadFailed) throw e;
+      throw new Error(
+        `armReportDataResponseCapture(${entityType}): failed to capture/parse the real ` +
+          `/v3/reports/${plural} response: ${String(e)}`
+      );
+    });
+    // armed before the action and awaited later: an early failure must not count as unhandled before the caller reaches its await
+    captured.catch(() => undefined);
+    return captured;
   }
 
   // WHY this exists at all, and why it re-navigates instead of sleeping:
@@ -2837,6 +2867,7 @@ export class ReportsPage extends BasePage {
 
     const { retries } = this.retryConfig;
     let apiTotal = await this.getApiCountForWindow(entityType, windowStart, windowEnd, filters);
+    let configFailure: ReportConfigReadFailed | null = null;
     for (let attempt = 1; attempt < retries && reportTotal !== apiTotal; attempt++) {
       logger.info(
         `verifyRunCountForEntity(${entityType}): mismatch on attempt ${attempt}/${retries} ` +
@@ -2844,9 +2875,22 @@ export class ReportsPage extends BasePage {
       );
       const retryDataPromise = this.armReportDataResponseCapture(entityType);
       await this.goToReportDetails(id);
-      reportTotal = await retryDataPromise;
+      try {
+        reportTotal = await retryDataPromise;
+        configFailure = null;
+      } catch (error) {
+        if (!(error instanceof ReportConfigReadFailed)) throw error;
+        // ONE failed load is repeated (the page answered 200 on a plain reload, seen live); a second one is not swallowed
+        if (configFailure) throw error;
+        configFailure = error;
+        logger.warn(`verifyRunCountForEntity(${entityType}): attempt ${attempt}/${retries}: ${error.message}; reloading once more, the total read before stays (${reportTotal})`);
+        observePressure({ type: 'transient', layer: 'page', label: `GET /v1/reports/config/${entityType}`, status: error.status, attempt, waitMs: 0 });
+        test.info().annotations.push({ type: 'report-config-read-failed', description: `${entityType} report ${id}: ${error.message}` });
+      }
       apiTotal = await this.getApiCountForWindow(entityType, windowStart, windowEnd, filters);
     }
+    // the last load gave no data and the total read before still differs from the API's: no fresh total was ever read, so it does not go on to the tolerance below
+    if (configFailure && reportTotal !== apiTotal) throw configFailure;
 
     if (reportTotal < apiTotal) {
       throw new Error(
