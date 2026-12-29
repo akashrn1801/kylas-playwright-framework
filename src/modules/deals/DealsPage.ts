@@ -826,6 +826,27 @@ export class DealsPage extends BasePage {
     logger.success('On Deals List page');
   }
 
+  // The Add Deal modal's Pipeline choice, shared by fillDealForm() and the modals other modules open (Add Deal from a Contact). The unchanged body of the
+  // step fillDealForm() always ran.
+  async selectDefaultPipeline(): Promise<void> {
+    logger.info('Selecting pipeline');
+    await this.pipelineControl().click();
+    const pipelineOption = this.page.getByText('Default Deal Pipeline', { exact: true });
+    // WHY: aligned with config.timeouts.navigation (2026-07-09) — this
+    // specific wait was hardcoded to 10000ms, out of step with the rest of
+    // the framework's already-established convention of using the
+    // generous, propagation-tolerant navigation timeout for exactly this
+    // class of "wait for a slow-to-populate dropdown" interaction (see
+    // assertRightPanelIconVisible's own precedent). Investigated live
+    // (2026-07-09) as part of a CI failure root-cause pass — this
+    // particular occurrence traced to a session/auth issue, not raw
+    // render slowness, but the hardcoded value was still an inconsistency
+    // worth fixing on its own regardless of that finding.
+    await pipelineOption.waitFor({ state: 'visible', timeout: config.timeouts.navigation });
+    await pipelineOption.click();
+    logger.success('Pipeline selected');
+  }
+
   async clickAddDeal(): Promise<void> {
     logger.info('Clicking Add Deal');
     // WHY armed before the click, not awaited inline where the Pipeline
@@ -1019,22 +1040,7 @@ export class DealsPage extends BasePage {
     }
 
     // Pipeline
-    logger.info('Selecting pipeline');
-    await this.pipelineControl().click();
-    const pipelineOption = this.page.getByText('Default Deal Pipeline', { exact: true });
-    // WHY: aligned with config.timeouts.navigation (2026-07-09) — this
-    // specific wait was hardcoded to 10000ms, out of step with the rest of
-    // the framework's already-established convention of using the
-    // generous, propagation-tolerant navigation timeout for exactly this
-    // class of "wait for a slow-to-populate dropdown" interaction (see
-    // assertRightPanelIconVisible's own precedent). Investigated live
-    // (2026-07-09) as part of a CI failure root-cause pass — this
-    // particular occurrence traced to a session/auth issue, not raw
-    // render slowness, but the hardcoded value was still an inconsistency
-    // worth fixing on its own regardless of that finding.
-    await pipelineOption.waitFor({ state: 'visible', timeout: config.timeouts.navigation });
-    await pipelineOption.click();
-    logger.success('Pipeline selected');
+    await this.selectDefaultPipeline();
 
     // Associated Contacts + Company
     // WHY: Skip when skipAssociatedEntities=true OR minimal=true — used in

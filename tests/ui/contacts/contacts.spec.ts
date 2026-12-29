@@ -256,12 +256,8 @@ test.describe('Contacts', () => {
     await adminPage.locator('#editEntityModal').waitFor({ state: 'visible', timeout: 10000 });
     const dealData = generateDealData();
     await adminPage.locator('[id="0_11_input_name"]').fill(dealData.name);
-    // WHY: Select pipeline — required for deal
-    const pipelineControl = adminPage.locator('div').filter({ hasText: /^Search pipeline$/ }).nth(2);
-    await pipelineControl.click();
-    const pipelineOption = adminPage.getByText('Default Deal Pipeline', { exact: true });
-    await pipelineOption.waitFor({ state: 'visible', timeout: 10000 });
-    await pipelineOption.click();
+    // WHY: Select pipeline — required for deal; DealsPage's own selection, which waits for the option list to be rendered and stable
+    await new DealsPage(adminPage).selectDefaultPipeline();
     // WHY: Fill estimated value — required when no product is added
     const estimatedValueInput = adminPage.locator('[id="1_21_input_estimatedValue"]');
     // B6: a required field (no product is added): wait for it and fail by name, no instant isVisible() skip
@@ -321,12 +317,8 @@ test.describe('Contacts', () => {
     const dealData = generateDealData();
     // WHY: Fill deal name
     await adminPage.locator('[id="0_11_input_name"]').fill(dealData.name);
-    // WHY: Select pipeline — same locator as DealsPage.pipelineControl()
-    const pipelineControl = adminPage.locator('div').filter({ hasText: /^Search pipeline$/ }).nth(2);
-    await pipelineControl.click();
-    const pipelineOption = adminPage.getByText('Default Deal Pipeline', { exact: true });
-    await pipelineOption.waitFor({ state: 'visible', timeout: 10000 });
-    await pipelineOption.click();
+    // WHY: Select pipeline — DealsPage's own selection (HARDENED, root cause not confirmed: the option detach seen on 2026-12-17 was not reproduced)
+    await dealsPage.selectDefaultPipeline();
     logger.info('Pipeline selected');
     // WHY: Add product row
     await dealsPage.addProductRow();
