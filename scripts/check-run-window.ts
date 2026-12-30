@@ -66,6 +66,17 @@ const failedVerdict = ciShortSessionVerdict({ ...shortSession, enforce: true });
 check(warned.action === 'warn' && /WARNING: the admin session ends at 2026-12-03T04:28:25.883Z \(72 min left\), less than the 240 min run window/.test(warned.message), 'not opted in (dev smoke, Jenkins, prod): a short CI session only warns, as before');
 check(failedVerdict.action === 'fail' && /72 min left/.test(failedVerdict.message) && /04:28:25.883Z/.test(failedVerdict.message) && /240 min run window/.test(failedVerdict.message), 'opted in: a short session fails and names the end time, minutes left and window');
 check(/SAME token/.test(failedVerdict.message) && /renew-session/.test(failedVerdict.message) && /re-run the WHOLE workflow/.test(failedVerdict.message) && /no test ran/.test(failedVerdict.message), 'the failure names the cause (same token), the job that should have prevented it, the fix and that no test ran');
+const lateAttempt = ciShortSessionVerdict({ ...shortSession, enforce: true, runAttempt: 2 });
+check(/attempt 2/.test(lateAttempt.message) && /"Re-run all jobs"/.test(lateAttempt.message) && /"Re-run failed jobs"/.test(lateAttempt.message) && /no test ran/.test(lateAttempt.message), 'attempt 2: the failure names the attempt and says to use "Re-run all jobs", not "Re-run failed jobs"');
+check(!/attempt \d/.test(failedVerdict.message) && /"Re-run all jobs"/.test(failedVerdict.message), 'attempt 1 (or unknown): no attempt wording, still names "Re-run all jobs"');
+check(ciShortSessionVerdict({ ...shortSession, enforce: true, runAttempt: 1 }).message === failedVerdict.message, 'attempt 1 gives the same message as no attempt');
+check(ciShortSessionVerdict({ ...shortSession, enforce: false, runAttempt: 2 }).message === warned.message, 'attempt 2 without the opt-in still only warns, unchanged');
+// Mutations of the new attempt rule: each broken message must be rejected by the same predicate the real message passes.
+const attemptRule = (m: string): boolean => /attempt 2/.test(m) && /"Re-run all jobs"/.test(m) && /"Re-run failed jobs"/.test(m);
+check(attemptRule(lateAttempt.message), 'mutation base: the real attempt 2 message satisfies the rule');
+check(!attemptRule(lateAttempt.message.replace(/attempt 2/g, 'attempt')), 'mutation: a message that drops the attempt number is caught');
+check(!attemptRule(lateAttempt.message.replace(/"Re-run all jobs"/g, 'the workflow')), 'mutation: a message that does not name "Re-run all jobs" is caught');
+check(!attemptRule(failedVerdict.message), 'mutation: the attempt-1 message used for attempt 2 (no attempt branch) is caught');
 check(!/password|secret|Bearer/i.test(failedVerdict.message + warned.message), 'neither message carries a credential word');
 const wfText = (name: string): string => fs.readFileSync(path.resolve(__dirname, '../.github/workflows', name), 'utf-8');
 const enforcing = (name: string): string[] =>

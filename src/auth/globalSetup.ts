@@ -649,6 +649,7 @@ async function enforceSessionLife(role: Role, browser: PwBrowser): Promise<void>
       minutesLeft: end.minutesLeft,
       windowMin,
       enforce: process.env.SESSION_ENFORCE_WINDOW === '1',
+      runAttempt: Number(process.env.GITHUB_RUN_ATTEMPT) || undefined,
     });
     if (verdict.action === 'fail') throw new Error(verdict.message);
     console.warn(verdict.message);
