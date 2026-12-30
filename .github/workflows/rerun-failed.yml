@@ -172,13 +172,25 @@ jobs:
           STAGING_RESTRICTED_EMAIL: ${{ secrets.STAGING_RESTRICTED_EMAIL }}
           STAGING_RESTRICTED_PASSWORD: ${{ secrets.STAGING_RESTRICTED_PASSWORD }}
           RERUN_RETRIES: ${{ vars.RERUN_RETRIES || '0' }}
+          # WHY (2026-12-30, ADR 0022, G7; dispatch-only and unproven on GitHub, KI-104): this job has no renew-session and must never
+          # log the account out, so a session with less than the 75 minutes it needs (60 min of tests + 15 margin, the same window as
+          # the rerun-failed job of qa and stage) is refused at minute 1 with a "wait" message instead of failing in the app's refresh cascade.
+          SESSION_MIN_REMAINING_FOR_RUN_MS: '4500000'
+          SESSION_ENFORCE_WINDOW: '1'
+          SESSION_WINDOW_FIX: wait
         run: |
+          set -o pipefail
           mapfile -t TARGETS < reports/rerun/targets.txt
           echo "Rerunning ${#TARGETS[@]} target(s) with --retries=$RERUN_RETRIES: ${TARGETS[*]}"
           RC=0
           npx playwright test --project=chromium --workers=2 --retries="$RERUN_RETRIES" --timeout=120000 \
-            "${TARGETS[@]}" --reporter=blob,list,./src/reporters/MiscErrorReporter.ts || RC=$?
+            "${TARGETS[@]}" --reporter=blob,list,./src/reporters/MiscErrorReporter.ts 2>&1 | tee reports/rerun/rerun.log || RC=$?
           echo "rerun exit code: $RC (a failing rerun is data, not a gate)"
+          # A refused window means no test ran: stop here so no history record is replaced and no "combined" email is sent.
+          if grep -q 'requires the window (SESSION_ENFORCE_WINDOW=1)' reports/rerun/rerun.log; then
+            echo "::error title=Manual rerun::the session has less than the 75 min window left, so no test ran and nothing was combined, written to history or emailed. Dispatch again after the session end shown above, or after a qa or stage run renewed it"
+            exit 1
+          fi
           exit 0
 
       - name: Merge the rerun blob into one JSON

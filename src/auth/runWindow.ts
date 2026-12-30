@@ -135,6 +135,10 @@ export interface ShortSessionInput {
   windowMin: number;
   /** SESSION_ENFORCE_WINDOW=1, set only on the qa/stage shard and formFields steps (ADR 0022). */
   enforce: boolean;
+  /** GITHUB_RUN_ATTEMPT: above 1, a "Re-run failed jobs" kept the first attempt's renew-session result (GitHub's documented behaviour). */
+  runAttempt?: number;
+  /** SESSION_WINDOW_FIX=wait: the job has no renew-session before it (the manual rerun-failed.yml), so the only fix is to wait. */
+  windowFix?: 'renew' | 'wait';
 }
 
 /**
@@ -153,13 +157,27 @@ export function ciShortSessionVerdict(input: ShortSessionInput): { action: 'warn
         "CI shards never renew a session (the renew-session job of sandbox, qa and stage does, before the shards); a failure near that time may be the app's token-refresh cascade (ADR 0017).",
     };
   }
+  if (input.windowFix === 'wait') {
+    return {
+      action: 'fail',
+      message:
+        `[globalSetup] ${left}, and this job requires the window (SESSION_ENFORCE_WINDOW=1). ` +
+        'A login inside a live session returns the SAME token, so logging in again cannot extend it. ' +
+        `This manual rerun has no renew-session job and never logs the ${role} account out (that would end the session of every other holder). ` +
+        `Fix: dispatch it again after ${endIso}, or after a qa or stage run has renewed the session. ` +
+        'Not a test failure: no test ran.',
+    };
+  }
   return {
     action: 'fail',
     message:
       `[globalSetup] ${left}, and this job requires the window (SESSION_ENFORCE_WINDOW=1). ` +
       'A login inside a live session returns the SAME token, so this session was left by an earlier run (CI or a local run) and logging in again cannot extend it. ' +
       `The workflow's renew-session job logs it out once before the test jobs; it did not give this job a long enough session (it did not run, or this job started later than its window covers). ` +
-      `Fix: re-run the WHOLE workflow so renew-session runs first (re-running only this job reuses the same session), or log the ${role} account out and start again. ` +
+      (input.runAttempt !== undefined && input.runAttempt > 1
+        ? `This is attempt ${input.runAttempt}: GitHub's "Re-run failed jobs" keeps the jobs that already succeeded, so renew-session did not run again for this attempt. ` +
+          `Fix: on qa and stage use "Re-run all jobs" (never "Re-run failed jobs") for a run older than about 4 h, or log the ${role} account out and start again. `
+        : `Fix: re-run the WHOLE workflow ("Re-run all jobs") so renew-session runs first (re-running only this job, or "Re-run failed jobs", reuses the same session), or log the ${role} account out and start again. `) +
       'Not a test failure: no test ran.',
   };
 }
