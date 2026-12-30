@@ -3,9 +3,19 @@
 > **Purpose:** Resolved code bugs in page objects and shared `BasePage` helpers: navigation readiness, dropdown picks, locators, ID capture, CI-found timing fixes.
 > **Read when:** writing or debugging a wait/locator/dropdown interaction, or a failure looks like "click did nothing", "element not found", "timeout".
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-11-26 @ bfc345c
+> **Last verified:** 2026-12-28 @ 099ce7a
 
 Open items: [../KNOWN_ISSUES_ACTIVE.md](../KNOWN_ISSUES_ACTIVE.md) and [watch-items.md](./watch-items.md) (KI-21, KI-23, KI-24 moved there 2026-11-26). Reusable rules: [../PATTERNS.md](../PATTERNS.md). Session/429 recovery: [session-expiry-and-auth.md](./session-expiry-and-auth.md), [rate-limits-and-error-pages.md](./rate-limits-and-error-pages.md).
+
+### Sandbox #272 and #273 flaky batches (KI-100, KI-101) — closed 2026-12-15, moved verbatim 2026-12-18
+
+### KI-100 — Sandbox #272 flaky tests (7), classified 2026-12-10; all fixed, staging proof 2026-12-10 passed (items 1-12); verified clean in sandbox #275 (all seven passed, none flaky)
+- contacts:244 / FFRC16 (Add form opened empty after 429s) -> `openFormWithRecovery`; NT3 (slow notes searches vs a fixed 15 s) -> `waitForListLoaded`; call-logs:756 (re-rendered shut menu) -> `reopen`; tasks:433 (one-shot count); R65 `reports:1000` (report minute window vs API seconds) -> `floorToReportMinute` + stable reads; leads.rbac:1519 (KI-98); L68 cached board view -> `recoverFromCachedBoardView`. #273: FFRC16's form ladder, the API, 429-page and Add-form ladders all ran on real 429s and recovered; board recovery not triggered (no collision).
+
+### KI-101 — Sandbox #273 (b59b763): deals.rbac 1107, 212, 565, 593 and shortcuts KS11a (classified 2026-12-10, fixes in the round 4/5 commits; 1107, 212, 565, 593 and KS11a verified clean in sandbox #275, 2026-12-15)
+- **1107 (d + b):** timed out at 480 s on both attempts: no hang, a uniform slowdown on a busy shard; the one-time task relation targets (118/113 s) sat inside the test budget (a fresh worker pays them again) -> fixture `relationTargetsReady` with its own timeout; a 15 s missed entity-GET response -> `responseSinceNavigation`. Same hidden cost in any spec using DealsPage.createDeal without named records, TasksPage.fillRelation, MeetingsPage.fillRelatedTo, addContactToDeal: deals.rbac declares `relationTargetRoles`, the others still build lazily (a warning names it).
+- **212 (b + d):** the app signed the user out after `GET /v1/contacts/has-duplicates` 400 001002 (08:43:15.207; why unexplained, KI-81/92 family); the wait began on /signIn and the helper page had no recovery -> both fixed. **565 (b):** `notes/relation` and `tenants/usage` hung 15-27 s -> in-flight extension. **593 (b):** `GET /v1/companies/lookup` 400 000000 "Connection prematurely closed BEFORE response" after 11.55 s -> ADR 0014 amendment.
+- **KS11a (class b + d, fixed in the round 5 commits, verified clean in sandbox #275):** `shortcuts.spec.ts:737` hit a 429 window (10:52:39.9-40.1: `entities/label`, `users/me/settings`, `users/me/permissions`, no Retry-After) and the app showed Forbidden and never sent `users/me`; `openWithoutDismissal` waited 120 s for it (the test budget) with no Forbidden/429 detection. Now `expectIntroOpen` waits 20 s (up to 45 s only while a `/v1/` call is in flight) on the module's start-up recovery (ForbiddenHome + a start-up 429: reload, 2/6/15/22/28 s, 75 s budget) and fails by name; other failures (a 401 on users/me) are thrown at once. Proof K1-K6.
 
 ### Navigation drift across 6 modules — 2026-07-27
 - **Symptom:** Generic element-not-found timeouts long after a list/detail page "loaded".
@@ -175,6 +185,14 @@ Open items: [../KNOWN_ISSUES_ACTIVE.md](../KNOWN_ISSUES_ACTIVE.md) and [watch-it
 - **KI-20:** the `waitForTimeout(500)` after the `Escape` keypress in `openUserShareTypeSearch()` is gone from `CompaniesPage`, `LeadsPage`, `ContactsPage` and `DealsPage` (B6 per module; verified by grep: no `waitForTimeout` call remains in those four files).
 - **KI-22:** `ContactsPage.saveEditedContact()` awaits `PUT /v1/contacts/{id}` through `saveAndAwait` (ADR 0016, B3) and, since 2026-11-18, passes that response to `assertNoFormErrors('contact edit form', saved)`.
 - **Not verified here:** the Contacts full spec was not run after the 2026-11-18 change (planned for the sandbox run).
+
+### qa is ahead of stage/prod — COMPAT items (2026-12-28)
+Code that serves both app versions carries `COMPAT remove-by 2027-03-01 when <condition>`; no ENV branching.
+- **Meetings location id:** qa `1_91_input_location`, staging `1_81_input_location`; `[id$="_input_location"]` (`MeetingsPage.locationInput`, `meetings.spec.ts`) matches 1 element on both. Remove: no condition, the selector works on any version.
+- **Quotation layout:** staging calls `GET /v1/quotations/layout/<kind>`; qa serves that and `layouts/<kind>/default` and calls either from load to load. `QuotationsPage.armLayoutLoadCheck` reports a 4xx/5xx on either (it watched only the singular form, so a 4xx on the plural one ended in a 60 s render timeout on `span.add-new-product`). Remove when prod serves the plural layout API.
+- **Products layout** (staging `GET /v1/products/layout?view=edit`, qa `/v1/products/layouts/edit/default`): the `/v1/(deals|products)` response listener in `QuotationsPage` already matches both; same condition.
+- **Watch, not changed:** `globalSetup.ts` and `sessionCheck.ts` call the old-app `GET /v1/products/layout?view=create`; setup would fail on qa if qa drops it. Change (plural form, or detect which one answers) when qa drops the old endpoint.
+- **Not reproduced:** G3/G1/G6, see KI-106 in the active file.
 
 ### KI-70 closed — quick-task "Assigned To" menu closes at once (2026-11-17 to 2026-11-19)
 - **Symptom:** CO10, COR9, deals.rbac:574, companies.rbac:330, contacts.rbac:174 (sandbox 44258530411, 44361216176): focusin INPUT, menu added, focusout to `BUTTON.assign-to` 4 ms later, menu removed 6 ms after; a second click adds no event.

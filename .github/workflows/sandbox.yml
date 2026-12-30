@@ -1705,4 +1705,4 @@ jobs:
           name: playwright-report-sandbox
           overwrite: true
           path: reports/playwright-report/
-          retention-days: 7
+          retention-days: 14

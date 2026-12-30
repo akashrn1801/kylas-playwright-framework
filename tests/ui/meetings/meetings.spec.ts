@@ -178,7 +178,7 @@ test.describe('Meetings', () => {
       'Get GPS Address should open the add-on dialog or the GPS search input'
     ).toBeVisible({ timeout: 10000 });
     const addonDialog = await addonTitle.isVisible();
-    const locationInput = adminPage.locator('[id="1_81_input_location"]');
+    const locationInput = adminPage.locator('[id$="_input_location"]');
 
     if (addonDialog) {
       // Dismiss by clicking I'll do it later

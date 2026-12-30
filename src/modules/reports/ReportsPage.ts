@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import { BasePage } from '../../core/BasePage';
 import { config, buildApiUrl } from '../../../config/config';
 import { logger } from '../../utils/logger';
+import { observePressure } from '../../utils/pressure';
 import { ReportApi } from '../../utils/reportApi';
 import {
   ReportData,
@@ -137,7 +138,30 @@ export interface RunCountVerificationResult {
 // the list's tabs: the creatable entity types plus Email (a tab and a form option, but out of scope for report creation, see reportFactory.ts)
 export type ReportListTab = ReportEntityType | 'Email';
 
+/**
+ * The report page's own config read (`GET /v1/reports/config/<plural>`) answered an error. Seen live on staging 2026-12-18 (sandbox-like run, Meeting report
+ * 48124, second reload: 400): the page then shows "Something is broken here" and never asks for the report data, so a wait for that data cannot end well.
+ * Reproduced in a browser of its own by answering that one call with 400 (no data call fired; the next plain load answered 200 and 200 again).
+ */
+class ReportConfigReadFailed extends Error {
+  constructor(readonly status: number, url: string) {
+    super(`the report page's config read answered HTTP ${status} (${url.replace(/^.*sling-dev\.com/, '')}), so the app showed its error screen and fired no report data call`);
+  }
+}
+
 /** The report's time picker has no seconds: its window starts at HH:MM:00 of the minute it was given. Returns a copy of `date` with seconds and milliseconds zeroed. */
+// The drill-through verdict as a pure function (checked offline with a throwaway script): null when the bucket equals the list's records up to the report's moment
+// and the list's total is exactly those plus the records created after it; otherwise the difference in words.
+export function judgeDrillThrough(c: { bucket: number; listTotal: number; atReportCutoff: number; createdAfter: number }): string | null {
+  if (c.bucket !== c.atReportCutoff) {
+    return `the report bucket shows ${c.bucket}, the list holds ${c.atReportCutoff} record(s) created up to the report's moment`;
+  }
+  if (c.listTotal !== c.atReportCutoff + c.createdAfter) {
+    return `the list shows ${c.listTotal}, but ${c.atReportCutoff} were created up to the report's moment and ${c.createdAfter} after it`;
+  }
+  return null;
+}
+
 export function floorToReportMinute(date: Date): Date {
   const floored = new Date(date);
   floored.setSeconds(0, 0);
@@ -1453,7 +1477,7 @@ export class ReportsPage extends BasePage {
 
   // ── Reports list entity tabs (QA 2026-12-07, verified live) ──
   // `div.nav.nav-tabs.header-tabs[role="tablist"]` holding `a.nav-link[role="tab"]` (href "#", no ids, no test ids, no aria-selected: the
-  // selected tab carries the class `active`). Order: Lead, Deal, Contact, Company, Task, Meeting, Call log, Email, Quotation; Lead is the
+  // selected tab carries the class `active`). Order (changed 2026-12-18, staging): Lead, Deal, Contact, Company, Call log, Meeting, Task, Quotation, Email; Lead is the
   // default. Each tab has its own URL, its own heading ("<Name> Reports") and its own search (`reportType` = lead, deal, contact, company,
   // task, meeting, call, email, quotation). A search that matches nothing shows `.no-data-component` "No results found!".
   private readonly listTabs = (): Locator => this.page.getByRole('tablist').getByRole('tab');
@@ -1874,6 +1898,48 @@ export class ReportsPage extends BasePage {
   // BEFORE the action that triggers the response (report creation or
   // navigation) — the caller arms this, then performs that action, then
   // awaits the returned promise.
+  // The body of the POST /v3/reports/<plural> the last captured total came from: it carries the window the report really used.
+  private lastReportDataRequestBody: string | null = null;
+  // The server's `Date` header of that same answer (whole seconds). Records created after it are not in the report, so every count compared with the report
+  // is taken up to this moment (G5, 2026-12-28: deal 113813 was created 4.9 s after the report's data request and counted by a list read 12 s later).
+  private lastReportDataServerTime: Date | null = null;
+
+  // The window the last captured report really used, read from that request's `dateRange.value` (the IST-aligned [from, to] the report sends, live on
+  // staging 2026-12-28: ["2026-12-27T09:30:00.000Z","2026-12-29T09:30:00.000Z"]). Never rebuilt from the padding rules: the check must measure what the report does.
+  private readReportRequestWindow(entityType: ReportEntityType): { from: Date; to: Date } {
+    let value: unknown;
+    try {
+      value = (JSON.parse(this.lastReportDataRequestBody ?? '') as { dateRange?: { value?: unknown } }).dateRange?.value;
+    } catch {
+      value = undefined;
+    }
+    const [from, to] = Array.isArray(value) ? value.map((v) => new Date(String(v))) : [];
+    if (!from || !to || Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) {
+      throw new Error(
+        `readReportRequestWindow(${entityType}): the report's data request carries no readable dateRange.value (body: ${String(this.lastReportDataRequestBody).slice(0, 300)})`
+      );
+    }
+    return { from, to };
+  }
+
+  private readReportCutoff(entityType: ReportEntityType): Date {
+    if (!this.lastReportDataServerTime) {
+      throw new Error(`readReportCutoff(${entityType}): the report's data answer carried no readable Date header`);
+    }
+    return this.lastReportDataServerTime;
+  }
+
+  // The API count of the report's own window, up to the moment the report was computed.
+  private async getApiCountAtReportMoment(
+    entityType: ReportEntityType,
+    filters?: ReportFilter[]
+  ): Promise<{ count: number; window: { from: Date; to: Date }; cutoff: Date }> {
+    const window = this.readReportRequestWindow(entityType);
+    const cutoff = this.readReportCutoff(entityType);
+    const to = cutoff < window.to ? cutoff : window.to;
+    return { count: await this.getApiCountForWindow(entityType, window.from, to, filters), window, cutoff };
+  }
+
   private armReportDataResponseCapture(entityType: ReportEntityType): Promise<number> {
     const plural = REPORT_SAVE_API_ENDPOINT_PLURAL_CONFIRMED[entityType];
     if (!plural) {
@@ -1882,20 +1948,43 @@ export class ReportsPage extends BasePage {
           'see REPORT_SAVE_API_ENDPOINT_PLURAL_CONFIRMED\'s own comment.'
       );
     }
-    return this.page
+    // The data call only follows a config read that answered 2xx (live, staging 2026-12-18: 8 of 8 plain loads fired both; with the config read
+    // answered 400 the page showed "Something is broken here" and fired no data call). So the same wait also watches that read: a failed one ends
+    // the wait at once with ReportConfigReadFailed, never after the full navigation timeout.
+    const dataResponse = this.page
       .waitForResponse(
         (res) =>
           res.url().match(new RegExp(`/v3/reports/${plural}(?:\\?.*)?$`)) !== null &&
           res.request().method() === 'POST',
         { timeout: config.timeouts.navigation }
       )
-      .then(async (res) => this.sumReportDataResponse(await res.json()))
-      .catch((e) => {
-        throw new Error(
-          `armReportDataResponseCapture(${entityType}): failed to capture/parse the real ` +
-            `/v3/reports/${plural} response: ${String(e)}`
-        );
+      .then(async (res) => {
+        this.lastReportDataRequestBody = res.request().postData();
+        const serverDate = new Date(res.headers()['date'] ?? '');
+        this.lastReportDataServerTime = Number.isNaN(serverDate.getTime()) ? null : serverDate;
+        return this.sumReportDataResponse(await res.json());
       });
+    const configFailed = this.page
+      .waitForResponse(
+        (res) =>
+          res.url().match(new RegExp(`/v1/reports/config/${plural}(?:\\?.*)?$`)) !== null &&
+          res.request().method() === 'GET' &&
+          res.status() >= 400,
+        { timeout: config.timeouts.navigation }
+      )
+      .then((res) => {
+        throw new ReportConfigReadFailed(res.status(), res.url());
+      });
+    const captured = Promise.race([dataResponse, configFailed]).catch((e) => {
+      if (e instanceof ReportConfigReadFailed) throw e;
+      throw new Error(
+        `armReportDataResponseCapture(${entityType}): failed to capture/parse the real ` +
+          `/v3/reports/${plural} response: ${String(e)}`
+      );
+    });
+    // armed before the action and awaited later: an early failure must not count as unhandled before the caller reaches its await
+    captured.catch(() => undefined);
+    return captured;
   }
 
   // WHY this exists at all, and why it re-navigates instead of sleeping:
@@ -2124,7 +2213,7 @@ export class ReportsPage extends BasePage {
   // with the rows. The digit wait below accepts "0 items", and a destination count of 0 is read by verifyRunCountForEntity() as "bucket above
   // list: benign noise", so the check could pass without comparing anything. The answer's `totalElements` is the real count: the displayed
   // number is waited for until it equals it, then read as before. Every expected value is unchanged.
-  async getDestinationListTotalCount(destinationPage: Page): Promise<number> {
+  async getDestinationListTotalCount(destinationPage: Page, bucketCount?: number): Promise<number> {
     const searchAnswered = this.destinationSearchAnswers.get(destinationPage);
     if (!searchAnswered) {
       throw new Error('getDestinationListTotalCount: the page was not opened through clickDrillThroughForDimensionValue(), so its search answer was not awaited');
@@ -2150,12 +2239,70 @@ export class ReportsPage extends BasePage {
       // an answer without a numeric total (not seen on staging): after the answer, the displayed number is waited for as before
       await expect(totalRecords).toHaveText(/\d/, { timeout: config.timeouts.navigation });
     }
+    // Settled: the same number on two consecutive reads, and not the "0 items" placeholder when the bucket it is compared with is above 0
+    // (live, staging 2026-12-28: "0 items" at 0.8 s, 36 at 2.3 s). Bounded by the same navigation timeout.
+    let previous: string | null = null;
+    await expect
+      .poll(
+        async () => {
+          const current = ((await totalRecords.textContent()) ?? '').replace(/[^\d]/g, '');
+          const settled = current !== '' && current === previous && (!bucketCount || Number(current) > 0);
+          previous = current;
+          return settled;
+        },
+        {
+          timeout: config.timeouts.navigation,
+          message: `the destination list's count should settle (same on two reads${bucketCount ? `, and above 0 for a bucket of ${bucketCount}` : ''})`,
+        }
+      )
+      .toBe(true);
     const text = await totalRecords.textContent();
     const count = text ? parseInt(text.replace(/[^\d]/g, ''), 10) : NaN;
     if (Number.isNaN(count)) {
       throw new Error(`getDestinationListTotalCount: could not parse a count from "${text}"`);
     }
     return count;
+  }
+
+  // The drill-through list's own search (its body and URL, as the app sent them) re-asked twice with one more createdAt rule: records up to the moment the report
+  // was computed, and records after that up to the moment the list was answered (the `Date` header of its answer, whole seconds).
+  async getDestinationListCountsAroundReportCutoff(
+    destinationPage: Page,
+    entityType: ReportEntityType,
+    from: Date,
+    reportCutoff: Date
+  ): Promise<{ atReportCutoff: number; createdAfter: number; listCutoff: Date }> {
+    const answer = await this.destinationSearchAnswers.get(destinationPage);
+    if (!answer) {
+      throw new Error('getDestinationListCountsAroundReportCutoff: the page was not opened through clickDrillThroughForDimensionValue()');
+    }
+    const listCutoff = new Date(answer.headers()['date'] ?? '');
+    if (Number.isNaN(listCutoff.getTime())) {
+      throw new Error(`getDestinationListCountsAroundReportCutoff(${entityType}): the list's answer carried no readable Date header`);
+    }
+    const sent = JSON.parse(answer.request().postData() ?? 'null') as { jsonRule?: { condition?: string; rules?: unknown[] } } | null;
+    if (!sent?.jsonRule || sent.jsonRule.condition !== 'AND' || !Array.isArray(sent.jsonRule.rules)) {
+      throw new Error(
+        `getDestinationListCountsAroundReportCutoff(${entityType}): the list's search carries no AND jsonRule to extend: ${String(answer.request().postData()).slice(0, 300)}`
+      );
+    }
+    const url = new URL(answer.request().url());
+    // the list's own `page` is kept: Meeting's search is 1-based (startPage 1) and answers 404 to page 0; only the size changes
+    url.searchParams.set('size', '1');
+    const countBetween = async (start: Date, end: Date): Promise<number> => {
+      const rule = { id: 'createdAt', field: 'createdAt', type: 'date', operator: 'between', value: [start.toISOString(), end.toISOString()] };
+      const data = await this.postAuthenticatedApiData(url.toString(), {
+        ...sent,
+        jsonRule: { ...sent.jsonRule, rules: [...(sent.jsonRule?.rules ?? []), rule] },
+      });
+      if (typeof data?.totalElements !== 'number') {
+        throw new Error(`getDestinationListCountsAroundReportCutoff(${entityType}): no numeric totalElements from ${url.pathname}`);
+      }
+      return data.totalElements;
+    };
+    const atReportCutoff = await countBetween(from, reportCutoff);
+    const createdAfter = listCutoff > reportCutoff ? await countBetween(new Date(reportCutoff.getTime() + 1), listCutoff) : 0;
+    return { atReportCutoff, createdAfter, listCutoff };
   }
 
   async assertAddDimensionLinkVisible(): Promise<void> {
@@ -2759,14 +2906,8 @@ export class ReportsPage extends BasePage {
     // start-of-day/end-of-day time for an unfilled time picker excluded the
     // freshly-created entities. Padding by a full day on each side
     // guarantees the actual creation timestamps fall inside the UI's window
-    // regardless of that default. This does NOT weaken the check: `apiTotal`
-    // is still computed from the exact, unpadded window, so
-    // `reportTotal < apiTotal` (a genuine under-count) is still caught —
-    // padding can only ever make the report's own total equal or larger,
-    // consistent with this method's own already-accepted "report >= api"
-    // tolerance for benign timing noise. `narrowWindow` mode below applies
-    // the same "pad slightly wider than the exact API window, never
-    // tighter" discipline, just with minutes instead of a day.
+    // regardless of that default. The API count is taken over the window the report's own request carried (readReportRequestWindow()), so
+    // the padding changes what both sides count, never how they are compared: a settled difference fails, in either direction.
     const paddedStart = new Date(windowStart);
     const paddedEnd = new Date(windowEnd);
     if (narrowWindow) {
@@ -2836,7 +2977,10 @@ export class ReportsPage extends BasePage {
     let reportTotal = await initialDataPromise;
 
     const { retries } = this.retryConfig;
-    let apiTotal = await this.getApiCountForWindow(entityType, windowStart, windowEnd, filters);
+    // the API is counted over the window the report's own request carried (see readReportRequestWindow()), up to the moment it was computed
+    let atReport = await this.getApiCountAtReportMoment(entityType, filters);
+    let apiTotal = atReport.count;
+    let configFailure: ReportConfigReadFailed | null = null;
     for (let attempt = 1; attempt < retries && reportTotal !== apiTotal; attempt++) {
       logger.info(
         `verifyRunCountForEntity(${entityType}): mismatch on attempt ${attempt}/${retries} ` +
@@ -2844,21 +2988,30 @@ export class ReportsPage extends BasePage {
       );
       const retryDataPromise = this.armReportDataResponseCapture(entityType);
       await this.goToReportDetails(id);
-      reportTotal = await retryDataPromise;
-      apiTotal = await this.getApiCountForWindow(entityType, windowStart, windowEnd, filters);
+      try {
+        reportTotal = await retryDataPromise;
+        configFailure = null;
+      } catch (error) {
+        if (!(error instanceof ReportConfigReadFailed)) throw error;
+        // ONE failed load is repeated (the page answered 200 on a plain reload, seen live); a second one is not swallowed
+        if (configFailure) throw error;
+        configFailure = error;
+        logger.warn(`verifyRunCountForEntity(${entityType}): attempt ${attempt}/${retries}: ${error.message}; reloading once more, the total read before stays (${reportTotal})`);
+        observePressure({ type: 'transient', layer: 'page', label: `GET /v1/reports/config/${entityType}`, status: error.status, attempt, waitMs: 0 });
+        test.info().annotations.push({ type: 'report-config-read-failed', description: `${entityType} report ${id}: ${error.message}` });
+      }
+      atReport = await this.getApiCountAtReportMoment(entityType, filters);
+      apiTotal = atReport.count;
     }
+    // the last load gave no data and the total read before still differs from the API's: no fresh total was ever read, so it does not go on to the comparison below
+    if (configFailure && reportTotal !== apiTotal) throw configFailure;
 
-    if (reportTotal < apiTotal) {
+    // Both counts cover the same window, so a settled difference in either direction is a real mismatch (G5, staging 2026-12-28: restricted report 43 =
+    // the restricted user's own search 43 over the report's window; the old exact-window API count gave 131 vs 10).
+    if (reportTotal !== apiTotal) {
       throw new Error(
-        `verifyRunCountForEntity(${entityType}): report undercounts real data after ${retries} attempt(s) — ` +
-          `report shows ${reportTotal}, API shows ${apiTotal} for window ` +
-          `[${windowStart.toISOString()}, ${windowEnd.toISOString()}]`
-      );
-    }
-    if (reportTotal > apiTotal) {
-      logger.warn(
-        `verifyRunCountForEntity(${entityType}): report total (${reportTotal}) exceeds API total (${apiTotal}) — ` +
-          'accepted as benign multi-worker timing noise per this check\'s own tolerance rule, not a failure.'
+        `verifyRunCountForEntity(${entityType}): report total ${reportTotal} differs from the API total ${apiTotal} after ${retries} attempt(s), ` +
+          `both over the report's own window [${atReport.window.from.toISOString()}, ${atReport.window.to.toISOString()}] up to ${atReport.cutoff.toISOString()}`
       );
     }
     logger.success(`verifyRunCountForEntity(${entityType}): report=${reportTotal}, api=${apiTotal}`);
@@ -2883,69 +3036,20 @@ export class ReportsPage extends BasePage {
     // admin.
     await this.switchChartType('Table');
     const ownerName = await this.getLoggedInUserName(role);
-    let reportBucketCount = await this.getDimensionValueCount(ownerName);
-    let popup = await this.clickDrillThroughForDimensionValue(ownerName);
-    let destinationListCount = await this.getDestinationListTotalCount(popup);
+    const reportBucketCount = await this.getDimensionValueCount(ownerName);
+    const popup = await this.clickDrillThroughForDimensionValue(ownerName);
+    const destinationListCount = await this.getDestinationListTotalCount(popup, reportBucketCount);
+    const asOf = await this.getDestinationListCountsAroundReportCutoff(popup, entityType, atReport.window.from, atReport.cutoff);
     await popup.close();
 
-    // WHY a retry loop here too (2026-09-10, confirmed live on a main-branch/
-    // prod run — Lead entity, bucket=105 vs destinationList=106, first
-    // attempt only): this comparison used to be read exactly once, with no
-    // re-check, unlike the reportTotal-vs-apiTotal comparison a few lines
-    // above in this same method — which DOES retry, precisely because a
-    // single read of two independently-computed counts can catch one still
-    // settling relative to the other. The bucket count and the destination
-    // list count are two SEPARATE reads (a Table-view aggregation vs. a
-    // fresh drill-through list query) taken a few seconds apart, so the same
-    // settling window applies here — confirmed by this exact case recovering
-    // with no code change on Playwright's own automatic retry a few minutes
-    // later. Mirrors the loop above: re-open the drill-through and re-read
-    // both counts up to `retries` times before accepting a genuine
-    // under-count, rather than throwing on the very first read.
-    for (let attempt = 1; attempt < retries && reportBucketCount < destinationListCount; attempt++) {
-      logger.info(
-        `verifyRunCountForEntity(${entityType}): drill-through undercount on attempt ${attempt}/${retries} ` +
-          `(bucket=${reportBucketCount}, destinationList=${destinationListCount}) — re-checking`
-      );
-      // WHY reload the report first (2026-10-09, stage run 37734268279,
-      // reports.rbac.spec.ts:148, Deal: "bucket 38, destination list 39" after all
-      // attempts): the old loop re-read the bucket from the SAME rendered Table view, so
-      // the bucket could never change between attempts — only the freshly queried list
-      // could — and a record that reached the index after the report ran could never be
-      // picked up. Mirrors the reportTotal loop above, which re-navigates for the same
-      // reason. HARDENED, root cause not confirmed: this fixes the loop's inability to
-      // observe a changed report, not why the report was 1 behind the list.
-      await this.goToReportDetails(id);
-      await this.switchChartType('Table');
-      reportBucketCount = await this.getDimensionValueCount(ownerName);
-      popup = await this.clickDrillThroughForDimensionValue(ownerName);
-      destinationListCount = await this.getDestinationListTotalCount(popup);
-      await popup.close();
-    }
-
-    // WHY the same ">= tolerance" direction as the report/API check above,
-    // not strict equality: confirmed live (2026-08-21) that the Reports
-    // engine can diverge from the search index on broad/historical windows
-    // (a real, confirmed Deal case: 685 reported vs. 623 on both the
-    // destination list and a raw API query) — a genuine platform quirk, not
-    // a code bug, and the same class of benign noise the report/API
-    // comparison above already tolerates in the same direction. This
-    // method's own windows are narrow and freshly-created, where a live
-    // spot-check for both Lead and Call log matched exactly — but keeping
-    // the same tolerant direction here guards against the same class of
-    // noise recurring at smaller scale, without ever masking a genuine
-    // under-count.
-    if (reportBucketCount < destinationListCount) {
+    // The list is read after the report, and other tests create records for the same owner in between (G5, 2026-12-28: deal 113813, created 4.9 s after the
+    // report's data request, made "bucket 37, list 38"). So the bucket is compared with the list's own records up to the report's moment, and the records
+    // after it are counted and must account for the rest of the list. No retry loop, no tolerance in either direction.
+    const drillThroughProblem = judgeDrillThrough({ bucket: reportBucketCount, listTotal: destinationListCount, ...asOf });
+    if (drillThroughProblem) {
       throw new Error(
-        `verifyRunCountForEntity(${entityType}): drill-through undercounts after ${retries} attempt(s) — ` +
-          `report bucket for "${ownerName}" shows ${reportBucketCount}, destination list shows ${destinationListCount}`
-      );
-    }
-    if (reportBucketCount > destinationListCount) {
-      logger.warn(
-        `verifyRunCountForEntity(${entityType}): drill-through bucket count (${reportBucketCount}) exceeds ` +
-          `destination list count (${destinationListCount}) for owner "${ownerName}" — accepted as benign ` +
-          'timing noise, same tolerance as the report/API check above, not a failure.'
+        `verifyRunCountForEntity(${entityType}): drill-through differs for "${ownerName}": ${drillThroughProblem} ` +
+          `(report computed at ${atReport.cutoff.toISOString()}, list answered at ${asOf.listCutoff.toISOString()})`
       );
     }
     logger.success(

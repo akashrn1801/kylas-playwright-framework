@@ -298,16 +298,20 @@ export class QuotationsPage extends BasePage {
   // wait below decides, exactly as before. A session expiry rethrows, like
   // every other armResponseWaitWithRecovery() caller.
   private armLayoutLoadCheck(kind: 'list' | 'create' | 'edit'): Promise<void> {
-    const layoutUrl = new RegExp(`/v1/quotations/layout/${kind}(?:\\?|$)`);
+    // COMPAT remove-by 2027-03-01 when prod serves the plural layout API. Staging and prod call GET /v1/quotations/layout/<kind>; qa serves that form and
+    // GET /v1/quotations/layouts/<kind>/default and called either one from load to load. A 4xx on EITHER form is reported, so the wait never runs on to the
+    // 60 s render timeout (G2, 2026-12-28: the plural URL answered 4xx and the singular-only watcher never saw it).
+    const layoutUrl = new RegExp(`/v1/quotations/(?:layout/${kind}|layouts/${kind}/default)(?:\\?|$)`);
     const check = this.armResponseWaitWithRecovery(
-      (res) => layoutUrl.test(res.url()) && res.request().method() === 'GET',
+      // only a failing answer matches: on qa both forms can be called in one load, and a first 200 on one must not hide a 4xx on the other
+      (res) => layoutUrl.test(res.url()) && res.request().method() === 'GET' && res.status() >= 400,
       `quotation ${kind} layout`,
       config.timeouts.navigation
     )
       .then(async (res) => {
         if (res.status() >= 400) {
           throw new QuotationLayoutLoadError(
-            `Quotation ${kind} layout failed to load, the page cannot render: ${await this.describeMatchedResponse(res)}`
+            `Quotation ${kind} layout failed to load, the page cannot render (${new URL(res.url()).pathname.includes('/layouts/') ? 'plural' : 'singular'} layout URL): ${await this.describeMatchedResponse(res)}`
           );
         }
       })

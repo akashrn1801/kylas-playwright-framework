@@ -4,8 +4,8 @@ import { ReportsPage, ReportListTab } from '../../../src/modules/reports/Reports
 import { generateReportData } from '../../../src/data/factories/reportFactory';
 import { logger } from '../../../src/utils/logger';
 
-// The Reports list is split per entity (QA redesign, seen live 2026-12-07): tabs Lead, Deal, Contact, Company, Task, Meeting, Call log, Email,
-// Quotation, in that order; Lead is the default; each tab has its own URL, its own heading and its own search (`reportType`).
+// The Reports list is split per entity (QA redesign, seen live 2026-12-07): tabs Lead, Deal, Contact, Company, Call log, Meeting, Task, Quotation,
+// Email, in that order (order changed by the app, seen live on staging 2026-12-18); Lead is the default; each tab has its own URL, its own heading and its own search (`reportType`).
 //
 // INTENTIONAL: RP3 leaves the report it creates behind. That is a decision by the repo owner (2026-12-07) for these new tests only, consistent
 // with the standing decision of 2026-10-30 in src/utils/createdRecords.ts (tests keep what they create, QA is cleaned in one go later). A reviewer
@@ -13,7 +13,7 @@ import { logger } from '../../../src/utils/logger';
 // NAME on the entity's own tab or URL: the QA lists already hold hundreds of reports, so no test here relies on row position or on a total count.
 // The other tests are read-only (navigation and searches) and create nothing.
 
-const TABS = ['Lead', 'Deal', 'Contact', 'Company', 'Task', 'Meeting', 'Call log', 'Email', 'Quotation'];
+const TABS = ['Lead', 'Deal', 'Contact', 'Company', 'Call log', 'Meeting', 'Task', 'Quotation', 'Email'];
 
 // per tab: the list URL slug, the heading and the `reportType` the tab searches with (all read from the live app)
 const TAB_FACTS: Record<string, { slug: string; heading: string; searchedType: string }> = {

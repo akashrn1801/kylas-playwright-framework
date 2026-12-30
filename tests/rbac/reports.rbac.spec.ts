@@ -114,6 +114,11 @@ test.describe('Reports RBAC', () => {
   // `--workers=1`), and `beforeAll()` still runs exactly once per describe
   // block either way — the shared `windowStart` mechanism is unaffected.
   test.describe('restricted run-count verification per entity type', () => {
+    // The Deal, Task and Meeting creators above need the restricted user's task relation targets (TaskRelationTargets), which take 75-160 s to build on
+    // a fresh worker. A fixture with its own timeout builds them before the test clock starts (staging 2026-12-18: the Meeting test spent about 345 s of its
+    // 480 s on the build, the Deal test also timed out at 480 s; same fixture as deals.rbac.spec.ts).
+    test.use({ relationTargetRoles: ['restricted'] });
+
     let windowStart: Date;
 
     test.beforeAll(() => {

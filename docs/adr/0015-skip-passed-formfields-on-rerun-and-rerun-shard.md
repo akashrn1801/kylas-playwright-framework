@@ -3,10 +3,10 @@
 > **Purpose:** Records how a re-run of one failed core shard avoids repeating the formFields jobs (sandbox first), and the rerun-shard design.
 > **Read when:** Editing `.github/scripts/formfields-attempt-gate.sh`, the gate steps or `overwrite: true` uploads in `sandbox.yml`, or starting the rerun-shard work.
 > **Size budget:** 8k chars (hard cap 60k)
-> **Last verified:** 2026-12-07 @ 6f01da4
+> **Last verified:** 2026-12-18 @ 87b0455
 
 ## Status
-Proposed — 2026-11-03. Amended 2026-11-24 (Final result column) and 2026-11-25 (colour by results only); history in [0015-amendments.md](./0015-amendments.md).
+Proposed — 2026-11-03. Amended 2026-11-24 (Final result column) and 2026-11-25 (colour by results only); extended 2026-12-18 to qa, stage and main, placed last, off by default, with the sandbox proof plan (fourth amendment); history in [0015-amendments.md](./0015-amendments.md).
 
 ## Context
 - formFields jobs `needs` the core shards, so GitHub's "Re-run failed jobs" / "Re-run job" on one failed core shard also re-runs the dependent formFields matrix jobs (80-110 min each), the reset and the merge; a job that passed in an earlier attempt has nothing to prove again (its artifacts stay in the run).
@@ -30,7 +30,7 @@ Final result: the rerun table's second column counts every test that ultimately 
 - Tested offline only: `npm run check:rerun` (unit + 21 end-to-end scenarios), `check:formfields-gate`, `check:build235`, `check:failure-labels`, actionlint.
 
 ## How to revert
-Switch off: set `RERUN_SHARD` to anything but `on` (the attempt gate stays). Full revert: delete the `rerun-failed` job, its `needs` entries, the download/combine/`run-meta-sandbox` steps and the two `gate` steps (with their `if`, `actions: read` and `overwrite: true` lines) in `sandbox.yml`; delete `rerun-failed.yml`, `formfields-attempt-gate.sh`, `merge-json.config.ts`, `scripts/rerun-select.ts`, `scripts/combine-rerun.ts`, `scripts/check-rerun.ts`, `src/notifications/RerunResults.ts` and `RerunSummary.ts` and their uses in `EmailTemplate.ts`, `NotificationService.ts`, `syncHistory.ts`, `RunHistory.ts`.
+Switch off: set `RERUN_SHARD` (sandbox) or `RERUN_SHARD_QA` / `RERUN_SHARD_STAGE` / `RERUN_SHARD_MAIN` (2026-12-18) to anything but `on` (the attempt gate stays). Full revert: delete the `rerun-failed` job, its `needs` entries, the download/combine/`run-meta-sandbox` steps and the two `gate` steps (with their `if`, `actions: read` and `overwrite: true` lines) in `sandbox.yml`; delete `rerun-failed.yml`, `formfields-attempt-gate.sh`, `merge-json.config.ts`, `scripts/rerun-select.ts`, `scripts/combine-rerun.ts`, `scripts/check-rerun.ts`, `src/notifications/RerunResults.ts` and `RerunSummary.ts` and their uses in `EmailTemplate.ts`, `NotificationService.ts`, `syncHistory.ts`, `RunHistory.ts`.
 
 ## Commit(s)
 Not committed (pending review).

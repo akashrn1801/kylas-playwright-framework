@@ -702,7 +702,7 @@ jobs:
   # field-config-reset-staging, which no test report reads.
   reset-field-config:
     name: reset dedicated form-field limits
-    needs: [run-tests, run-formfields-tests]
+    needs: [run-tests, run-formfields-tests, rerun-failed]
     if: ${{ always() }}
     runs-on: ${{ vars.RUNNER_IMAGE || 'ubuntu-24.04' }}
     timeout-minutes: 35
@@ -759,6 +759,187 @@ jobs:
           retention-days: 3
           if-no-files-found: ignore
 
+  # WHY this job (ADR 0015, extended from sandbox.yml to stage.yml): after the core shards, the shortcuts stage and the formFields track, run every
+  # failed or did-not-run core test ONCE more, so a transient failure reads "passed on rerun" instead of a red test and a serial
+  # dependent that never ran gets its turn, and report both results in the one email (merge-and-report combines them). It runs LAST
+  # on purpose (decision 2026-12-18): it `needs` every test job, so it cannot take session window or account time from them, and
+  # reset-field-config / merge-and-report wait for it. Behind the repo variable RERUN_SHARD_STAGE: runs only when it is exactly 'on'; any other
+  # value skips this job and the run behaves as before. Cap: the job is bounded to 60 minutes and Playwright stops itself after
+  # 40 (--global-timeout; a cut-off test is a did-not-run test, never a pass). More than RERUN_MAX_TESTS_STAGE (default 20) failed or did-not-run
+  # tests = no rerun: a mass failure is an outage, not a flake. A test that fails again stays failed. Tests are picked from the core
+  # shard BLOBS (scripts/rerun-select.ts), never .last-run.json; a serial file is rerun whole; formFields and shortcuts tests are not
+  # rerun. Artifact names deliberately do NOT match blob-report-stage-* or misc-errors-stage-*, which merge-and-report and
+  # verify-shard-completeness count as shards. The job never fails the run for a rerun failure.
+  # SESSION (checked 2026-12-18): this job starts hours after renew-session. It logs in from globalSetup on its own runner, so an expired
+  # session is replaced by a fresh one, and a live session returns the SAME token with what is left of it. The window it needs is the
+  # 60 minute cap plus 15 minutes of margin (SESSION_MIN_REMAINING_FOR_RUN_MS below, not the 240 minutes a shard needs).
+  # With a session that renew-session made at the start (480 min) a 5-6 h run still leaves hours; a session that is nearly
+  # over fails this job's globalSetup at minute 1 (SESSION_ENFORCE_WINDOW), the step exits 0 and the first run stands.
+  rerun-failed:
+    name: playwright-rerun (failed+did-not-run)
+    needs: [plan, renew-session, run-tests, run-shortcuts-tests, run-formfields-tests]
+    if: ${{ !cancelled() && needs.renew-session.result == 'success' && vars.RERUN_SHARD_STAGE == 'on' }}
+    runs-on: ${{ vars.RUNNER_IMAGE || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          token: ${{ secrets.PIPELINE_TOKEN }}
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Core shards only (numeric ids): the shortcuts and formFields blobs are never selected from.
+      - name: Download core shard blob reports
+        continue-on-error: true
+        uses: actions/download-artifact@v6
+        with:
+          pattern: blob-report-stage-[0-9]*
+          path: all-blob-reports
+          merge-multiple: true
+
+      - name: Merge core blobs into one JSON (the first run)
+        run: |
+          mkdir -p reports/rerun
+          if ls all-blob-reports/*.zip >/dev/null 2>&1; then
+            PLAYWRIGHT_JSON_OUTPUT_NAME=reports/rerun/first-run.json npx playwright merge-reports --config=merge-json.config.ts ./all-blob-reports \
+              || echo "::warning title=Rerun shard::merge-reports failed — nothing will be rerun"
+          else
+            echo "::warning title=Rerun shard::no core shard blob reports found — nothing will be rerun"
+          fi
+
+      - name: Select failed and did-not-run tests
+        id: select
+        env:
+          RERUN_MAX_TESTS: ${{ vars.RERUN_MAX_TESTS_STAGE || '20' }}
+          RERUN_RETRIES: ${{ vars.RERUN_RETRIES || '0' }}
+          RERUN_INCLUDE_FLAKY: ${{ vars.RERUN_INCLUDE_FLAKY || 'false' }}
+        run: npx ts-node scripts/rerun-select.ts --report reports/rerun/first-run.json --out reports/rerun/rerun-list.json --targets reports/rerun/targets.txt
+
+      # WHY bounded (2026-10-08): run 37669596623 hung 3h in apt-get update here. Per-attempt
+      # timeout + attempts live in the script; step timeout is the backstop.
+      - name: Install Playwright browsers
+        if: steps.select.outputs.run == 'true'
+        timeout-minutes: 10
+        run: bash .github/scripts/install-playwright-browsers.sh --with-deps
+
+      - name: Rerun the selected tests once
+        if: steps.select.outputs.run == 'true'
+        env:
+          ENV: staging
+          CI: true
+          NAVIGATION_TIMEOUT: 120000
+          # ADR 0022 / ADR 0015: the window this step needs is its own cap + margin (75 min), not a shard's 240. With the window
+          # enforced, a session with less left fails at minute 1 naming the cause, nothing is rerun and the first run stands
+          # (the step below always exits 0); without it the rerun would start and die in the app's token-refresh cascade.
+          SESSION_MIN_REMAINING_FOR_RUN_MS: '4500000'
+          SESSION_ENFORCE_WINDOW: '1'
+          STAGING_APP_URL: ${{ secrets.STAGING_APP_URL }}
+          STAGING_API_BASE_URL: ${{ secrets.STAGING_API_BASE_URL }}
+          STAGING_ADMIN_EMAIL: ${{ secrets.STAGING_ADMIN_EMAIL }}
+          STAGING_ADMIN_PASSWORD: ${{ secrets.STAGING_ADMIN_PASSWORD }}
+          STAGING_RESTRICTED_EMAIL: ${{ secrets.STAGING_RESTRICTED_EMAIL }}
+          STAGING_RESTRICTED_PASSWORD: ${{ secrets.STAGING_RESTRICTED_PASSWORD }}
+          RERUN_RETRIES: ${{ vars.RERUN_RETRIES || '0' }}
+        run: |
+          mapfile -t TARGETS < reports/rerun/targets.txt
+          echo "Rerunning ${#TARGETS[@]} target(s) with --retries=$RERUN_RETRIES: ${TARGETS[*]}"
+          RC=0
+          npx playwright test --project=chromium --workers=2 --retries="$RERUN_RETRIES" --timeout=120000 --global-timeout=2400000 \
+            "${TARGETS[@]}" --reporter=blob,list,./src/reporters/MiscErrorReporter.ts || RC=$?
+          echo "rerun exit code: $RC (a failing rerun is data, not a gate: merge-and-report combines the results)"
+          if [ "$RC" -ne 0 ]; then
+            echo "::warning title=Rerun shard::some rerun tests still failed or the rerun did not start (playwright exit $RC). This job stays green by design (ADR 0015); merge-and-report counts them as failed or did-not-run."
+          fi
+          exit 0
+
+      - name: Merge the rerun blob into one JSON
+        if: steps.select.outputs.run == 'true'
+        run: |
+          if ls blob-report/*.zip >/dev/null 2>&1; then
+            PLAYWRIGHT_JSON_OUTPUT_NAME=reports/rerun/rerun-run.json npx playwright merge-reports --config=merge-json.config.ts ./blob-report \
+              || echo "::warning title=Rerun shard::merge-reports of the rerun blob failed — the rerun result is lost, first-run results stand"
+          else
+            echo "::warning title=Rerun shard::the rerun produced no blob report — first-run results stand"
+          fi
+
+      # The manifest is uploaded EVEN when nothing was rerun, and replaces the earlier attempt's one, so a re-run
+      # of a core shard never merges a stale list (the combiner also checks run id and attempt inside it).
+      - uses: actions/upload-artifact@v6
+        id: upload_rerun_manifest
+        if: always()
+        continue-on-error: true
+        with:
+          name: rerun-manifest-stage
+          overwrite: true
+          path: |
+            reports/rerun/rerun-list.json
+            reports/rerun/rerun-run.json
+          retention-days: 14
+          if-no-files-found: warn
+      # Same upload again when the first one failed (a network timeout): rerun-manifest-stage is a merge input, so if this one fails too the job fails.
+      - name: Retry upload of rerun-manifest-stage (first attempt failed)
+        if: always() && steps.upload_rerun_manifest.outcome == 'failure'
+        uses: actions/upload-artifact@v6
+        with:
+          name: rerun-manifest-stage
+          overwrite: true
+          path: |
+            reports/rerun/rerun-list.json
+            reports/rerun/rerun-run.json
+          retention-days: 14
+          if-no-files-found: warn
+
+      - uses: actions/upload-artifact@v6
+        id: upload_rerun_blob
+        if: always() && steps.select.outputs.run == 'true'
+        continue-on-error: true
+        with:
+          name: rerun-blob-stage
+          overwrite: true
+          path: blob-report/
+          retention-days: 3
+          if-no-files-found: warn
+      # Same upload again when the first one failed (a network timeout): rerun-blob-stage is a merge input, so if this one fails too the job fails.
+      - name: Retry upload of rerun-blob-stage (first attempt failed)
+        if: always() && steps.upload_rerun_blob.outcome == 'failure'
+        uses: actions/upload-artifact@v6
+        with:
+          name: rerun-blob-stage
+          overwrite: true
+          path: blob-report/
+          retention-days: 3
+          if-no-files-found: warn
+
+      - uses: actions/upload-artifact@v6
+        id: upload_rerun_misc_errors
+        if: always() && steps.select.outputs.run == 'true'
+        continue-on-error: true
+        with:
+          name: rerun-misc-errors-stage
+          overwrite: true
+          path: reports/staging/misc-errors.json
+          retention-days: 3
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v6
+        id: upload_rerun_test_results
+        if: always() && steps.select.outputs.run == 'true'
+        continue-on-error: true
+        with:
+          name: rerun-test-results-stage
+          overwrite: true
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
   # WHY a separate job, not a step in run-tests (this IS the point of
   # sharding): this is the ONE place that produces a single consolidated
   # report/notification, regardless of how many shards ran or how they each
@@ -770,7 +951,7 @@ jobs:
   # EmailTemplate.ts regardless of this sharding change).
   merge-and-report:
     name: merge report + notify
-    needs: [plan, renew-session, run-tests, run-shortcuts-tests, run-formfields-tests, reset-field-config]
+    needs: [plan, renew-session, run-tests, run-shortcuts-tests, run-formfields-tests, reset-field-config, rerun-failed]
     if: always()
     runs-on: ${{ vars.RUNNER_IMAGE || 'ubuntu-24.04' }}
     timeout-minutes: 30
@@ -820,8 +1001,54 @@ jobs:
           pattern: misc-errors-stage-*
           path: all-misc-errors
 
+      # WHY (ADR 0015): the rerun shard's misc-errors artifact (rerun-misc-errors-stage) does not match the pattern above on purpose
+      # (that pattern counts shards). It is downloaded into a directory named like a shard ("misc-errors-stage-rerun") so
+      # merge-misc-errors.ts includes it. `pattern` without a wildcard: zero matches end the step green (a `name` that does not exist
+      # throws and leaves a red step); the report is optional, so a failed download must not fail the merge.
+      - name: Download the rerun shard's misc-errors report
+        continue-on-error: true
+        uses: actions/download-artifact@v6
+        with:
+          pattern: rerun-misc-errors-stage
+          path: all-misc-errors/misc-errors-stage-rerun
+
       - name: Aggregate misc-errors.json across all shards
         run: npx ts-node scripts/merge-misc-errors.ts staging all-misc-errors
+
+      # WHY (ADR 0015): lay the rerun shard's results over the first-run report. Without a manifest of THIS attempt (switch off,
+      # rerun job skipped or failed) the script changes nothing and the email is exactly as before. The merged HTML report stays the
+      # first run; results.json (read by history and the email) becomes the combined report, results.first-run.json keeps the original.
+      - name: Download rerun shard result
+        continue-on-error: true
+        uses: actions/download-artifact@v6
+        with:
+          name: rerun-manifest-stage
+          path: reports/rerun
+
+      - name: Combine rerun results into the report
+        if: always()
+        env:
+          ENV: staging
+        run: npx ts-node scripts/combine-rerun.ts --first reports/playwright-report/results.json --rerun reports/rerun/rerun-run.json --list reports/rerun/rerun-list.json --summary reports/staging/rerun-summary.json || true
+
+      # Makes "the rerun job is green" readable: the rerun step always exits 0 (ADR 0015), so a test that failed again showed only as a
+      # green job. Reads the summary combine-rerun just wrote; annotation and step summary only, never changes the job result.
+      - name: Annotate tests still failing after the rerun
+        if: always()
+        run: |
+          SUMMARY=reports/staging/rerun-summary.json
+          if [ -f "$SUMMARY" ]; then
+            STILL=$(node -e "const s=require('./$SUMMARY'); process.stdout.write(String(s.ran ? s.stillFailing : 0))")
+            REC=$(node -e "const s=require('./$SUMMARY'); process.stdout.write(String(s.ran ? s.recovered : 0))")
+            if [ "$STILL" -gt 0 ]; then
+              echo "::warning title=Rerun::$STILL test(s) still failing after the rerun ($REC recovered). The run stays red (ADR 0015, option A)."
+              {
+                echo "### Rerun result"
+                echo "- recovered on rerun: $REC"
+                echo "- still failing after the rerun: $STILL"
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
 
       # WHY: see qa.yml for the full explanation — must run before notify so its
       # delta output exists in time for the email; never fails the build.
@@ -891,6 +1118,24 @@ jobs:
           NOTIFY_ENABLED: 'true'
           REPORT_PATH: reports/playwright-report/results.json
         run: npm run notify || true
+
+      # WHY (ADR 0015): what the manual rerun workflow (rerun-failed.yml) needs from this run besides the merged report: the completeness
+      # verdict (an INCOMPLETE run must stay INCOMPLETE), the aggregated misc errors (failure labels) and the earlier rerun summary and
+      # field-reset result.
+      - uses: actions/upload-artifact@v6
+        id: upload_run_meta
+        if: always()
+        continue-on-error: true
+        with:
+          name: run-meta-stage
+          overwrite: true
+          path: |
+            reports/staging/shard-completeness.json
+            reports/staging/misc-errors.json
+            reports/staging/rerun-summary.json
+            reports/staging/field-config-reset.json
+          retention-days: 14
+          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v6
         id: upload_playwright_report
