@@ -86,7 +86,27 @@ for (const file of ['qa.yml', 'stage.yml', 'sandbox.yml']) {
   check(steps.length === 3 && steps.some((s) => /^Run (regression tests|full suite|selective tests) \(shard/.test(s)) && steps.some((s) => /^Run formFields tests for \$\{\{ matrix\.entity/.test(s)) && steps.some((s) => /^Run formFields tests for shortcuts/.test(s)), `${file}: SESSION_ENFORCE_WINDOW=1 is on exactly the shard step, the formFields step and the shortcuts stage step`);
 }
 check((wfText('sandbox.yml').match(/SESSION_ENFORCE_WINDOW/g) ?? []).length === 3, 'sandbox.yml: SESSION_ENFORCE_WINDOW appears exactly three times (shard, formFields, shortcuts stage); the rerun-failed and renew-session jobs do not set it');
-for (const file of ['dev.yml', 'prod.yml', 'main.yml', 'rerun-failed.yml', 'staging-promotion-gate.yml']) {
+// Manual rerun-failed.yml (dispatch-only, unproven, KI-104): its own 75 min window and the "wait" message, because it has no renew-session.
+const waitVerdict = ciShortSessionVerdict({ ...shortSession, enforce: true, windowFix: 'wait' });
+check(waitVerdict.action === 'fail' && /requires the window \(SESSION_ENFORCE_WINDOW=1\)/.test(waitVerdict.message) && /dispatch it again after 2026-12-03T04:28:25.883Z/.test(waitVerdict.message) && /no renew-session job/.test(waitVerdict.message) && /no test ran/.test(waitVerdict.message), 'wait variant: names the end time, says there is no renew-session job and to dispatch again later');
+check(!/Re-run all jobs|Re-run failed jobs|WHOLE workflow/.test(waitVerdict.message), 'wait variant: gives no re-run advice (the manual workflow has no renew-session to run first)');
+check(ciShortSessionVerdict({ ...shortSession, enforce: true, windowFix: 'renew' }).message === failedVerdict.message, 'windowFix renew (default) leaves the qa/stage message unchanged');
+check(ciShortSessionVerdict({ ...shortSession, enforce: false, windowFix: 'wait' }).message === warned.message, 'wait variant without the opt-in still only warns');
+const rerunRule = (t: string): boolean =>
+  (t.match(/SESSION_ENFORCE_WINDOW: '1'/g) ?? []).length === 1 &&
+  /SESSION_MIN_REMAINING_FOR_RUN_MS: '4500000'/.test(t) &&
+  /SESSION_WINDOW_FIX: wait/.test(t) &&
+  t.includes("grep -q 'requires the window (SESSION_ENFORCE_WINDOW=1)' reports/rerun/rerun.log") &&
+  /grep -q '[^\n]*\n\s+echo "::error[^\n]*\n\s+exit 1\n\s+fi/.test(t) &&
+  t.includes(waitVerdict.message.match(/requires the window \(SESSION_ENFORCE_WINDOW=1\)/)?.[0] ?? '#');
+const rerunText = wfText('rerun-failed.yml');
+check(rerunRule(rerunText), 'rerun-failed.yml: one enforced 75 min window (4500000), the "wait" message variant, and the step stops (exit 1) when the window is refused');
+check(!rerunRule(rerunText.replace("SESSION_ENFORCE_WINDOW: '1'", "SESSION_ENFORCE_WINDOW: '0'")), 'mutation: rerun-failed.yml without the opt-in is caught');
+check(!rerunRule(rerunText.replace("'4500000'", "'14400000'")), 'mutation: rerun-failed.yml with the 240 min window instead of 75 is caught');
+check(!rerunRule(rerunText.replace('SESSION_WINDOW_FIX: wait', 'SESSION_WINDOW_FIX: renew')), 'mutation: rerun-failed.yml with the renew message (no renew-session exists there) is caught');
+check(!rerunRule(rerunText.replace(/(rerun\.log; then\n\s+echo [^\n]*\n\s+)exit 1/, '$1exit 0')), 'mutation: rerun-failed.yml that carries on to history and email after a refused window is caught');
+check(!rerunRule(rerunText.replace("grep -q 'requires the window (SESSION_ENFORCE_WINDOW=1)'", "grep -q 'something else'")), 'mutation: rerun-failed.yml that greps a marker the message does not carry is caught');
+for (const file of ['dev.yml', 'prod.yml', 'main.yml', 'staging-promotion-gate.yml']) {
   check(!wfText(file).includes('SESSION_ENFORCE_WINDOW'), `${file}: no SESSION_ENFORCE_WINDOW (unchanged behaviour)`);
 }
 for (const file of ['Jenkinsfile', 'Jenkinsfile.qa', 'Jenkinsfile.staging', 'Jenkinsfile.prod', 'Jenkinsfile.sandbox']) {

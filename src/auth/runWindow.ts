@@ -137,6 +137,8 @@ export interface ShortSessionInput {
   enforce: boolean;
   /** GITHUB_RUN_ATTEMPT: above 1, a "Re-run failed jobs" kept the first attempt's renew-session result (GitHub's documented behaviour). */
   runAttempt?: number;
+  /** SESSION_WINDOW_FIX=wait: the job has no renew-session before it (the manual rerun-failed.yml), so the only fix is to wait. */
+  windowFix?: 'renew' | 'wait';
 }
 
 /**
@@ -153,6 +155,17 @@ export function ciShortSessionVerdict(input: ShortSessionInput): { action: 'warn
       message:
         `[globalSetup] WARNING: ${left}. ` +
         "CI shards never renew a session (the renew-session job of sandbox, qa and stage does, before the shards); a failure near that time may be the app's token-refresh cascade (ADR 0017).",
+    };
+  }
+  if (input.windowFix === 'wait') {
+    return {
+      action: 'fail',
+      message:
+        `[globalSetup] ${left}, and this job requires the window (SESSION_ENFORCE_WINDOW=1). ` +
+        'A login inside a live session returns the SAME token, so logging in again cannot extend it. ' +
+        `This manual rerun has no renew-session job and never logs the ${role} account out (that would end the session of every other holder). ` +
+        `Fix: dispatch it again after ${endIso}, or after a qa or stage run has renewed the session. ` +
+        'Not a test failure: no test ran.',
     };
   }
   return {

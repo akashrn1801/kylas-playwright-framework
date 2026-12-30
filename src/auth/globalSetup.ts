@@ -650,6 +650,7 @@ async function enforceSessionLife(role: Role, browser: PwBrowser): Promise<void>
       windowMin,
       enforce: process.env.SESSION_ENFORCE_WINDOW === '1',
       runAttempt: Number(process.env.GITHUB_RUN_ATTEMPT) || undefined,
+      windowFix: process.env.SESSION_WINDOW_FIX === 'wait' ? 'wait' : 'renew',
     });
     if (verdict.action === 'fail') throw new Error(verdict.message);
     console.warn(verdict.message);
