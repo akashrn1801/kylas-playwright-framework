@@ -142,7 +142,9 @@ export class MeetingsPage extends BasePage {
       .locator('xpath=../../..')
       .locator('[class*="single-value"]');
   private readonly mediumInputValue = () => this.page.locator('input[name="medium"]');
-  private readonly locationInput = () => this.page.locator('[id="1_81_input_location"]');
+  // COMPAT remove-by 2027-03-01 when staging and prod serve the same Meeting form as qa. The numbered prefix differs (qa `1_91_`, staging `1_81_`); the suffix is
+  // the same on every version and matches exactly one element, so no version is named.
+  private readonly locationInput = () => this.page.locator('[id$="_input_location"]');
   private readonly calendarWarning = () => this.page.locator('.calendar-suggestion');
   private readonly descriptionEditor = () =>
     this.page.locator('div.ck-editor__editable[role="textbox"]');

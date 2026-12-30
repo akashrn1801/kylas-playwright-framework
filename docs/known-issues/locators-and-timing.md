@@ -3,7 +3,7 @@
 > **Purpose:** Resolved code bugs in page objects and shared `BasePage` helpers: navigation readiness, dropdown picks, locators, ID capture, CI-found timing fixes.
 > **Read when:** writing or debugging a wait/locator/dropdown interaction, or a failure looks like "click did nothing", "element not found", "timeout".
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-12-18 @ 87b0455
+> **Last verified:** 2026-12-28 @ 099ce7a
 
 Open items: [../KNOWN_ISSUES_ACTIVE.md](../KNOWN_ISSUES_ACTIVE.md) and [watch-items.md](./watch-items.md) (KI-21, KI-23, KI-24 moved there 2026-11-26). Reusable rules: [../PATTERNS.md](../PATTERNS.md). Session/429 recovery: [session-expiry-and-auth.md](./session-expiry-and-auth.md), [rate-limits-and-error-pages.md](./rate-limits-and-error-pages.md).
 
@@ -185,6 +185,14 @@ Open items: [../KNOWN_ISSUES_ACTIVE.md](../KNOWN_ISSUES_ACTIVE.md) and [watch-it
 - **KI-20:** the `waitForTimeout(500)` after the `Escape` keypress in `openUserShareTypeSearch()` is gone from `CompaniesPage`, `LeadsPage`, `ContactsPage` and `DealsPage` (B6 per module; verified by grep: no `waitForTimeout` call remains in those four files).
 - **KI-22:** `ContactsPage.saveEditedContact()` awaits `PUT /v1/contacts/{id}` through `saveAndAwait` (ADR 0016, B3) and, since 2026-11-18, passes that response to `assertNoFormErrors('contact edit form', saved)`.
 - **Not verified here:** the Contacts full spec was not run after the 2026-11-18 change (planned for the sandbox run).
+
+### qa is ahead of stage/prod — COMPAT items (2026-12-28)
+Code that serves both app versions carries `COMPAT remove-by 2027-03-01 when <condition>`; no ENV branching.
+- **Meetings location id:** qa `1_91_input_location`, staging `1_81_input_location`; `[id$="_input_location"]` (`MeetingsPage.locationInput`, `meetings.spec.ts`) matches 1 element on both. Remove: no condition, the selector works on any version.
+- **Quotation layout:** staging calls `GET /v1/quotations/layout/<kind>`; qa serves that and `layouts/<kind>/default` and calls either from load to load. `QuotationsPage.armLayoutLoadCheck` reports a 4xx/5xx on either (it watched only the singular form, so a 4xx on the plural one ended in a 60 s render timeout on `span.add-new-product`). Remove when prod serves the plural layout API.
+- **Products layout** (staging `GET /v1/products/layout?view=edit`, qa `/v1/products/layouts/edit/default`): the `/v1/(deals|products)` response listener in `QuotationsPage` already matches both; same condition.
+- **Watch, not changed:** `globalSetup.ts` and `sessionCheck.ts` call the old-app `GET /v1/products/layout?view=create`; setup would fail on qa if qa drops it. Change (plural form, or detect which one answers) when qa drops the old endpoint.
+- **Not reproduced:** G3/G1/G6, see KI-106 in the active file.
 
 ### KI-70 closed — quick-task "Assigned To" menu closes at once (2026-11-17 to 2026-11-19)
 - **Symptom:** CO10, COR9, deals.rbac:574, companies.rbac:330, contacts.rbac:174 (sandbox 44258530411, 44361216176): focusin INPUT, menu added, focusout to `BUTTON.assign-to` 4 ms later, menu removed 6 ms after; a second click adds no event.

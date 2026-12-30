@@ -3,13 +3,18 @@
 > **Purpose:** The only list of OPEN problems in this repo — one short entry each. Resolved history lives in [known-issues/](./known-issues/README.md); real Kylas product bugs are tracked outside this repo.
 > **Read when:** triaging a failure ("is this already known?"), picking up follow-up work, or closing/adding an issue at the end of a task (Definition of Done step 3).
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-12-18 @ 82f6c83
+> **Last verified:** 2026-12-28 @ 099ce7a
 
 **Rules.** Open items only. Entry ≤ 8 lines: Status · Since · What · Evidence / next check · History link. IDs (`KI-nn`) are stable — never renumber. When an item is closed, move a ≤15-line summary to its topic file (template in [CONTRIBUTING_TESTS.md](./CONTRIBUTING_TESTS.md#size-policy)) and delete the entry here. Status: **open** (confirmed, not fixed) · **inconclusive** (investigated, no root cause; do not re-close without new evidence) · **unverified** (carried over, not re-checked against the repo on the date above).
 
 ---
 
 ## A. Failing / flaky tests
+
+### KI-106 — qa-ahead findings not reproduced: G3 pipeline option detach, G1, G6 (2026-12-28)
+- **Status:** open, watch · **Since:** 2026-12-28 · **G3:** `contacts.spec.ts` Add Deal pipeline option detached (qa/stage, Dec 17); 8 runs each on qa and staging did not reproduce it; the Dec 17 traces are gone. The two steps now use `DealsPage.selectDefaultPipeline()`: HARDENED, root cause not confirmed.
+- **G1:** no fix in this PR, not reproduced. **G6:** waits for the first-attempt error text of stage run 221; nothing is changed for it.
+- **History:** [locators-and-timing.md](./known-issues/locators-and-timing.md) "qa is ahead of stage/prod".
 
 ### KI-103 — The task relation targets take 290-345 s to build on a fresh worker under load, documented 75-160 s (2026-12-18, class d + load)
 - **Status:** open, not changed (shared code) · **Since:** seen staging 2026-12-18, run-count tests, 4 workers, `--trace on`, `--repeat-each=3`

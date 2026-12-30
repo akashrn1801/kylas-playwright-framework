@@ -3,7 +3,7 @@
 > **Purpose:** Confirmed findings and resolved incidents for the Reports module and its run-count verification.
 > **Read when:** touching `ReportsPage.ts`, `reports*.spec.ts`, report-count verification, or considering Playwright project `dependencies`.
 > **Size budget:** 30k chars (hard cap 60k)
-> **Last verified:** 2026-10-27 @ a9f5372
+> **Last verified:** 2026-12-28 @ 099ce7a
 
 Real Kylas bugs found here (`removeDimension()` TypeError, non-functional "Report Name" sort, Meeting-report first-save HTTP 500) are tracked outside this repo. The Quotation report-entity-type gap is in [ci-pipelines.md](./ci-pipelines.md). UI-shape patterns (draggable rows, dual react-select families, three-route pages, carousel error banner) are in [../PATTERNS.md](../PATTERNS.md).
 
@@ -70,8 +70,16 @@ Real Kylas bugs found here (`removeDimension()` TypeError, non-functional "Repor
 ### WATCH — Reports count flakes `reports.spec.ts:1003`, `reports.rbac.spec.ts:148` (was KI-40) — 2026-10-08
 - **Status:** low priority; not reproduced in qa 37897275025 or stage 37897319452 (main 37919166296 was still running when this was written). Cause unconfirmed; revisit if either fails again. Not recorded as fixed.
 - **:1003 (qa 37733648349 shard 1/5, passed on retry):** `waitForReportTotalBelow` read 4 five times over ~16 s; the report also logged `report total (4) exceeds API total (1)`. The test has no filter on purpose (it proves the narrow time window), so other workers' leads in the ±5 min window can move the total (HYPOTHESIS). Live loop to try: log report total and `/v1/search` count every 5 s through a delete with `--workers=2`. Not patched.
-- **:148 (stage 37734268279, Deal, bucket 38 vs list 39 after 3 attempts):** the retry loop re-read the same rendered Table, so it could never see a changed report; it now reloads the report first (hardening). Why the report was 1 behind the list is unknown.
+- **:148 (stage 37734268279, Deal, bucket 38 vs list 39 after 3 attempts; likely the same race as 2026-12-28 below, unproven):** the retry loop re-read the same rendered Table, so it could never see a changed report; it now reloads the report first (hardening). Why the report was 1 behind the list is unknown.
 - **:533 (stage 37778503008 shard 1/5), fixed:** `POST /v3/reports` returned HTTP 500 on the attempt and the retry; the test used a bare Save click. It and `reports.rbac.spec.ts` R61 now use `ReportsPage.saveNewReport()` (retry for 500 + `01403004`). The 500s' code was not logged (HYPOTHESIS: `01403004`); the earlier claim that Lead does not show it has decayed.
+
+### Run-count check compared the report with a different window than it ran over — fixed 2026-12-28
+- **Symptom (qa, G5):** restricted report 131 vs API 10; drill-through "bucket 299, list 0".
+- **Cause (staging, live):** the report counts its own window (broad mode ±1 day, IST-aligned), the API count used the exact test window. Over the SAME window the restricted report equals that user's own search (staging: 43 = 43, split 36 + 7; admin 84). "List 0" was the "0 items" placeholder read at 0.8 s (36 at 2.3 s); the 5-attempt loop and "bucket > list only warns" hid it.
+- **Fix:** `verifyRunCountForEntity` counts the API over the `dateRange.value` of the report's own `POST /v3/reports/<plural>` request, up to the server `Date` of that answer, and fails on any settled difference; `getDestinationListTotalCount` waits for a count equal on two reads and non-zero for a non-zero bucket; the drill-through loop and tolerance are gone.
+- **Race found by the stricter check (staging 2026-12-28, `reports.rbac.spec.ts:153` Deal, "bucket 37, list 38"):** deal 113813 (owner 2734) was created 17:51:54.604Z by the parallel call-log test, 4.9 s after the report's data request (17:51:49.736Z) and 12 s before the list search (17:52:01.959Z); the report was right at its moment (46 = API 46). The drill-through now re-asks the list's own search up to the report's moment (must equal the bucket) and between the two moments (must account for the rest of the list). Residual: a record created in the same whole second as either `Date` header can still differ; it fails loudly, with both moments.
+- **Open finding:** the restricted user's lead report on staging includes 7 admin-owned leads. Their scope was not read (`/v1/users/me` has no permissions, `/v1/profiles/<id>` answers 400), so whether that is the profile's rule is unconfirmed.
+- **Revert:** restore the exact-window API count, the 5-attempt loop and the warn branch.
 
 ### R65 (unfiltered ±5-minute window) fails when other tests' leads move the total — 2026-11-04
 - **Symptom:** `reports.spec.ts` "narrow time-scoped window (no filters)": `Expected < 5, Received 5` (then `< 6`, `6`) on both attempts of sandbox run 2026-11-03; passed only on the rerun.
